@@ -178,7 +178,7 @@ sudo certbot --nginx -d familia.seudominio.com.br
 
 ---
 
-## 🔄 Como Atualizar o CasaPlan no Futuro (Sem Afetar o Enf+)
+## 🔄 Como Atualizar o CasaPlan no Futuro (1 Comando, Sem Afetar o Enf+)
 
 No seu PC (Windows):
 ```powershell
@@ -187,11 +187,8 @@ git commit -m "feat: minha melhoria"
 git push
 ```
 
-Na VPS:
+Na VPS (na primeira vez dê permissão de execução com `chmod +x /var/www/casaplan/deploy-casaplan.sh`):
 ```bash
-cd /var/www/casaplan
-git pull origin main
-npm install --legacy-peer-deps
-npm run build
-pm2 restart casaplan-api
+/var/www/casaplan/deploy-casaplan.sh
 ```
+O script valida o isolamento (aborta se detectar banco ou porta do Enf+), puxa o código do GitHub, instala dependências, executa `npm run migrate`, compila o frontend (`npm run build`), reinicia **somente** o processo `casaplan-api` no PM2 e valida o `/api/health`!
