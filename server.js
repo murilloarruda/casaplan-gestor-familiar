@@ -1,0 +1,3906 @@
+import express from 'express';
+import cors from 'cors';
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
+import mysql from 'mysql2/promise';
+import dotenv from 'dotenv';
+import multer from 'multer';
+import { promises as fs } from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import crypto from 'crypto';
+import rateLimit from 'express-rate-limit';
+import { runMigrations } from './scripts/migrate.js';
+import { whatsappBot } from './services/whatsappBot.js';
+import { processWhatsAppMessage } from './services/whatsappBrain.js';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+const PORT = parseInt(process.env.PORT || '8086', 10);
+const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:8085';
+const JWT_SECRET = process.env.JWT_SECRET || 'casaplan_gestor_familiar_jwt_secret_2026';
+
+app.use(cors({ origin: '*' }));
+app.use(express.json({ limit: '10mb' }));
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  next();
+});
+
+// Servir uploads estáticos (avatares e comprovantes)
+const uploadsDir = path.join(__dirname, 'public', 'uploads');
+app.use('/uploads', express.static(uploadsDir));
+
+// Rate limit leve para rotas de autenticação
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  message: { error: 'Muitas tentativas de acesso. Tente novamente em alguns minutos.' },
+});
+
+// Configuração do Multer para uploads locais
+const storage = multer.diskStorage({
+  destination: async (_req, _file, cb) => {
+    await fs.mkdir(uploadsDir, { recursive: true });
+    cb(null, uploadsDir);
+  },
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname) || '.bin';
+    cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`);
+  },
+});
+const upload = multer({
+  storage,
+  limits: { fileSize: 8 * 1024 * 1024 },
+});
+
+// ==============================================================================
+// 1. POOL MYSQL & INICIALIZAÇÃO
+// ==============================================================================
+let pool;
+
+async function initDb() {
+  const dbName = process.env.MYSQL_DATABASE || 'gestao_familiar';
+  const dbHost = process.env.MYSQL_HOST || 'localhost';
+  const dbPort = parseInt(process.env.MYSQL_PORT || '3306', 10);
+  const dbUser = process.env.MYSQL_USER ?? 'root';
+  const dbPassword = process.env.MYSQL_PASSWORD ?? '';
+
+  let connection;
+  try {
+    connection = await mysql.createConnection({
+      host: dbHost,
+      port: dbPort,
+      user: dbUser,
+      password: dbPassword,
+      database: dbName,
+      multipleStatements: true,
+    });
+    console.log(`[DB] Conectado ao banco '${dbName}'.`);
+  } catch (err) {
+    if (err.errno === 1049 || err.code === 'ER_BAD_DB_ERROR') {
+      console.log(`[DB] Banco '${dbName}' não existe. Criando automaticamente...`);
+      const rootConn = await mysql.createConnection({
+        host: dbHost,
+        port: dbPort,
+        user: dbUser,
+        password: dbPassword,
+        multipleStatements: true,
+      });
+      await rootConn.query(`CREATE DATABASE IF NOT EXISTS \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+      await rootConn.query(`USE \`${dbName}\``);
+      connection = rootConn;
+    } else {
+      console.error(`[DB] Erro ao conectar no MySQL (${dbHost}:${dbPort}):`, err.message);
+      throw err;
+    }
+  }
+
+  const [tables] = await connection.query(`SHOW TABLES LIKE 'users'`);
+  if (tables.length === 0) {
+    console.log('[DB] Inicializando schema consolidado (supabase/schema.sql)...');
+    const schemaPath = path.join(__dirname, 'supabase', 'schema.sql');
+    const schemaSql = await fs.readFile(schemaPath, 'utf8');
+    await connection.query(schemaSql);
+    console.log('[DB] Schema inicializado com sucesso!');
+  }
+
+  try {
+    await runMigrations(connection);
+  } catch (migErr) {
+    console.warn('[MIGRATIONS] Aviso:', migErr.message || migErr);
+  }
+
+  // Garante token seguro para o feed ICS
+  const [tokenRows] = await connection.query(
+    `SELECT setting_value FROM family_settings WHERE setting_key = 'ics_feed_token'`
+  );
+  if (!tokenRows.length || tokenRows[0].setting_value === 'casaplan-feed-inicial-troque-em-configuracoes') {
+    const newToken = crypto.randomBytes(24).toString('hex');
+    await connection.query(
+      `INSERT INTO family_settings (setting_key, setting_value) VALUES ('ics_feed_token', ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+      [newToken]
+    );
+  }
+
+  await connection.end();
+
+  pool = mysql.createPool({
+    host: dbHost,
+    port: dbPort,
+    user: dbUser,
+    password: dbPassword,
+    database: dbName,
+    waitForConnections: true,
+    connectionLimit: 10,
+    dateStrings: true,
+  });
+}
+
+// ==============================================================================
+// 2. HELPERS & MIDDLEWARE DE AUTENTICAÇÃO
+// ==============================================================================
+function uuid() {
+  return crypto.randomUUID();
+}
+
+function parseJsonSafe(val, fallback = []) {
+  if (!val) return fallback;
+  if (typeof val === 'object') return val;
+  try {
+    return JSON.parse(val);
+  } catch {
+    return fallback;
+  }
+}
+
+function formatDateOnly(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function addMonths(dateStr, months) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const target = new Date(y, m - 1 + months, d);
+  // Evita pular mês quando dia > último dia do mês destino (ex: 31 jan -> 28 fev)
+  const expectedMonth = (m - 1 + months) % 12;
+  const normalizedExpected = expectedMonth < 0 ? expectedMonth + 12 : expectedMonth;
+  if (target.getMonth() !== normalizedExpected) {
+    target.setDate(0);
+  }
+  return formatDateOnly(target);
+}
+
+function addDays(dateStr, days) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + days);
+  return formatDateOnly(dt);
+}
+
+function computeInvoiceMonth(purchaseDateStr, closingDay) {
+  const [y, m, d] = purchaseDateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, 1);
+  if (d > closingDay) {
+    dt.setMonth(dt.getMonth() + 1);
+  }
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function canUserSee(record, userId, ownerField = 'owner_id') {
+  if (!record) return false;
+  if (record.visibility === 'family') return true;
+  if (record[ownerField] === userId) return true;
+  if (record.assigned_to && record.assigned_to === userId) return true;
+  if (record.paid_by_id && record.paid_by_id === userId) return true;
+  if (record.visibility === 'selected') {
+    const shared = parseJsonSafe(record.shared_with || record.participants, []);
+    if (Array.isArray(shared) && shared.includes(userId)) return true;
+  }
+  return false;
+}
+
+function authenticate(req, res, next) {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Token de autenticação ausente.' });
+  }
+  const token = header.slice(7);
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    req.userId = decoded.id;
+    req.userRole = decoded.role;
+    req.isAdmin = decoded.role === 'admin';
+    next();
+  } catch {
+    return res.status(401).json({ error: 'Sessão inválida ou expirada. Faça login novamente.' });
+  }
+}
+
+function requireAdmin(req, res, next) {
+  if (!req.isAdmin) {
+    return res.status(403).json({ error: 'Apenas administradores da família podem realizar esta ação.' });
+  }
+  next();
+}
+
+function signToken(user) {
+  return jwt.sign(
+    { id: user.id, email: user.email, role: user.role },
+    JWT_SECRET,
+    { expiresIn: '30d' }
+  );
+}
+
+function sanitizeUser(u) {
+  if (!u) return null;
+  return {
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    role: u.role,
+    relationship: u.relationship,
+    monthly_income: Number(u.monthly_income || 0),
+    color: u.color || '#0f766e',
+    avatar_url: u.avatar_url || null,
+    is_active: Boolean(u.is_active),
+    google_connected: Boolean(u.google_access_token || u.google_refresh_token),
+    created_at: u.created_at,
+  };
+}
+
+// ==============================================================================
+// 3. ROTAS DE SAÚDE E AUTENTICAÇÃO
+// ==============================================================================
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, app: 'CasaPlan — Gestor Familiar', port: PORT });
+});
+
+app.get('/api/auth/status', async (_req, res) => {
+  try {
+    const [[countRow]] = await pool.query(`SELECT COUNT(*) AS total FROM users`);
+    const [[nameRow]] = await pool.query(
+      `SELECT setting_value FROM family_settings WHERE setting_key = 'family_name'`
+    );
+    res.json({
+      hasUsers: Number(countRow.total) > 0,
+      familyName: nameRow?.setting_value || 'Nossa Família',
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Primeiro acesso (cria o Admin da Família quando o banco está vazio)
+app.post('/api/auth/setup', authLimiter, async (req, res) => {
+  try {
+    const [[countRow]] = await pool.query(`SELECT COUNT(*) AS total FROM users`);
+    if (Number(countRow.total) > 0) {
+      return res.status(400).json({ error: 'A família já foi configurada. Faça login ou peça ao administrador para cadastrar seu acesso.' });
+    }
+
+    const { name, email, password, familyName, relationship, monthly_income } = req.body;
+    if (!name || !email || !password || password.length < 6) {
+      return res.status(400).json({ error: 'Informe nome, e-mail e uma senha com pelo menos 6 caracteres.' });
+    }
+
+    const id = uuid();
+    const hash = await bcrypt.hash(password, 10);
+    await pool.query(
+      `INSERT INTO users (id, name, email, password_hash, role, relationship, monthly_income, color)
+       VALUES (?, ?, ?, ?, 'admin', ?, ?, '#0f766e')`,
+      [id, name.trim(), email.trim().toLowerCase(), hash, relationship || 'Administrador', Number(monthly_income || 0)]
+    );
+
+    if (familyName && familyName.trim()) {
+      await pool.query(
+        `INSERT INTO family_settings (setting_key, setting_value) VALUES ('family_name', ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+        [familyName.trim()]
+      );
+    }
+
+    const [[user]] = await pool.query(`SELECT * FROM users WHERE id = ?`, [id]);
+    const token = signToken(user);
+    res.status(201).json({ token, user: sanitizeUser(user) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/login', authLimiter, async (req, res) => {
+  try {
+    const { email, password } = req.body;
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Informe e-mail e senha.' });
+    }
+    const [[user]] = await pool.query(
+      `SELECT * FROM users WHERE email = ? AND is_active = 1`,
+      [email.trim().toLowerCase()]
+    );
+    if (!user) {
+      return res.status(401).json({ error: 'E-mail ou senha inválidos.' });
+    }
+    const ok = await bcrypt.compare(password, user.password_hash);
+    if (!ok) {
+      return res.status(401).json({ error: 'E-mail ou senha inválidos.' });
+    }
+    const token = signToken(user);
+    res.json({ token, user: sanitizeUser(user) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/auth/me', authenticate, async (req, res) => {
+  try {
+    const [[user]] = await pool.query(`SELECT * FROM users WHERE id = ?`, [req.userId]);
+    if (!user) return res.status(404).json({ error: 'Usuário não encontrado.' });
+    res.json({ user: sanitizeUser(user) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/auth/me', authenticate, async (req, res) => {
+  try {
+    const { name, relationship, monthly_income, color, avatar_url, password } = req.body;
+    const fields = [];
+    const params = [];
+
+    if (name !== undefined) { fields.push('name = ?'); params.push(name.trim()); }
+    if (relationship !== undefined) { fields.push('relationship = ?'); params.push(relationship.trim()); }
+    if (monthly_income !== undefined) { fields.push('monthly_income = ?'); params.push(Number(monthly_income || 0)); }
+    if (color !== undefined) { fields.push('color = ?'); params.push(color); }
+    if (avatar_url !== undefined) { fields.push('avatar_url = ?'); params.push(avatar_url); }
+    if (password && password.length >= 6) {
+      const hash = await bcrypt.hash(password, 10);
+      fields.push('password_hash = ?');
+      params.push(hash);
+    }
+
+    if (fields.length > 0) {
+      params.push(req.userId);
+      await pool.query(`UPDATE users SET ${fields.join(', ')} WHERE id = ?`, params);
+    }
+
+    const [[user]] = await pool.query(`SELECT * FROM users WHERE id = ?`, [req.userId]);
+    res.json({ user: sanitizeUser(user) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/uploads', authenticate, upload.single('file'), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Nenhum arquivo enviado.' });
+  res.json({ url: `/uploads/${req.file.filename}`, filename: req.file.originalname });
+});
+
+// ==============================================================================
+// 4. MEMBROS DA FAMÍLIA
+// ==============================================================================
+app.get('/api/members', authenticate, async (_req, res) => {
+  try {
+    const [rows] = await pool.query(`SELECT * FROM users ORDER BY role ASC, name ASC`);
+    res.json({ members: rows.map(sanitizeUser) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/members', authenticate, requireAdmin, async (req, res) => {
+  try {
+    const { name, email, password, role, relationship, monthly_income, color } = req.body;
+    if (!name || !email || !password || password.length < 6) {
+      return res.status(400).json({ error: 'Nome, e-mail e senha (mín. 6 caracteres) são obrigatórios.' });
+    }
+    const normalizedEmail = email.trim().toLowerCase();
+    const [[existing]] = await pool.query(`SELECT id FROM users WHERE email = ?`, [normalizedEmail]);
+    if (existing) {
+      return res.status(409).json({ error: 'Já existe um membro cadastrado com este e-mail.' });
+    }
+
+    const id = uuid();
+    const hash = await bcrypt.hash(password, 10);
+    await pool.query(
+      `INSERT INTO users (id, name, email, password_hash, role, relationship, monthly_income, color)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        name.trim(),
+        normalizedEmail,
+        hash,
+        role === 'admin' ? 'admin' : 'member',
+        relationship || 'Membro',
+        Number(monthly_income || 0),
+        color || '#2563eb',
+      ]
+    );
+
+    const [[member]] = await pool.query(`SELECT * FROM users WHERE id = ?`, [id]);
+    res.status(201).json({ member: sanitizeUser(member) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/members/:id', authenticate, requireAdmin, async (req, res) => {
+  try {
+    const { name, role, relationship, monthly_income, color, is_active, password } = req.body;
+    const fields = [];
+    const params = [];
+
+    if (name !== undefined) { fields.push('name = ?'); params.push(name.trim()); }
+    if (role !== undefined) { fields.push('role = ?'); params.push(role === 'admin' ? 'admin' : 'member'); }
+    if (relationship !== undefined) { fields.push('relationship = ?'); params.push(relationship); }
+    if (monthly_income !== undefined) { fields.push('monthly_income = ?'); params.push(Number(monthly_income || 0)); }
+    if (color !== undefined) { fields.push('color = ?'); params.push(color); }
+    if (is_active !== undefined) { fields.push('is_active = ?'); params.push(is_active ? 1 : 0); }
+    if (password && password.length >= 6) {
+      fields.push('password_hash = ?');
+      params.push(await bcrypt.hash(password, 10));
+    }
+
+    if (fields.length > 0) {
+      params.push(req.params.id);
+      await pool.query(`UPDATE users SET ${fields.join(', ')} WHERE id = ?`, params);
+    }
+
+    const [[member]] = await pool.query(`SELECT * FROM users WHERE id = ?`, [req.params.id]);
+    res.json({ member: sanitizeUser(member) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/members/:id', authenticate, requireAdmin, async (req, res) => {
+  try {
+    if (req.params.id === req.userId) {
+      return res.status(400).json({ error: 'Você não pode remover o seu próprio acesso.' });
+    }
+    await pool.query(`DELETE FROM users WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 5. CATEGORIAS
+// ==============================================================================
+app.get('/api/categories', authenticate, async (_req, res) => {
+  try {
+    const [rows] = await pool.query(`SELECT * FROM categories ORDER BY type ASC, name ASC`);
+    res.json({ categories: rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/categories', authenticate, async (req, res) => {
+  try {
+    const { name, type, color, icon } = req.body;
+    if (!name || !['expense', 'income'].includes(type)) {
+      return res.status(400).json({ error: 'Nome e tipo (expense/income) são obrigatórios.' });
+    }
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO categories (id, name, type, color, icon, is_default) VALUES (?, ?, ?, ?, ?, 0)`,
+      [id, name.trim(), type, color || '#64748b', icon || 'tag']
+    );
+    const [[category]] = await pool.query(`SELECT * FROM categories WHERE id = ?`, [id]);
+    res.status(201).json({ category });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/categories/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM categories WHERE id = ? AND is_default = 0`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 6. TRANSAÇÕES (CONTAS A PAGAR, SALÁRIOS, PARCELAS, RECORRÊNCIA & RATEIO)
+// ==============================================================================
+async function computeSplits(amount, splitType, splitMemberIds, customSplits) {
+  if (!splitType || splitType === 'none') return [];
+
+  if (splitType === 'custom' && Array.isArray(customSplits) && customSplits.length > 0) {
+    return customSplits.map((s) => ({
+      member_id: s.member_id,
+      share_percentage: Number(s.share_percentage ?? ((Number(s.share_amount || 0) / (amount || 1)) * 100)).toFixed(2),
+      share_amount: Number(s.share_amount ?? ((amount * Number(s.share_percentage || 0)) / 100)).toFixed(2),
+    }));
+  }
+
+  let members = [];
+  if (Array.isArray(splitMemberIds) && splitMemberIds.length > 0) {
+    const placeholders = splitMemberIds.map(() => '?').join(',');
+    const [rows] = await pool.query(
+      `SELECT id, monthly_income FROM users WHERE id IN (${placeholders}) AND is_active = 1`,
+      splitMemberIds
+    );
+    members = rows;
+  } else {
+    const [rows] = await pool.query(`SELECT id, monthly_income FROM users WHERE is_active = 1`);
+    members = rows;
+  }
+
+  if (members.length === 0) return [];
+
+  if (splitType === 'proportional') {
+    const totalIncome = members.reduce((sum, m) => sum + Number(m.monthly_income || 0), 0);
+    if (totalIncome > 0) {
+      let remaining = Number(amount);
+      return members.map((m, idx) => {
+        const ratio = Number(m.monthly_income || 0) / totalIncome;
+        const pct = Number((ratio * 100).toFixed(2));
+        const val = idx === members.length - 1
+          ? Number(remaining.toFixed(2))
+          : Number((amount * ratio).toFixed(2));
+        remaining -= val;
+        return { member_id: m.id, share_percentage: pct, share_amount: val };
+      });
+    }
+  }
+
+  // Fallback / equal
+  const pct = Number((100 / members.length).toFixed(2));
+  let remaining = Number(amount);
+  return members.map((m, idx) => {
+    const val = idx === members.length - 1
+      ? Number(remaining.toFixed(2))
+      : Number((amount / members.length).toFixed(2));
+    remaining -= val;
+    return { member_id: m.id, share_percentage: pct, share_amount: val };
+  });
+}
+
+async function fetchTransactionsWithSplits(whereSql, params, userId) {
+  const [rows] = await pool.query(
+    `SELECT t.*,
+            c.name AS category_name, c.color AS category_color, c.icon AS category_icon,
+            u.name AS owner_name, u.color AS owner_color,
+            pb.name AS paid_by_name, pb.color AS paid_by_color,
+            cc.name AS card_name, cc.color AS card_color,
+            p.title AS project_title
+     FROM transactions t
+     LEFT JOIN categories c ON c.id = t.category_id
+     LEFT JOIN users u ON u.id = t.owner_id
+     LEFT JOIN users pb ON pb.id = t.paid_by_id
+     LEFT JOIN credit_cards cc ON cc.id = t.credit_card_id
+     LEFT JOIN projects p ON p.id = t.project_id
+     ${whereSql}
+     ORDER BY t.due_date ASC, t.created_at DESC`,
+    params
+  );
+
+  const visible = rows.filter((r) => canUserSee(r, userId));
+  if (visible.length === 0) return [];
+
+  const ids = visible.map((r) => r.id);
+  const placeholders = ids.map(() => '?').join(',');
+  const [splitRows] = await pool.query(
+    `SELECT s.*, u.name AS member_name, u.color AS member_color
+     FROM transaction_splits s
+     JOIN users u ON u.id = s.member_id
+     WHERE s.transaction_id IN (${placeholders})`,
+    ids
+  );
+
+  const splitsByTx = new Map();
+  for (const s of splitRows) {
+    const list = splitsByTx.get(s.transaction_id) || [];
+    list.push({
+      ...s,
+      share_percentage: Number(s.share_percentage),
+      share_amount: Number(s.share_amount),
+      is_settled: Boolean(s.is_settled),
+    });
+    splitsByTx.set(s.transaction_id, list);
+  }
+
+  const today = formatDateOnly(new Date());
+  return visible.map((r) => {
+    const computedStatus =
+      r.status === 'pending' && r.due_date < today ? 'overdue' : r.status;
+    return {
+      ...r,
+      amount: Number(r.amount),
+      is_recurring: Boolean(r.is_recurring),
+      shared_with: parseJsonSafe(r.shared_with, []),
+      computed_status: computedStatus,
+      splits: splitsByTx.get(r.id) || [],
+    };
+  });
+}
+
+app.get('/api/transactions', authenticate, async (req, res) => {
+  try {
+    const { month, type, status, category_id, credit_card_id, project_id, owner_id } = req.query;
+    const where = ['1 = 1'];
+    const params = [];
+
+    if (month) {
+      where.push(`(DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?)`);
+      params.push(month, month);
+    }
+    if (type) { where.push(`t.type = ?`); params.push(type); }
+    if (status && status !== 'all') {
+      if (status === 'overdue') {
+        where.push(`t.status = 'pending' AND t.due_date < CURDATE()`);
+      } else {
+        where.push(`t.status = ?`);
+        params.push(status);
+      }
+    }
+    if (category_id) { where.push(`t.category_id = ?`); params.push(category_id); }
+    if (credit_card_id) { where.push(`t.credit_card_id = ?`); params.push(credit_card_id); }
+    if (project_id) { where.push(`t.project_id = ?`); params.push(project_id); }
+    if (owner_id) { where.push(`t.owner_id = ?`); params.push(owner_id); }
+
+    const transactions = await fetchTransactionsWithSplits(`WHERE ${where.join(' AND ')}`, params, req.userId);
+    res.json({ transactions });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/transactions', authenticate, async (req, res) => {
+  try {
+    const {
+      title, description, type, amount, category_id, due_date, paid_date,
+      status = 'pending', payment_method = 'pix', credit_card_id = null,
+      invoice_month = null, is_recurring = false, recurrence_interval = null,
+      recurrence_count = 1, installment_total = 1, project_id = null,
+      owner_id, paid_by_id = null, visibility = 'family', shared_with = [],
+      split_type = 'none', split_member_ids = [], custom_splits = [],
+      attachment_url = null,
+    } = req.body;
+
+    if (!title || !['expense', 'income'].includes(type) || !amount || !due_date) {
+      return res.status(400).json({ error: 'Título, tipo, valor e data de vencimento são obrigatórios.' });
+    }
+
+    const totalInstallments = Math.max(1, Math.min(60, parseInt(installment_total || 1, 10)));
+    const totalRecurrences = is_recurring
+      ? Math.max(1, Math.min(24, parseInt(recurrence_count || 6, 10)))
+      : 1;
+
+    // Se tiver cartão de crédito, descobre o closing_day para calcular invoice_month
+    let cardClosingDay = 10;
+    if (credit_card_id) {
+      const [[card]] = await pool.query(`SELECT closing_day FROM credit_cards WHERE id = ?`, [credit_card_id]);
+      if (card) cardClosingDay = card.closing_day;
+    }
+
+    const groupId = (totalInstallments > 1 || totalRecurrences > 1) ? uuid() : null;
+    const effectiveOwnerId = owner_id || req.userId;
+    const createdIds = [];
+
+    const count = totalInstallments > 1 ? totalInstallments : totalRecurrences;
+    const perItemAmount = totalInstallments > 1
+      ? Number((Number(amount) / totalInstallments).toFixed(2))
+      : Number(amount);
+
+    for (let i = 0; i < count; i++) {
+      const id = uuid();
+      let itemDueDate = due_date;
+      if (i > 0) {
+        if (totalInstallments > 1 || recurrence_interval === 'monthly' || !recurrence_interval) {
+          itemDueDate = addMonths(due_date, i);
+        } else if (recurrence_interval === 'weekly') {
+          itemDueDate = addDays(due_date, i * 7);
+        } else if (recurrence_interval === 'yearly') {
+          itemDueDate = addMonths(due_date, i * 12);
+        }
+      }
+
+      const itemInvoiceMonth = credit_card_id
+        ? (invoice_month ? addMonths(`${invoice_month}-01`, i).slice(0, 7) : computeInvoiceMonth(itemDueDate, cardClosingDay))
+        : null;
+
+      const itemStatus = i === 0 ? status : 'pending';
+      const itemPaidDate = itemStatus === 'paid' ? (paid_date || itemDueDate) : null;
+      const itemPaidBy = itemStatus === 'paid' ? (paid_by_id || effectiveOwnerId) : paid_by_id;
+
+      await pool.query(
+        `INSERT INTO transactions (
+          id, title, description, type, amount, category_id, due_date, paid_date, status,
+          payment_method, credit_card_id, invoice_month, is_recurring, recurrence_interval,
+          recurrence_group_id, installment_number, installment_total, installment_group_id,
+          project_id, owner_id, paid_by_id, visibility, shared_with, split_type, attachment_url
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          totalInstallments > 1 ? `${title.trim()} (${i + 1}/${totalInstallments})` : title.trim(),
+          description || null,
+          type,
+          perItemAmount,
+          category_id || null,
+          itemDueDate,
+          itemPaidDate,
+          itemStatus,
+          credit_card_id ? 'credito' : payment_method,
+          credit_card_id || null,
+          itemInvoiceMonth,
+          is_recurring ? 1 : 0,
+          is_recurring ? (recurrence_interval || 'monthly') : null,
+          is_recurring ? groupId : null,
+          totalInstallments > 1 ? i + 1 : null,
+          totalInstallments > 1 ? totalInstallments : null,
+          totalInstallments > 1 ? groupId : null,
+          project_id || null,
+          effectiveOwnerId,
+          itemPaidBy || null,
+          visibility,
+          JSON.stringify(Array.isArray(shared_with) ? shared_with : []),
+          type === 'expense' ? split_type : 'none',
+          attachment_url || null,
+        ]
+      );
+
+      if (type === 'expense' && split_type && split_type !== 'none') {
+        const splits = await computeSplits(perItemAmount, split_type, split_member_ids, custom_splits);
+        for (const s of splits) {
+          await pool.query(
+            `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount, is_settled)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [uuid(), id, s.member_id, s.share_percentage, s.share_amount, itemPaidBy === s.member_id && itemStatus === 'paid' ? 1 : 0]
+          );
+        }
+      }
+
+      createdIds.push(id);
+    }
+
+    res.status(201).json({ ids: createdIds, count: createdIds.length });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/transactions/:id', authenticate, async (req, res) => {
+  try {
+    const {
+      title, description, type, amount, category_id, due_date, paid_date,
+      status, payment_method, credit_card_id, invoice_month, project_id,
+      owner_id, paid_by_id, visibility, shared_with, split_type,
+      split_member_ids, custom_splits, attachment_url,
+    } = req.body;
+
+    await pool.query(
+      `UPDATE transactions SET
+        title = COALESCE(?, title),
+        description = ?,
+        type = COALESCE(?, type),
+        amount = COALESCE(?, amount),
+        category_id = ?,
+        due_date = COALESCE(?, due_date),
+        paid_date = ?,
+        status = COALESCE(?, status),
+        payment_method = COALESCE(?, payment_method),
+        credit_card_id = ?,
+        invoice_month = ?,
+        project_id = ?,
+        owner_id = COALESCE(?, owner_id),
+        paid_by_id = ?,
+        visibility = COALESCE(?, visibility),
+        shared_with = COALESCE(?, shared_with),
+        split_type = COALESCE(?, split_type),
+        attachment_url = COALESCE(?, attachment_url)
+       WHERE id = ?`,
+      [
+        title?.trim() || null,
+        description ?? null,
+        type || null,
+        amount !== undefined ? Number(amount) : null,
+        category_id || null,
+        due_date || null,
+        paid_date || null,
+        status || null,
+        payment_method || null,
+        credit_card_id || null,
+        invoice_month || null,
+        project_id || null,
+        owner_id || null,
+        paid_by_id || null,
+        visibility || null,
+        shared_with !== undefined ? JSON.stringify(shared_with) : null,
+        split_type || null,
+        attachment_url || null,
+        req.params.id,
+      ]
+    );
+
+    if (split_type !== undefined) {
+      await pool.query(`DELETE FROM transaction_splits WHERE transaction_id = ?`, [req.params.id]);
+      if (split_type !== 'none') {
+        const [[tx]] = await pool.query(`SELECT amount, paid_by_id, status FROM transactions WHERE id = ?`, [req.params.id]);
+        const splits = await computeSplits(Number(tx.amount), split_type, split_member_ids, custom_splits);
+        for (const s of splits) {
+          await pool.query(
+            `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount, is_settled)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [uuid(), req.params.id, s.member_id, s.share_percentage, s.share_amount, tx.paid_by_id === s.member_id && tx.status === 'paid' ? 1 : 0]
+          );
+        }
+      }
+    }
+
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/transactions/:id/pay', authenticate, async (req, res) => {
+  try {
+    const { status, paid_by_id, paid_date } = req.body;
+    const nextStatus = status || 'paid';
+    const nextPaidDate = nextStatus === 'paid' ? (paid_date || formatDateOnly(new Date())) : null;
+    const nextPaidBy = nextStatus === 'paid' ? (paid_by_id || req.userId) : null;
+
+    await pool.query(
+      `UPDATE transactions SET status = ?, paid_date = ?, paid_by_id = ? WHERE id = ?`,
+      [nextStatus, nextPaidDate, nextPaidBy, req.params.id]
+    );
+
+    if (nextStatus === 'paid' && nextPaidBy) {
+      await pool.query(
+        `UPDATE transaction_splits SET is_settled = 1, settled_at = NOW()
+         WHERE transaction_id = ? AND member_id = ?`,
+        [req.params.id, nextPaidBy]
+      );
+    }
+
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/splits/:splitId/settle', authenticate, async (req, res) => {
+  try {
+    const { is_settled } = req.body;
+    await pool.query(
+      `UPDATE transaction_splits SET is_settled = ?, settled_at = ? WHERE id = ?`,
+      [is_settled ? 1 : 0, is_settled ? new Date() : null, req.params.splitId]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/transactions/:id', authenticate, async (req, res) => {
+  try {
+    const deleteGroup = req.query.deleteGroup === 'true';
+    if (deleteGroup) {
+      const [[tx]] = await pool.query(
+        `SELECT installment_group_id, recurrence_group_id, due_date FROM transactions WHERE id = ?`,
+        [req.params.id]
+      );
+      if (tx?.installment_group_id) {
+        await pool.query(
+          `DELETE FROM transactions WHERE installment_group_id = ? AND due_date >= ?`,
+          [tx.installment_group_id, tx.due_date]
+        );
+        return res.json({ ok: true });
+      }
+      if (tx?.recurrence_group_id) {
+        await pool.query(
+          `DELETE FROM transactions WHERE recurrence_group_id = ? AND due_date >= ?`,
+          [tx.recurrence_group_id, tx.due_date]
+        );
+        return res.json({ ok: true });
+      }
+    }
+    await pool.query(`DELETE FROM transactions WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Resumo Financeiro Consolidado + Rateio entre Membros
+app.get('/api/finance/summary', authenticate, async (req, res) => {
+  try {
+    const month = req.query.month || formatDateOnly(new Date()).slice(0, 7);
+    const transactions = await fetchTransactionsWithSplits(
+      `WHERE DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?`,
+      [month, month],
+      req.userId
+    );
+
+    const [members] = await pool.query(`SELECT id, name, color, monthly_income, relationship FROM users WHERE is_active = 1`);
+
+    let totalIncome = 0;
+    let receivedIncome = 0;
+    let totalExpenses = 0;
+    let paidExpenses = 0;
+    let overdueExpenses = 0;
+    const byCategoryMap = new Map();
+    const memberStatsMap = new Map();
+
+    for (const m of members) {
+      memberStatsMap.set(m.id, {
+        member_id: m.id,
+        name: m.name,
+        color: m.color,
+        relationship: m.relationship,
+        monthly_income: Number(m.monthly_income || 0),
+        income_received: 0,
+        paid_out_of_pocket: 0,
+        fair_share: 0,
+        unsettled_share: 0,
+      });
+    }
+
+    const today = formatDateOnly(new Date());
+    const inSevenDays = addDays(today, 7);
+    const upcomingBills = [];
+
+    for (const tx of transactions) {
+      if (tx.status === 'cancelled') continue;
+
+      if (tx.type === 'income') {
+        totalIncome += tx.amount;
+        if (tx.status === 'paid') receivedIncome += tx.amount;
+        const ms = memberStatsMap.get(tx.owner_id);
+        if (ms) ms.income_received += tx.amount;
+      } else {
+        totalExpenses += tx.amount;
+        if (tx.status === 'paid') {
+          paidExpenses += tx.amount;
+          const payer = memberStatsMap.get(tx.paid_by_id || tx.owner_id);
+          if (payer) payer.paid_out_of_pocket += tx.amount;
+        } else if (tx.computed_status === 'overdue') {
+          overdueExpenses += tx.amount;
+        }
+
+        if (tx.status === 'pending' && tx.due_date >= today && tx.due_date <= inSevenDays) {
+          upcomingBills.push(tx);
+        }
+
+        const catKey = tx.category_name || 'Sem categoria';
+        const prev = byCategoryMap.get(catKey) || { name: catKey, color: tx.category_color || '#64748b', total: 0 };
+        prev.total += tx.amount;
+        byCategoryMap.set(catKey, prev);
+
+        // Rateio entre membros
+        if (tx.splits && tx.splits.length > 0) {
+          for (const s of tx.splits) {
+            const ms = memberStatsMap.get(s.member_id);
+            if (ms) {
+              ms.fair_share += s.share_amount;
+              if (!s.is_settled) ms.unsettled_share += s.share_amount;
+            }
+          }
+        } else {
+          const ms = memberStatsMap.get(tx.owner_id);
+          if (ms) ms.fair_share += tx.amount;
+        }
+      }
+    }
+
+    // Histórico dos últimos 6 meses
+    const history = [];
+    for (let i = 5; i >= 0; i--) {
+      const targetMonth = addMonths(`${month}-01`, -i).slice(0, 7);
+      const [hRows] = await pool.query(
+        `SELECT type, SUM(amount) AS total
+         FROM transactions
+         WHERE status != 'cancelled' AND (DATE_FORMAT(due_date, '%Y-%m') = ? OR invoice_month = ?)
+           AND (visibility = 'family' OR owner_id = ?)
+         GROUP BY type`,
+        [targetMonth, targetMonth, req.userId]
+      );
+      const inc = Number(hRows.find((r) => r.type === 'income')?.total || 0);
+      const exp = Number(hRows.find((r) => r.type === 'expense')?.total || 0);
+      history.push({ month: targetMonth, income: inc, expense: exp, balance: inc - exp });
+    }
+
+    const memberBalances = Array.from(memberStatsMap.values()).map((m) => ({
+      ...m,
+      balance: Number((m.paid_out_of_pocket - m.fair_share).toFixed(2)),
+    }));
+
+    res.json({
+      month,
+      totals: {
+        totalIncome: Number(totalIncome.toFixed(2)),
+        receivedIncome: Number(receivedIncome.toFixed(2)),
+        totalExpenses: Number(totalExpenses.toFixed(2)),
+        paidExpenses: Number(paidExpenses.toFixed(2)),
+        pendingExpenses: Number((totalExpenses - paidExpenses).toFixed(2)),
+        overdueExpenses: Number(overdueExpenses.toFixed(2)),
+        projectedBalance: Number((totalIncome - totalExpenses).toFixed(2)),
+        realizedBalance: Number((receivedIncome - paidExpenses).toFixed(2)),
+      },
+      byCategory: Array.from(byCategoryMap.values()).sort((a, b) => b.total - a.total),
+      memberBalances,
+      upcomingBills,
+      history,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 7. CARTÕES DE CRÉDITO & FATURAS
+// ==============================================================================
+app.get('/api/credit-cards', authenticate, async (req, res) => {
+  try {
+    const month = req.query.month || formatDateOnly(new Date()).slice(0, 7);
+    const [cards] = await pool.query(
+      `SELECT cc.*, u.name AS owner_name, u.color AS owner_color
+       FROM credit_cards cc
+       JOIN users u ON u.id = cc.owner_id
+       WHERE cc.is_active = 1
+       ORDER BY cc.name ASC`
+    );
+
+    const visibleCards = cards.filter((c) => c.visibility === 'family' || c.owner_id === req.userId);
+    const result = [];
+
+    for (const card of visibleCards) {
+      const items = await fetchTransactionsWithSplits(
+        `WHERE t.credit_card_id = ? AND t.invoice_month = ? AND t.status != 'cancelled'`,
+        [card.id, month],
+        req.userId
+      );
+      const [[openRow]] = await pool.query(
+        `SELECT COALESCE(SUM(amount), 0) AS total_open
+         FROM transactions
+         WHERE credit_card_id = ? AND status = 'pending'`,
+        [card.id]
+      );
+      const invoiceTotal = items.reduce((sum, i) => sum + i.amount, 0);
+      const invoicePaid = items.length > 0 && items.every((i) => i.status === 'paid');
+      const totalOpen = Number(openRow.total_open || 0);
+
+      result.push({
+        ...card,
+        credit_limit: Number(card.credit_limit),
+        invoice_month: month,
+        invoice_total: Number(invoiceTotal.toFixed(2)),
+        invoice_paid: invoicePaid,
+        used_limit: Number(totalOpen.toFixed(2)),
+        available_limit: Number(Math.max(0, Number(card.credit_limit) - totalOpen).toFixed(2)),
+        items,
+      });
+    }
+
+    res.json({ cards: result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/credit-cards', authenticate, async (req, res) => {
+  try {
+    const { name, brand, last_four, credit_limit, closing_day, due_day, owner_id, visibility, color } = req.body;
+    if (!name) return res.status(400).json({ error: 'Nome do cartão é obrigatório.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO credit_cards (id, name, brand, last_four, credit_limit, closing_day, due_day, owner_id, visibility, color)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        name.trim(),
+        brand || 'Mastercard',
+        last_four || null,
+        Number(credit_limit || 0),
+        parseInt(closing_day || 10, 10),
+        parseInt(due_day || 17, 10),
+        owner_id || req.userId,
+        visibility || 'family',
+        color || '#1e293b',
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/credit-cards/:id', authenticate, async (req, res) => {
+  try {
+    const { name, brand, last_four, credit_limit, closing_day, due_day, owner_id, visibility, color } = req.body;
+    await pool.query(
+      `UPDATE credit_cards SET
+        name = COALESCE(?, name),
+        brand = COALESCE(?, brand),
+        last_four = ?,
+        credit_limit = COALESCE(?, credit_limit),
+        closing_day = COALESCE(?, closing_day),
+        due_day = COALESCE(?, due_day),
+        owner_id = COALESCE(?, owner_id),
+        visibility = COALESCE(?, visibility),
+        color = COALESCE(?, color)
+       WHERE id = ?`,
+      [
+        name?.trim() || null,
+        brand || null,
+        last_four || null,
+        credit_limit !== undefined ? Number(credit_limit) : null,
+        closing_day !== undefined ? parseInt(closing_day, 10) : null,
+        due_day !== undefined ? parseInt(due_day, 10) : null,
+        owner_id || null,
+        visibility || null,
+        color || null,
+        req.params.id,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/credit-cards/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`UPDATE credit_cards SET is_active = 0 WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/credit-cards/:id/pay-invoice', authenticate, async (req, res) => {
+  try {
+    const { month, paid_by_id } = req.body;
+    if (!month) return res.status(400).json({ error: 'Informe o mês da fatura (YYYY-MM).' });
+    const today = formatDateOnly(new Date());
+    await pool.query(
+      `UPDATE transactions
+       SET status = 'paid', paid_date = ?, paid_by_id = ?
+       WHERE credit_card_id = ? AND invoice_month = ? AND status = 'pending'`,
+      [today, paid_by_id || req.userId, req.params.id, month]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 8. TAREFAS FAMILIARES
+// ==============================================================================
+app.get('/api/tasks', authenticate, async (req, res) => {
+  try {
+    const { status, assigned_to, project_id } = req.query;
+    const where = ['1 = 1'];
+    const params = [];
+    if (status && status !== 'all') { where.push(`t.status = ?`); params.push(status); }
+    if (assigned_to && assigned_to !== 'all') { where.push(`t.assigned_to = ?`); params.push(assigned_to); }
+    if (project_id) { where.push(`t.project_id = ?`); params.push(project_id); }
+
+    const [rows] = await pool.query(
+      `SELECT t.*,
+              a.name AS assignee_name, a.color AS assignee_color,
+              c.name AS creator_name,
+              p.title AS project_title
+       FROM tasks t
+       LEFT JOIN users a ON a.id = t.assigned_to
+       LEFT JOIN users c ON c.id = t.created_by
+       LEFT JOIN projects p ON p.id = t.project_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY FIELD(t.status, 'in_progress', 'todo', 'done'), t.due_date IS NULL, t.due_date ASC, FIELD(t.priority, 'urgent', 'high', 'medium', 'low')`,
+      params
+    );
+
+    const visible = rows
+      .filter((r) => canUserSee(r, req.userId, 'created_by'))
+      .map((r) => ({
+        ...r,
+        is_recurring: Boolean(r.is_recurring),
+        shared_with: parseJsonSafe(r.shared_with, []),
+      }));
+
+    res.json({ tasks: visible });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tasks', authenticate, async (req, res) => {
+  try {
+    const {
+      title, description, status = 'todo', priority = 'medium', category = 'Casa',
+      due_date = null, due_time = null, is_recurring = false, recurrence_interval = null,
+      assigned_to = null, project_id = null, visibility = 'family', shared_with = [],
+    } = req.body;
+    if (!title) return res.status(400).json({ error: 'Título da tarefa é obrigatório.' });
+
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO tasks (
+        id, title, description, status, priority, category, due_date, due_time,
+        is_recurring, recurrence_interval, assigned_to, created_by, project_id, visibility, shared_with
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id, title.trim(), description || null, status, priority, category,
+        due_date || null, due_time || null, is_recurring ? 1 : 0,
+        is_recurring ? (recurrence_interval || 'weekly') : null,
+        assigned_to || null, req.userId, project_id || null,
+        visibility, JSON.stringify(Array.isArray(shared_with) ? shared_with : []),
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/tasks/:id', authenticate, async (req, res) => {
+  try {
+    const {
+      title, description, status, priority, category, due_date, due_time,
+      is_recurring, recurrence_interval, assigned_to, project_id, visibility, shared_with,
+    } = req.body;
+
+    const [[prev]] = await pool.query(`SELECT * FROM tasks WHERE id = ?`, [req.params.id]);
+    if (!prev) return res.status(404).json({ error: 'Tarefa não encontrada.' });
+
+    const nextStatus = status || prev.status;
+    const completedAt = nextStatus === 'done' && prev.status !== 'done' ? new Date() : prev.completed_at;
+
+    await pool.query(
+      `UPDATE tasks SET
+        title = COALESCE(?, title),
+        description = ?,
+        status = ?,
+        priority = COALESCE(?, priority),
+        category = COALESCE(?, category),
+        due_date = ?,
+        due_time = ?,
+        is_recurring = COALESCE(?, is_recurring),
+        recurrence_interval = ?,
+        assigned_to = ?,
+        project_id = ?,
+        visibility = COALESCE(?, visibility),
+        shared_with = COALESCE(?, shared_with),
+        completed_at = ?
+       WHERE id = ?`,
+      [
+        title?.trim() || null,
+        description !== undefined ? description : prev.description,
+        nextStatus,
+        priority || null,
+        category || null,
+        due_date !== undefined ? (due_date || null) : prev.due_date,
+        due_time !== undefined ? (due_time || null) : prev.due_time,
+        is_recurring !== undefined ? (is_recurring ? 1 : 0) : null,
+        recurrence_interval !== undefined ? recurrence_interval : prev.recurrence_interval,
+        assigned_to !== undefined ? (assigned_to || null) : prev.assigned_to,
+        project_id !== undefined ? (project_id || null) : prev.project_id,
+        visibility || null,
+        shared_with !== undefined ? JSON.stringify(shared_with) : null,
+        completedAt,
+        req.params.id,
+      ]
+    );
+
+    // Premia automaticamente pontos ao concluir a tarefa
+    if (nextStatus === 'done' && prev.status !== 'done') {
+      const ptsMap = { urgent: 25, high: 20, medium: 15, low: 10 };
+      const pts = ptsMap[prev.priority] || 15;
+      const beneficiary = prev.assigned_to || req.userId;
+      await pool.query(
+        `INSERT INTO member_points_log (id, member_id, points, reason) VALUES (?, ?, ?, ?)`,
+        [uuid(), beneficiary, pts, `Tarefa concluída: ${prev.title}`]
+      ).catch(() => {});
+    }
+
+    // Se tarefa recorrente foi concluída, gera automaticamente a próxima ocorrência
+    if (nextStatus === 'done' && prev.status !== 'done' && prev.is_recurring && prev.recurrence_interval) {
+      const baseDate = prev.due_date || formatDateOnly(new Date());
+      let nextDue = addDays(baseDate, 7);
+      if (prev.recurrence_interval === 'daily') nextDue = addDays(baseDate, 1);
+      if (prev.recurrence_interval === 'monthly') nextDue = addMonths(baseDate, 1);
+
+      await pool.query(
+        `INSERT INTO tasks (
+          id, title, description, status, priority, category, due_date, due_time,
+          is_recurring, recurrence_interval, assigned_to, created_by, project_id, visibility, shared_with
+        ) VALUES (?, ?, ?, 'todo', ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+        [
+          uuid(), prev.title, prev.description, prev.priority, prev.category, nextDue, prev.due_time,
+          prev.recurrence_interval, prev.assigned_to, prev.created_by, prev.project_id,
+          prev.visibility, typeof prev.shared_with === 'string' ? prev.shared_with : JSON.stringify(prev.shared_with || []),
+        ]
+      );
+    }
+
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/tasks/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM tasks WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 9. PROJETOS FAMILIARES (+ ETAPAS + ORÇAMENTO INTEGRADO)
+// ==============================================================================
+app.get('/api/projects', authenticate, async (req, res) => {
+  try {
+    const [projects] = await pool.query(
+      `SELECT p.*, u.name AS owner_name, u.color AS owner_color
+       FROM projects p
+       JOIN users u ON u.id = p.owner_id
+       ORDER BY FIELD(p.status, 'active', 'planning', 'paused', 'completed', 'cancelled'), p.created_at DESC`
+    );
+
+    const visible = projects.filter((p) => canUserSee(p, req.userId));
+    const enriched = [];
+
+    for (const proj of visible) {
+      const [milestones] = await pool.query(
+        `SELECT m.*, u.name AS assignee_name, u.color AS assignee_color
+         FROM project_milestones m
+         LEFT JOIN users u ON u.id = m.assigned_to
+         WHERE m.project_id = ?
+         ORDER BY m.sort_order ASC, m.created_at ASC`,
+        [proj.id]
+      );
+      const [[txStats]] = await pool.query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN type = 'expense' AND status != 'cancelled' THEN amount ELSE 0 END), 0) AS total_spent,
+           COALESCE(SUM(CASE WHEN type = 'expense' AND status = 'paid' THEN amount ELSE 0 END), 0) AS paid_spent,
+           COUNT(*) AS tx_count
+         FROM transactions
+         WHERE project_id = ?`,
+        [proj.id]
+      );
+      const [[taskStats]] = await pool.query(
+        `SELECT COUNT(*) AS total_tasks,
+                SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done_tasks
+         FROM tasks WHERE project_id = ?`,
+        [proj.id]
+      );
+
+      const totalSteps = milestones.length;
+      const doneSteps = milestones.filter((m) => m.is_completed).length;
+      const progress = totalSteps > 0 ? Math.round((doneSteps / totalSteps) * 100) : 0;
+
+      enriched.push({
+        ...proj,
+        budget: Number(proj.budget || 0),
+        total_spent: Number(txStats.total_spent || 0),
+        paid_spent: Number(txStats.paid_spent || 0),
+        tx_count: Number(txStats.tx_count || 0),
+        total_tasks: Number(taskStats.total_tasks || 0),
+        done_tasks: Number(taskStats.done_tasks || 0),
+        progress,
+        shared_with: parseJsonSafe(proj.shared_with, []),
+        milestones: milestones.map((m) => ({
+          ...m,
+          is_completed: Boolean(m.is_completed),
+          estimated_cost: Number(m.estimated_cost || 0),
+        })),
+      });
+    }
+
+    res.json({ projects: enriched });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects', authenticate, async (req, res) => {
+  try {
+    const {
+      title, description, status = 'planning', budget = 0,
+      start_date = null, target_date = null, visibility = 'family',
+      shared_with = [], color = '#0f766e',
+    } = req.body;
+    if (!title) return res.status(400).json({ error: 'Título do projeto é obrigatório.' });
+
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO projects (id, title, description, status, budget, start_date, target_date, owner_id, visibility, shared_with, color)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id, title.trim(), description || null, status, Number(budget || 0),
+        start_date || null, target_date || null, req.userId, visibility,
+        JSON.stringify(Array.isArray(shared_with) ? shared_with : []), color,
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/projects/:id', authenticate, async (req, res) => {
+  try {
+    const { title, description, status, budget, start_date, target_date, visibility, shared_with, color } = req.body;
+    await pool.query(
+      `UPDATE projects SET
+        title = COALESCE(?, title),
+        description = ?,
+        status = COALESCE(?, status),
+        budget = COALESCE(?, budget),
+        start_date = ?,
+        target_date = ?,
+        visibility = COALESCE(?, visibility),
+        shared_with = COALESCE(?, shared_with),
+        color = COALESCE(?, color)
+       WHERE id = ?`,
+      [
+        title?.trim() || null, description ?? null, status || null,
+        budget !== undefined ? Number(budget) : null,
+        start_date || null, target_date || null, visibility || null,
+        shared_with !== undefined ? JSON.stringify(shared_with) : null,
+        color || null, req.params.id,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/projects/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM projects WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/milestones', authenticate, async (req, res) => {
+  try {
+    const { title, due_date, assigned_to, estimated_cost } = req.body;
+    if (!title) return res.status(400).json({ error: 'Título da etapa é obrigatório.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO project_milestones (id, project_id, title, due_date, assigned_to, estimated_cost)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, req.params.id, title.trim(), due_date || null, assigned_to || null, Number(estimated_cost || 0)]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/milestones/:id', authenticate, async (req, res) => {
+  try {
+    const { is_completed, title, due_date, assigned_to, estimated_cost } = req.body;
+    const fields = [];
+    const params = [];
+    if (is_completed !== undefined) { fields.push('is_completed = ?'); params.push(is_completed ? 1 : 0); }
+    if (title !== undefined) { fields.push('title = ?'); params.push(title.trim()); }
+    if (due_date !== undefined) { fields.push('due_date = ?'); params.push(due_date || null); }
+    if (assigned_to !== undefined) { fields.push('assigned_to = ?'); params.push(assigned_to || null); }
+    if (estimated_cost !== undefined) { fields.push('estimated_cost = ?'); params.push(Number(estimated_cost || 0)); }
+
+    if (fields.length > 0) {
+      params.push(req.params.id);
+      await pool.query(`UPDATE project_milestones SET ${fields.join(', ')} WHERE id = ?`, params);
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/milestones/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM project_milestones WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 10. CALENDÁRIO UNIFICADO + GOOGLE CALENDAR (ICS + OAuth2)
+// ==============================================================================
+function isGoogleOAuthConfigured() {
+  return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+}
+
+async function getValidGoogleAccessToken(userId) {
+  const [[user]] = await pool.query(
+    `SELECT google_access_token, google_refresh_token, google_token_expiry, google_calendar_id FROM users WHERE id = ?`,
+    [userId]
+  );
+  if (!user || (!user.google_access_token && !user.google_refresh_token)) return null;
+
+  const isExpired = !user.google_token_expiry || new Date(user.google_token_expiry).getTime() <= Date.now() + 60000;
+  if (!isExpired && user.google_access_token) {
+    return { token: user.google_access_token, calendarId: user.google_calendar_id || 'primary' };
+  }
+
+  if (!user.google_refresh_token || !isGoogleOAuthConfigured()) return null;
+
+  const resp = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: process.env.GOOGLE_CLIENT_ID,
+      client_secret: process.env.GOOGLE_CLIENT_SECRET,
+      refresh_token: user.google_refresh_token,
+      grant_type: 'refresh_token',
+    }),
+  });
+  if (!resp.ok) return null;
+  const data = await resp.json();
+  const expiry = new Date(Date.now() + (data.expires_in || 3600) * 1000);
+  await pool.query(
+    `UPDATE users SET google_access_token = ?, google_token_expiry = ? WHERE id = ?`,
+    [data.access_token, expiry, userId]
+  );
+  return { token: data.access_token, calendarId: user.google_calendar_id || 'primary' };
+}
+
+async function pushEventToGoogle(userId, event) {
+  try {
+    const auth = await getValidGoogleAccessToken(userId);
+    if (!auth) return null;
+
+    const body = {
+      summary: event.title,
+      description: event.description || '',
+      location: event.location || '',
+      start: event.all_day
+        ? { date: String(event.start_at).slice(0, 10) }
+        : { dateTime: new Date(String(event.start_at).replace(' ', 'T')).toISOString() },
+      end: event.all_day
+        ? { date: String(event.end_at).slice(0, 10) }
+        : { dateTime: new Date(String(event.end_at).replace(' ', 'T')).toISOString() },
+    };
+
+    const url = event.google_event_id
+      ? `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(auth.calendarId)}/events/${encodeURIComponent(event.google_event_id)}`
+      : `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(auth.calendarId)}/events`;
+
+    const resp = await fetch(url, {
+      method: event.google_event_id ? 'PUT' : 'POST',
+      headers: {
+        Authorization: `Bearer ${auth.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!resp.ok) return null;
+    const gEvent = await resp.json();
+    await pool.query(
+      `UPDATE calendar_events SET google_event_id = ?, google_html_link = ? WHERE id = ?`,
+      [gEvent.id, gEvent.htmlLink || null, event.id]
+    );
+    return gEvent;
+  } catch (err) {
+    console.warn('[GOOGLE-CAL] Falha ao sincronizar evento:', err.message);
+    return null;
+  }
+}
+
+app.get('/api/calendar/unified', authenticate, async (req, res) => {
+  try {
+    const now = new Date();
+    const start = req.query.start || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+    const end = req.query.end || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-31`;
+
+    // 1. Compromissos próprios
+    const [eventRows] = await pool.query(
+      `SELECT e.*, u.name AS owner_name, u.color AS owner_color
+       FROM calendar_events e
+       JOIN users u ON u.id = e.owner_id
+       WHERE DATE(e.start_at) <= ? AND DATE(e.end_at) >= ?
+       ORDER BY e.start_at ASC`,
+      [end, start]
+    );
+    const events = eventRows
+      .filter((e) => canUserSee(e, req.userId))
+      .map((e) => ({
+        ...e,
+        all_day: Boolean(e.all_day),
+        participants: parseJsonSafe(e.participants, []),
+        source: 'event',
+      }));
+
+    // 2. Vencimentos financeiros
+    const txs = await fetchTransactionsWithSplits(
+      `WHERE t.due_date BETWEEN ? AND ? AND t.status != 'cancelled'`,
+      [start, end],
+      req.userId
+    );
+    const billEvents = txs.map((t) => ({
+      id: `tx-${t.id}`,
+      ref_id: t.id,
+      title: `${t.type === 'income' ? '💰' : '🧾'} ${t.title} (R$ ${t.amount.toFixed(2)})`,
+      description: t.description || '',
+      start_at: `${t.due_date} 09:00:00`,
+      end_at: `${t.due_date} 10:00:00`,
+      all_day: true,
+      category: t.type === 'income' ? 'Recebimento' : 'Conta a Pagar',
+      color: t.type === 'income' ? '#15803d' : (t.computed_status === 'overdue' ? '#dc2626' : '#ea580c'),
+      status: t.computed_status,
+      amount: t.amount,
+      source: 'transaction',
+    }));
+
+    // 3. Tarefas com prazo
+    const [taskRows] = await pool.query(
+      `SELECT t.*, a.name AS assignee_name
+       FROM tasks t
+       LEFT JOIN users a ON a.id = t.assigned_to
+       WHERE t.due_date BETWEEN ? AND ?`,
+      [start, end]
+    );
+    const taskEvents = taskRows
+      .filter((t) => canUserSee(t, req.userId, 'created_by'))
+      .map((t) => ({
+        id: `task-${t.id}`,
+        ref_id: t.id,
+        title: `✓ ${t.title}`,
+        description: t.description || '',
+        start_at: `${t.due_date} ${t.due_time || '09:00'}:00`,
+        end_at: `${t.due_date} ${t.due_time || '10:00'}:00`,
+        all_day: !t.due_time,
+        category: 'Tarefa',
+        color: t.status === 'done' ? '#64748b' : '#2563eb',
+        status: t.status,
+        assignee_name: t.assignee_name,
+        source: 'task',
+      }));
+
+    // 4. Provas, trabalhos e eventos escolares
+    const [schoolRows] = await pool.query(
+      `SELECT a.*, s.name AS student_name, s.color AS student_color
+       FROM school_assignments a
+       JOIN students s ON s.id = a.student_id
+       WHERE a.due_date BETWEEN ? AND ? AND a.status != 'done'`,
+      [start, end]
+    ).catch(() => [[]]);
+
+    for (const a of schoolRows || []) {
+      const icon = a.assignment_type === 'exam' ? '📝' : a.assignment_type === 'project' ? '📚' : a.assignment_type === 'event' ? '🏫' : '✏️';
+      events.push({
+        id: `school-${a.id}`,
+        ref_id: a.id,
+        title: `${icon} [${a.student_name}] ${a.title} (${a.subject})`,
+        description: a.notes || '',
+        start_at: `${a.due_date} 08:00:00`,
+        end_at: `${a.due_date} 09:00:00`,
+        all_day: true,
+        category: 'Escola',
+        color: a.student_color || '#7c3aed',
+        source: 'school',
+      });
+    }
+
+    res.json({ events, billEvents, taskEvents });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/calendar/events', authenticate, async (req, res) => {
+  try {
+    const {
+      title, description, location, start_at, end_at, all_day = false,
+      category = 'Família', color = '#0f766e', visibility = 'family',
+      participants = [], sync_google = true,
+    } = req.body;
+    if (!title || !start_at || !end_at) {
+      return res.status(400).json({ error: 'Título, início e término são obrigatórios.' });
+    }
+
+    const id = uuid();
+    const normStart = start_at.replace('T', ' ').slice(0, 19);
+    const normEnd = end_at.replace('T', ' ').slice(0, 19);
+
+    await pool.query(
+      `INSERT INTO calendar_events (id, title, description, location, start_at, end_at, all_day, category, color, owner_id, visibility, participants)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id, title.trim(), description || null, location || null,
+        normStart, normEnd, all_day ? 1 : 0, category, color,
+        req.userId, visibility, JSON.stringify(Array.isArray(participants) ? participants : []),
+      ]
+    );
+
+    let googleSynced = false;
+    if (sync_google) {
+      const gEv = await pushEventToGoogle(req.userId, {
+        id, title: title.trim(), description, location, start_at: normStart, end_at: normEnd, all_day,
+      });
+      googleSynced = Boolean(gEv);
+    }
+
+    res.status(201).json({ id, googleSynced });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/calendar/events/:id', authenticate, async (req, res) => {
+  try {
+    const { title, description, location, start_at, end_at, all_day, category, color, visibility, participants } = req.body;
+    const normStart = start_at ? start_at.replace('T', ' ').slice(0, 19) : null;
+    const normEnd = end_at ? end_at.replace('T', ' ').slice(0, 19) : null;
+
+    await pool.query(
+      `UPDATE calendar_events SET
+        title = COALESCE(?, title),
+        description = ?,
+        location = ?,
+        start_at = COALESCE(?, start_at),
+        end_at = COALESCE(?, end_at),
+        all_day = COALESCE(?, all_day),
+        category = COALESCE(?, category),
+        color = COALESCE(?, color),
+        visibility = COALESCE(?, visibility),
+        participants = COALESCE(?, participants)
+       WHERE id = ?`,
+      [
+        title?.trim() || null, description ?? null, location ?? null,
+        normStart, normEnd, all_day !== undefined ? (all_day ? 1 : 0) : null,
+        category || null, color || null, visibility || null,
+        participants !== undefined ? JSON.stringify(participants) : null,
+        req.params.id,
+      ]
+    );
+
+    const [[ev]] = await pool.query(`SELECT * FROM calendar_events WHERE id = ?`, [req.params.id]);
+    if (ev?.google_event_id) {
+      await pushEventToGoogle(req.userId, ev);
+    }
+
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/calendar/events/:id', authenticate, async (req, res) => {
+  try {
+    const [[ev]] = await pool.query(`SELECT * FROM calendar_events WHERE id = ?`, [req.params.id]);
+    if (ev?.google_event_id) {
+      const auth = await getValidGoogleAccessToken(req.userId);
+      if (auth) {
+        await fetch(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(auth.calendarId)}/events/${encodeURIComponent(ev.google_event_id)}`,
+          { method: 'DELETE', headers: { Authorization: `Bearer ${auth.token}` } }
+        ).catch(() => {});
+      }
+    }
+    await pool.query(`DELETE FROM calendar_events WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Feed iCalendar (.ics) assinável diretamente no Google Calendar
+function escapeIcs(str = '') {
+  return String(str).replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/,/g, '\\,').replace(/;/g, '\\;');
+}
+
+function toIcsDate(dateStr, allDay = false) {
+  if (allDay) return String(dateStr).slice(0, 10).replace(/-/g, '');
+  const d = new Date(String(dateStr).replace(' ', 'T'));
+  return d.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+}
+
+app.get('/api/calendar/feed.ics', async (req, res) => {
+  try {
+    const { token } = req.query;
+    const [[tokenRow]] = await pool.query(
+      `SELECT setting_value FROM family_settings WHERE setting_key = 'ics_feed_token'`
+    );
+    if (!token || !tokenRow || token !== tokenRow.setting_value) {
+      return res.status(401).send('Token do feed de calendário inválido.');
+    }
+
+    const [[nameRow]] = await pool.query(
+      `SELECT setting_value FROM family_settings WHERE setting_key = 'family_name'`
+    );
+    const calName = nameRow?.setting_value ? `${nameRow.setting_value} — CasaPlan` : 'CasaPlan — Agenda Familiar';
+
+    const [events] = await pool.query(
+      `SELECT * FROM calendar_events WHERE visibility = 'family' ORDER BY start_at ASC`
+    );
+    const [bills] = await pool.query(
+      `SELECT * FROM transactions WHERE visibility = 'family' AND status = 'pending' AND due_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)`
+    );
+
+    const lines = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//CasaPlan//Gestor Familiar//PT-BR',
+      'CALSCALE:GREGORIAN',
+      'METHOD:PUBLISH',
+      `X-WR-CALNAME:${escapeIcs(calName)}`,
+    ];
+
+    for (const ev of events) {
+      lines.push('BEGIN:VEVENT');
+      lines.push(`UID:event-${ev.id}@casaplan.local`);
+      lines.push(`SUMMARY:${escapeIcs(ev.title)}`);
+      if (ev.description) lines.push(`DESCRIPTION:${escapeIcs(ev.description)}`);
+      if (ev.location) lines.push(`LOCATION:${escapeIcs(ev.location)}`);
+      if (ev.all_day) {
+        lines.push(`DTSTART;VALUE=DATE:${toIcsDate(ev.start_at, true)}`);
+        lines.push(`DTEND;VALUE=DATE:${toIcsDate(ev.end_at, true)}`);
+      } else {
+        lines.push(`DTSTART:${toIcsDate(ev.start_at, false)}`);
+        lines.push(`DTEND:${toIcsDate(ev.end_at, false)}`);
+      }
+      lines.push('END:VEVENT');
+    }
+
+    for (const b of bills) {
+      lines.push('BEGIN:VEVENT');
+      lines.push(`UID:bill-${b.id}@casaplan.local`);
+      lines.push(`SUMMARY:${escapeIcs(`${b.type === 'income' ? 'Recebimento' : 'Vencimento'}: ${b.title} (R$ ${Number(b.amount).toFixed(2)})`)}`);
+      lines.push(`DTSTART;VALUE=DATE:${toIcsDate(b.due_date, true)}`);
+      lines.push(`DTEND;VALUE=DATE:${toIcsDate(addDays(b.due_date, 1), true)}`);
+      lines.push('END:VEVENT');
+    }
+
+    lines.push('END:VCALENDAR');
+    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+    res.setHeader('Content-Disposition', 'inline; filename="casaplan-familia.ics"');
+    res.send(lines.join('\r\n'));
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+// Google Calendar OAuth2
+app.get('/api/google-calendar/status', authenticate, async (req, res) => {
+  try {
+    const [[user]] = await pool.query(
+      `SELECT google_access_token, google_refresh_token, google_calendar_id FROM users WHERE id = ?`,
+      [req.userId]
+    );
+    const [[tokenRow]] = await pool.query(
+      `SELECT setting_value FROM family_settings WHERE setting_key = 'ics_feed_token'`
+    );
+    res.json({
+      oauthConfigured: isGoogleOAuthConfigured(),
+      connected: Boolean(user?.google_access_token || user?.google_refresh_token),
+      calendarId: user?.google_calendar_id || 'primary',
+      icsFeedUrl: `http://localhost:${PORT}/api/calendar/feed.ics?token=${tokenRow?.setting_value || ''}`,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/google-calendar/auth-url', authenticate, (req, res) => {
+  if (!isGoogleOAuthConfigured()) {
+    return res.status(400).json({
+      error: 'Credenciais OAuth do Google (GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET) ainda não configuradas no .env.',
+    });
+  }
+  const state = jwt.sign({ userId: req.userId }, JWT_SECRET, { expiresIn: '15m' });
+  const params = new URLSearchParams({
+    client_id: process.env.GOOGLE_CLIENT_ID,
+    redirect_uri: process.env.GOOGLE_REDIRECT_URI || `http://localhost:${PORT}/api/google-calendar/callback`,
+    response_type: 'code',
+    scope: 'https://www.googleapis.com/auth/calendar.events',
+    access_type: 'offline',
+    prompt: 'consent',
+    state,
+  });
+  res.json({ url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}` });
+});
+
+app.get('/api/google-calendar/callback', async (req, res) => {
+  try {
+    const { code, state } = req.query;
+    if (!code || !state) return res.status(400).send('Parâmetros OAuth inválidos.');
+    const decoded = jwt.verify(String(state), JWT_SECRET);
+
+    const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: String(code),
+        client_id: process.env.GOOGLE_CLIENT_ID,
+        client_secret: process.env.GOOGLE_CLIENT_SECRET,
+        redirect_uri: process.env.GOOGLE_REDIRECT_URI || `http://localhost:${PORT}/api/google-calendar/callback`,
+        grant_type: 'authorization_code',
+      }),
+    });
+
+    if (!tokenResp.ok) {
+      return res.redirect(`${FRONTEND_URL}/calendario?google=error`);
+    }
+
+    const tokens = await tokenResp.json();
+    const expiry = new Date(Date.now() + (tokens.expires_in || 3600) * 1000);
+    await pool.query(
+      `UPDATE users SET google_access_token = ?, google_refresh_token = COALESCE(?, google_refresh_token), google_token_expiry = ? WHERE id = ?`,
+      [tokens.access_token, tokens.refresh_token || null, expiry, decoded.userId]
+    );
+
+    res.redirect(`${FRONTEND_URL}/calendario?google=connected`);
+  } catch {
+    res.redirect(`${FRONTEND_URL}/calendario?google=error`);
+  }
+});
+
+app.post('/api/google-calendar/sync', authenticate, async (req, res) => {
+  try {
+    const auth = await getValidGoogleAccessToken(req.userId);
+    if (!auth) {
+      return res.status(400).json({ error: 'Conta Google não conectada.' });
+    }
+
+    // 1. Puxa próximos 60 dias do Google Calendar
+    const timeMin = new Date(Date.now() - 7 * 86400000).toISOString();
+    const timeMax = new Date(Date.now() + 60 * 86400000).toISOString();
+    const resp = await fetch(
+      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(auth.calendarId)}/events?timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}&singleEvents=true&orderBy=startTime`,
+      { headers: { Authorization: `Bearer ${auth.token}` } }
+    );
+    if (!resp.ok) return res.status(502).json({ error: 'Falha ao consultar Google Calendar.' });
+
+    const data = await resp.json();
+    let imported = 0;
+    for (const item of data.items || []) {
+      if (!item.id || item.status === 'cancelled') continue;
+      const [[exists]] = await pool.query(`SELECT id FROM calendar_events WHERE google_event_id = ?`, [item.id]);
+      if (exists) continue;
+
+      const isAllDay = Boolean(item.start?.date && !item.start?.dateTime);
+      const startAt = isAllDay
+        ? `${item.start.date} 00:00:00`
+        : new Date(item.start.dateTime).toISOString().replace('T', ' ').slice(0, 19);
+      const endAt = isAllDay
+        ? `${item.end?.date || item.start.date} 23:59:00`
+        : new Date(item.end?.dateTime || item.start.dateTime).toISOString().replace('T', ' ').slice(0, 19);
+
+      await pool.query(
+        `INSERT INTO calendar_events (id, title, description, location, start_at, end_at, all_day, category, color, owner_id, visibility, google_event_id, google_html_link)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'Google Calendar', '#4285F4', ?, 'family', ?, ?)`,
+        [uuid(), item.summary || 'Evento Google', item.description || null, item.location || null, startAt, endAt, isAllDay ? 1 : 0, req.userId, item.id, item.htmlLink || null]
+      );
+      imported++;
+    }
+
+    // 2. Envia eventos locais ainda não sincronizados
+    const [unsynced] = await pool.query(
+      `SELECT * FROM calendar_events WHERE owner_id = ? AND google_event_id IS NULL AND start_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)`,
+      [req.userId]
+    );
+    let pushed = 0;
+    for (const ev of unsynced) {
+      const resPush = await pushEventToGoogle(req.userId, ev);
+      if (resPush) pushed++;
+    }
+
+    res.json({ ok: true, imported, pushed });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/google-calendar/disconnect', authenticate, async (req, res) => {
+  try {
+    await pool.query(
+      `UPDATE users SET google_access_token = NULL, google_refresh_token = NULL, google_token_expiry = NULL WHERE id = ?`,
+      [req.userId]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 11. CONFIGURAÇÕES DA FAMÍLIA & DASHBOARD CONSOLIDADO
+// ==============================================================================
+app.get('/api/settings', authenticate, async (_req, res) => {
+  try {
+    const [rows] = await pool.query(`SELECT setting_key, setting_value FROM family_settings`);
+    const settings = {};
+    for (const r of rows) settings[r.setting_key] = r.setting_value;
+    res.json({ settings });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/settings', authenticate, requireAdmin, async (req, res) => {
+  try {
+    const {
+      family_name, default_split_mode, regenerate_ics_token,
+      weather_city, weather_lat, weather_lon, home_address, home_reference, parental_pin,
+    } = req.body;
+    const upsertSetting = async (key, val) => {
+      if (val === undefined) return;
+      await pool.query(
+        `INSERT INTO family_settings (setting_key, setting_value) VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+        [key, String(val).trim()]
+      );
+    };
+    await upsertSetting('family_name', family_name);
+    await upsertSetting('default_split_mode', default_split_mode);
+    await upsertSetting('weather_city', weather_city);
+    await upsertSetting('weather_lat', weather_lat);
+    await upsertSetting('weather_lon', weather_lon);
+    await upsertSetting('home_address', home_address);
+    await upsertSetting('home_reference', home_reference);
+    await upsertSetting('parental_pin', parental_pin);
+    if (regenerate_ics_token) {
+      await upsertSetting('ics_feed_token', crypto.randomBytes(24).toString('hex'));
+    }
+    const [rows] = await pool.query(`SELECT setting_key, setting_value FROM family_settings`);
+    const settings = {};
+    for (const r of rows) settings[r.setting_key] = r.setting_value;
+    res.json({ settings });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 12. FASE 2 — CASA & ROTINA (COMPRAS, CARDÁPIO, MURAL DE RECADOS, CONTATOS)
+// ==============================================================================
+app.get('/api/shopping', authenticate, async (_req, res) => {
+  try {
+    const [items] = await pool.query(
+      `SELECT s.*, u.name AS added_by_name
+       FROM shopping_items s
+       LEFT JOIN users u ON u.id = s.added_by
+       ORDER BY s.is_checked ASC, s.category ASC, s.created_at DESC`
+    );
+    res.json({
+      items: items.map((i) => ({
+        ...i,
+        estimated_price: Number(i.estimated_price || 0),
+        is_checked: Boolean(i.is_checked),
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/shopping', authenticate, async (req, res) => {
+  try {
+    const { name, quantity = '1 un', category = 'Mercado', estimated_price = 0 } = req.body;
+    if (!name) return res.status(400).json({ error: 'Nome do item é obrigatório.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO shopping_items (id, name, quantity, category, estimated_price, added_by)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, name.trim(), quantity, category, Number(estimated_price || 0), req.userId]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/shopping/:id', authenticate, async (req, res) => {
+  try {
+    const { is_checked, name, quantity, category, estimated_price } = req.body;
+    const fields = [];
+    const params = [];
+    if (is_checked !== undefined) { fields.push('is_checked = ?'); params.push(is_checked ? 1 : 0); }
+    if (name !== undefined) { fields.push('name = ?'); params.push(name.trim()); }
+    if (quantity !== undefined) { fields.push('quantity = ?'); params.push(quantity); }
+    if (category !== undefined) { fields.push('category = ?'); params.push(category); }
+    if (estimated_price !== undefined) { fields.push('estimated_price = ?'); params.push(Number(estimated_price || 0)); }
+    if (fields.length > 0) {
+      params.push(req.params.id);
+      await pool.query(`UPDATE shopping_items SET ${fields.join(', ')} WHERE id = ?`, params);
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/shopping/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM shopping_items WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Finalizar compras no mercado -> lança despesa no Financeiro automaticamente!
+app.post('/api/shopping/checkout', authenticate, async (req, res) => {
+  try {
+    const { total_amount, title = 'Compras de Supermercado', payment_method = 'debito', split_type = 'proportional', clear_checked = true } = req.body;
+    const amount = Number(total_amount || 0);
+    if (amount <= 0) return res.status(400).json({ error: 'Informe o valor total da compra.' });
+
+    const txId = uuid();
+    const today = formatDateOnly(new Date());
+    const [[marketCat]] = await pool.query(`SELECT id FROM categories WHERE id = 'cat-exp-mercado' LIMIT 1`);
+
+    await pool.query(
+      `INSERT INTO transactions (
+        id, title, type, amount, category_id, due_date, paid_date, status,
+        payment_method, owner_id, paid_by_id, visibility, split_type
+      ) VALUES (?, ?, 'expense', ?, ?, ?, ?, 'paid', ?, ?, ?, 'family', ?)`,
+      [txId, title.trim(), amount, marketCat?.id || null, today, today, payment_method, req.userId, req.userId, split_type]
+    );
+
+    if (split_type && split_type !== 'none') {
+      const splits = await computeSplits(amount, split_type, [], []);
+      for (const s of splits) {
+        await pool.query(
+          `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount, is_settled)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [uuid(), txId, s.member_id, s.share_percentage, s.share_amount, s.member_id === req.userId ? 1 : 0]
+        );
+      }
+    }
+
+    if (clear_checked) {
+      await pool.query(`DELETE FROM shopping_items WHERE is_checked = 1`);
+    }
+
+    res.status(201).json({ transaction_id: txId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Cardápio Semanal
+app.get('/api/meals', authenticate, async (_req, res) => {
+  try {
+    const [meals] = await pool.query(`SELECT * FROM meal_plans ORDER BY day_of_week ASC, meal_type ASC`);
+    res.json({ meals });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/meals', authenticate, async (req, res) => {
+  try {
+    const { day_of_week, meal_type, title, ingredients } = req.body;
+    if (day_of_week === undefined || !['lunch', 'dinner'].includes(meal_type)) {
+      return res.status(400).json({ error: 'Dia da semana e refeição são obrigatórios.' });
+    }
+    if (!title || !title.trim()) {
+      await pool.query(`DELETE FROM meal_plans WHERE day_of_week = ? AND meal_type = ?`, [day_of_week, meal_type]);
+      return res.json({ ok: true });
+    }
+    await pool.query(
+      `INSERT INTO meal_plans (id, day_of_week, meal_type, title, ingredients, updated_by)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE title = VALUES(title), ingredients = VALUES(ingredients), updated_by = VALUES(updated_by)`,
+      [uuid(), day_of_week, meal_type, title.trim(), ingredients || null, req.userId]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/meals/to-shopping', authenticate, async (req, res) => {
+  try {
+    const { ingredients } = req.body;
+    const list = String(ingredients || '')
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const item of list) {
+      await pool.query(
+        `INSERT INTO shopping_items (id, name, quantity, category, added_by) VALUES (?, ?, '1 un', 'Mercado', ?)`,
+        [uuid(), item, req.userId]
+      );
+    }
+    res.json({ added: list.length });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Mural de Recados (Post-its)
+app.get('/api/notes', authenticate, async (_req, res) => {
+  try {
+    const [notes] = await pool.query(
+      `SELECT n.*, u.name AS author_name, u.color AS author_color
+       FROM family_notes n
+       JOIN users u ON u.id = n.author_id
+       ORDER BY n.is_pinned DESC, n.created_at DESC`
+    );
+    res.json({ notes });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/notes', authenticate, async (req, res) => {
+  try {
+    const { content, color = '#fef08a' } = req.body;
+    if (!content?.trim()) return res.status(400).json({ error: 'Escreva um recado.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO family_notes (id, content, color, author_id) VALUES (?, ?, ?, ?)`,
+      [id, content.trim(), color, req.userId]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/notes/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM family_notes WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Contatos Úteis
+app.get('/api/contacts', authenticate, async (_req, res) => {
+  try {
+    const [contacts] = await pool.query(`SELECT * FROM useful_contacts ORDER BY category ASC, name ASC`);
+    res.json({ contacts });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/contacts', authenticate, async (req, res) => {
+  try {
+    const { name, category = 'Casa', phone, notes } = req.body;
+    if (!name || !phone) return res.status(400).json({ error: 'Nome e telefone são obrigatórios.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO useful_contacts (id, name, category, phone, notes) VALUES (?, ?, ?, ?, ?)`,
+      [id, name.trim(), category, phone.trim(), notes || null]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/contacts/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM useful_contacts WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 13. FASE 2 — INTELIGÊNCIA FINANCEIRA (COFRINHOS, TETO DE GASTOS, RADAR & CSV)
+// ==============================================================================
+app.get('/api/goals', authenticate, async (req, res) => {
+  try {
+    const [goals] = await pool.query(
+      `SELECT g.*, u.name AS owner_name FROM savings_goals g JOIN users u ON u.id = g.owner_id ORDER BY g.created_at DESC`
+    );
+    const visible = goals.filter((g) => g.visibility === 'family' || g.owner_id === req.userId);
+    const result = [];
+    for (const g of visible) {
+      const [contribs] = await pool.query(
+        `SELECT c.*, u.name AS member_name, u.color AS member_color
+         FROM goal_contributions c JOIN users u ON u.id = c.member_id
+         WHERE c.goal_id = ? ORDER BY c.created_at DESC LIMIT 10`,
+        [g.id]
+      );
+      result.push({
+        ...g,
+        target_amount: Number(g.target_amount),
+        current_amount: Number(g.current_amount),
+        contributions: contribs.map((c) => ({ ...c, amount: Number(c.amount) })),
+      });
+    }
+    res.json({ goals: result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/goals', authenticate, async (req, res) => {
+  try {
+    const { title, target_amount, current_amount = 0, target_date = null, color = '#0f766e', visibility = 'family' } = req.body;
+    if (!title || !target_amount) return res.status(400).json({ error: 'Título e valor da meta são obrigatórios.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO savings_goals (id, title, target_amount, current_amount, target_date, color, owner_id, visibility)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, title.trim(), Number(target_amount), Number(current_amount || 0), target_date || null, color, req.userId, visibility]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/goals/:id/contribute', authenticate, async (req, res) => {
+  try {
+    const { amount, note } = req.body;
+    const val = Number(amount || 0);
+    if (!val) return res.status(400).json({ error: 'Informe o valor do aporte.' });
+    await pool.query(
+      `INSERT INTO goal_contributions (id, goal_id, member_id, amount, note) VALUES (?, ?, ?, ?, ?)`,
+      [uuid(), req.params.id, req.userId, val, note || null]
+    );
+    await pool.query(
+      `UPDATE savings_goals SET current_amount = GREATEST(0, current_amount + ?) WHERE id = ?`,
+      [val, req.params.id]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/goals/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM savings_goals WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Teto de Gastos por Categoria
+app.get('/api/budgets', authenticate, async (req, res) => {
+  try {
+    const month = req.query.month || formatDateOnly(new Date()).slice(0, 7);
+    const [rows] = await pool.query(
+      `SELECT c.id AS category_id, c.name AS category_name, c.color,
+              COALESCE(b.monthly_limit, 0) AS monthly_limit,
+              COALESCE(SUM(CASE WHEN t.type = 'expense' AND t.status != 'cancelled' AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?) THEN t.amount ELSE 0 END), 0) AS spent
+       FROM categories c
+       LEFT JOIN category_budgets b ON b.category_id = c.id
+       LEFT JOIN transactions t ON t.category_id = c.id AND (t.visibility = 'family' OR t.owner_id = ?)
+       WHERE c.type = 'expense'
+       GROUP BY c.id, c.name, c.color, b.monthly_limit
+       ORDER BY c.name ASC`,
+      [month, month, req.userId]
+    );
+    res.json({
+      month,
+      budgets: rows.map((r) => ({
+        ...r,
+        monthly_limit: Number(r.monthly_limit),
+        spent: Number(r.spent),
+        percentage: Number(r.monthly_limit) > 0 ? Math.round((Number(r.spent) / Number(r.monthly_limit)) * 100) : 0,
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/budgets/:categoryId', authenticate, async (req, res) => {
+  try {
+    const { monthly_limit } = req.body;
+    await pool.query(
+      `INSERT INTO category_budgets (id, category_id, monthly_limit) VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE monthly_limit = VALUES(monthly_limit)`,
+      [uuid(), req.params.categoryId, Number(monthly_limit || 0)]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Radar de Assinaturas & Custo Fixo Mensal
+app.get('/api/finance/subscriptions-radar', authenticate, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT t.title, t.amount, t.recurrence_interval, t.due_date, c.name AS category_name, c.color AS category_color,
+              COALESCE(t.recurrence_group_id, t.id) AS grp
+       FROM transactions t
+       LEFT JOIN categories c ON c.id = t.category_id
+       WHERE t.type = 'expense' AND t.is_recurring = 1 AND t.status != 'cancelled'
+         AND (t.visibility = 'family' OR t.owner_id = ?)
+       ORDER BY t.due_date DESC`,
+      [req.userId]
+    );
+    const seen = new Map();
+    for (const r of rows) {
+      if (!seen.has(r.grp)) {
+        const amt = Number(r.amount);
+        const monthlyEq = r.recurrence_interval === 'yearly' ? amt / 12 : r.recurrence_interval === 'weekly' ? amt * 4.33 : amt;
+        seen.set(r.grp, {
+          title: r.title,
+          amount: amt,
+          interval: r.recurrence_interval || 'monthly',
+          monthly_equivalent: Number(monthlyEq.toFixed(2)),
+          yearly_equivalent: Number((monthlyEq * 12).toFixed(2)),
+          category_name: r.category_name || 'Fixa',
+          category_color: r.category_color || '#0891b2',
+        });
+      }
+    }
+    const items = Array.from(seen.values()).sort((a, b) => b.monthly_equivalent - a.monthly_equivalent);
+    const totalMonthly = items.reduce((s, i) => s + i.monthly_equivalent, 0);
+    res.json({
+      items,
+      totalMonthly: Number(totalMonthly.toFixed(2)),
+      totalYearly: Number((totalMonthly * 12).toFixed(2)),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Importação em lote via CSV
+app.post('/api/transactions/import-csv', authenticate, async (req, res) => {
+  try {
+    const { items, credit_card_id = null, visibility = 'family', split_type = 'none' } = req.body;
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Nenhum lançamento válido encontrado para importar.' });
+    }
+    let imported = 0;
+    for (const it of items) {
+      if (!it.title || !it.amount || !it.due_date) continue;
+      const amt = Math.abs(Number(it.amount));
+      const txId = uuid();
+      await pool.query(
+        `INSERT INTO transactions (
+          id, title, type, amount, category_id, due_date, status, payment_method, credit_card_id, invoice_month, owner_id, visibility, split_type
+        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+        [
+          txId,
+          String(it.title).trim().slice(0, 180),
+          it.type === 'income' ? 'income' : 'expense',
+          amt,
+          it.category_id || null,
+          it.due_date,
+          credit_card_id ? 'credito' : 'debito',
+          credit_card_id || null,
+          credit_card_id ? String(it.due_date).slice(0, 7) : null,
+          req.userId,
+          visibility,
+          it.type === 'income' ? 'none' : split_type,
+        ]
+      );
+      if (it.type !== 'income' && split_type !== 'none') {
+        const splits = await computeSplits(amt, split_type, [], []);
+        for (const s of splits) {
+          await pool.query(
+            `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount) VALUES (?, ?, ?, ?, ?)`,
+            [uuid(), txId, s.member_id, s.share_percentage, s.share_amount]
+          );
+        }
+      }
+      imported++;
+    }
+    res.status(201).json({ imported });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 14. FASE 2 — COFRE DA CASA, GARAGEM/MANUTENÇÃO & SAÚDE/PETS
+// ==============================================================================
+app.get('/api/vault', authenticate, async (req, res) => {
+  try {
+    const [docs] = await pool.query(
+      `SELECT v.*, u.name AS owner_name FROM vault_documents v JOIN users u ON u.id = v.owner_id ORDER BY v.created_at DESC`
+    );
+    res.json({ documents: docs.filter((d) => d.visibility === 'family' || d.owner_id === req.userId) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/vault', authenticate, async (req, res) => {
+  try {
+    const { title, category = 'Documento', file_url = null, notes = null, warranty_expiry = null, visibility = 'family' } = req.body;
+    if (!title) return res.status(400).json({ error: 'Título é obrigatório.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO vault_documents (id, title, category, file_url, notes, warranty_expiry, owner_id, visibility)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, title.trim(), category, file_url, notes, warranty_expiry || null, req.userId, visibility]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/vault/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM vault_documents WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Garagem & Manutenção Preventiva
+app.get('/api/maintenance', authenticate, async (_req, res) => {
+  try {
+    const [items] = await pool.query(`SELECT * FROM maintenance_items ORDER BY next_due_date IS NULL, next_due_date ASC`);
+    res.json({ items: items.map((i) => ({ ...i, estimated_cost: Number(i.estimated_cost || 0) })) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/maintenance', authenticate, async (req, res) => {
+  try {
+    const { asset_name, asset_type = 'vehicle', service_title, last_done_date, next_due_date, current_km, next_due_km, estimated_cost = 0, notes } = req.body;
+    if (!asset_name || !service_title) return res.status(400).json({ error: 'Bem/Veículo e serviço são obrigatórios.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO maintenance_items (id, asset_name, asset_type, service_title, last_done_date, next_due_date, current_km, next_due_km, estimated_cost, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, asset_name.trim(), asset_type, service_title.trim(), last_done_date || null, next_due_date || null, current_km || null, next_due_km || null, Number(estimated_cost || 0), notes || null]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/maintenance/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM maintenance_items WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Saúde & Pets
+app.get('/api/health-records', authenticate, async (_req, res) => {
+  try {
+    const [records] = await pool.query(`SELECT * FROM health_records ORDER BY next_due_date IS NULL, next_due_date ASC, created_at DESC`);
+    res.json({ records });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/health-records', authenticate, async (req, res) => {
+  try {
+    const { subject_name, subject_type = 'member', record_type = 'vaccine', title, schedule_info, record_date, next_due_date, provider_name, notes } = req.body;
+    if (!subject_name || !title) return res.status(400).json({ error: 'Pessoa/Pet e título são obrigatórios.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO health_records (id, subject_name, subject_type, record_type, title, schedule_info, record_date, next_due_date, provider_name, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, subject_name.trim(), subject_type, record_type, title.trim(), schedule_info || null, record_date || null, next_due_date || null, provider_name || null, notes || null]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/health-records/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM health_records WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 15. FASE 2 — ENGAJAMENTO (PONTOS, MESADA/RECOMPENSAS) & RESUMO DIÁRIO
+// ==============================================================================
+app.get('/api/gamification', authenticate, async (_req, res) => {
+  try {
+    const [members] = await pool.query(`SELECT id, name, color, relationship FROM users WHERE is_active = 1`);
+    const [logs] = await pool.query(`SELECT member_id, SUM(points) AS total_points FROM member_points_log GROUP BY member_id`);
+    const ptsMap = new Map(logs.map((l) => [l.member_id, Number(l.total_points || 0)]));
+
+    const leaderboard = members
+      .map((m) => ({ ...m, points: ptsMap.get(m.id) || 0 }))
+      .sort((a, b) => b.points - a.points);
+
+    const [rewards] = await pool.query(`SELECT * FROM family_rewards WHERE is_active = 1 ORDER BY points_cost ASC`);
+    const [history] = await pool.query(
+      `SELECT l.*, u.name AS member_name, u.color AS member_color
+       FROM member_points_log l JOIN users u ON u.id = l.member_id
+       ORDER BY l.created_at DESC LIMIT 20`
+    );
+
+    res.json({
+      leaderboard,
+      rewards: rewards.map((r) => ({ ...r, allowance_value: Number(r.allowance_value || 0) })),
+      history,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/rewards', authenticate, async (req, res) => {
+  try {
+    const { title, points_cost = 50, allowance_value = 0 } = req.body;
+    if (!title) return res.status(400).json({ error: 'Título da recompensa é obrigatório.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO family_rewards (id, title, points_cost, allowance_value) VALUES (?, ?, ?, ?)`,
+      [id, title.trim(), Number(points_cost), Number(allowance_value || 0)]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/rewards/:id/redeem', authenticate, async (req, res) => {
+  try {
+    const memberId = req.body.member_id || req.userId;
+    const [[reward]] = await pool.query(`SELECT * FROM family_rewards WHERE id = ?`, [req.params.id]);
+    if (!reward) return res.status(404).json({ error: 'Recompensa não encontrada.' });
+
+    const [[ptsRow]] = await pool.query(
+      `SELECT COALESCE(SUM(points), 0) AS total FROM member_points_log WHERE member_id = ?`,
+      [memberId]
+    );
+    if (Number(ptsRow.total) < reward.points_cost) {
+      return res.status(400).json({ error: 'Pontos insuficientes para resgatar esta recompensa.' });
+    }
+
+    await pool.query(
+      `INSERT INTO reward_redemptions (id, reward_id, member_id, points_spent) VALUES (?, ?, ?, ?)`,
+      [uuid(), reward.id, memberId, reward.points_cost]
+    );
+    await pool.query(
+      `INSERT INTO member_points_log (id, member_id, points, reason) VALUES (?, ?, ?, ?)`,
+      [uuid(), memberId, -reward.points_cost, `Resgate: ${reward.title}`]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/rewards/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`UPDATE family_rewards SET is_active = 0 WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Resumo Diário Estruturado (para tela de Resumo / WhatsApp / Notificação)
+app.get('/api/digest/today', authenticate, async (req, res) => {
+  try {
+    const today = formatDateOnly(new Date());
+    const inThreeDays = addDays(today, 3);
+    const inThirtyDays = addDays(today, 30);
+
+    const [bills] = await pool.query(
+      `SELECT title, amount, due_date, type FROM transactions
+       WHERE status = 'pending' AND due_date <= ? AND (visibility = 'family' OR owner_id = ?)
+       ORDER BY due_date ASC`,
+      [inThreeDays, req.userId]
+    );
+    const [tasks] = await pool.query(
+      `SELECT t.title, t.priority, t.due_date, u.name AS assignee_name
+       FROM tasks t LEFT JOIN users u ON u.id = t.assigned_to
+       WHERE t.status != 'done' AND (t.due_date IS NULL OR t.due_date <= ?)
+       ORDER BY t.due_date ASC LIMIT 10`,
+      [inThreeDays]
+    );
+    const [events] = await pool.query(
+      `SELECT title, start_at, location FROM calendar_events
+       WHERE DATE(start_at) = ? ORDER BY start_at ASC`,
+      [today]
+    );
+    const [alertsMaint] = await pool.query(
+      `SELECT asset_name, service_title, next_due_date FROM maintenance_items
+       WHERE next_due_date IS NOT NULL AND next_due_date <= ?`,
+      [inThirtyDays]
+    );
+    const [alertsHealth] = await pool.query(
+      `SELECT subject_name, title, next_due_date FROM health_records
+       WHERE next_due_date IS NOT NULL AND next_due_date <= ?`,
+      [inThirtyDays]
+    );
+    const [alertsWarranty] = await pool.query(
+      `SELECT title, warranty_expiry FROM vault_documents
+       WHERE warranty_expiry IS NOT NULL AND warranty_expiry <= ?`,
+      [inThirtyDays]
+    );
+
+    res.json({
+      date: today,
+      bills: bills.map((b) => ({ ...b, amount: Number(b.amount) })),
+      tasks,
+      events,
+      alerts: {
+        maintenance: alertsMaint,
+        health: alertsHealth,
+        warranties: alertsWarranty,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 16. FASE 3 — GESTÃO ESCOLAR COMPLETA PARA AS CRIANÇAS
+// ==============================================================================
+app.get('/api/school/students', authenticate, async (_req, res) => {
+  try {
+    const [students] = await pool.query(`SELECT * FROM students ORDER BY name ASC`);
+    res.json({ students });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/school/students', authenticate, async (req, res) => {
+  try {
+    const { name, school_name, grade_level, shift = 'morning', teacher_name, school_phone, portal_url, color = '#7c3aed' } = req.body;
+    if (!name?.trim()) return res.status(400).json({ error: 'Nome da criança é obrigatório.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO students (id, name, school_name, grade_level, shift, teacher_name, school_phone, portal_url, color)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, name.trim(), school_name || null, grade_level || null, shift, teacher_name || null, school_phone || null, portal_url || null, color]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/school/students/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM students WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Grade Horária & Atividades Extras
+app.get('/api/school/schedule', authenticate, async (req, res) => {
+  try {
+    const { student_id } = req.query;
+    const where = student_id ? `WHERE sc.student_id = ?` : '';
+    const params = student_id ? [student_id] : [];
+    const [items] = await pool.query(
+      `SELECT sc.*, s.name AS student_name, s.color AS student_color
+       FROM school_schedule sc JOIN students s ON s.id = sc.student_id
+       ${where}
+       ORDER BY sc.day_of_week ASC, sc.start_time ASC`,
+      params
+    );
+    res.json({ items });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/school/schedule', authenticate, async (req, res) => {
+  try {
+    const { student_id, day_of_week, start_time, end_time, subject, activity_type = 'class', bring_items, location } = req.body;
+    if (!student_id || day_of_week === undefined || !start_time || !subject) {
+      return res.status(400).json({ error: 'Criança, dia, horário e matéria/atividade são obrigatórios.' });
+    }
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO school_schedule (id, student_id, day_of_week, start_time, end_time, subject, activity_type, bring_items, location)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, student_id, Number(day_of_week), start_time, end_time || null, subject.trim(), activity_type, bring_items || null, location || null]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/school/schedule/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM school_schedule WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Provas, Trabalhos & Deveres de Casa
+app.get('/api/school/assignments', authenticate, async (req, res) => {
+  try {
+    const { student_id } = req.query;
+    const where = student_id ? `WHERE a.student_id = ?` : '';
+    const params = student_id ? [student_id] : [];
+    const [items] = await pool.query(
+      `SELECT a.*, s.name AS student_name, s.color AS student_color
+       FROM school_assignments a JOIN students s ON s.id = a.student_id
+       ${where}
+       ORDER BY FIELD(a.status, 'pending', 'studying', 'done'), a.due_date ASC`,
+      params
+    );
+    res.json({ items });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/school/assignments', authenticate, async (req, res) => {
+  try {
+    const { student_id, subject, title, assignment_type = 'homework', due_date, status = 'pending', notes } = req.body;
+    if (!student_id || !subject || !title || !due_date) {
+      return res.status(400).json({ error: 'Criança, matéria, título e data são obrigatórios.' });
+    }
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO school_assignments (id, student_id, subject, title, assignment_type, due_date, status, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, student_id, subject.trim(), title.trim(), assignment_type, due_date, status, notes || null]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/school/assignments/:id', authenticate, async (req, res) => {
+  try {
+    const { status } = req.body;
+    await pool.query(`UPDATE school_assignments SET status = ? WHERE id = ?`, [status, req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/school/assignments/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM school_assignments WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Boletim & Notas
+app.get('/api/school/grades', authenticate, async (req, res) => {
+  try {
+    const { student_id } = req.query;
+    const where = student_id ? `WHERE g.student_id = ?` : '';
+    const params = student_id ? [student_id] : [];
+    const [items] = await pool.query(
+      `SELECT g.*, s.name AS student_name
+       FROM school_grades g JOIN students s ON s.id = g.student_id
+       ${where}
+       ORDER BY g.subject ASC, g.term ASC`,
+      params
+    );
+    res.json({
+      items: items.map((g) => ({
+        ...g,
+        score: Number(g.score),
+        max_score: Number(g.max_score),
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/school/grades', authenticate, async (req, res) => {
+  try {
+    const { student_id, subject, term = '1º Bimestre', score, max_score = 10, notes } = req.body;
+    if (!student_id || !subject || score === undefined) {
+      return res.status(400).json({ error: 'Criança, matéria e nota são obrigatórios.' });
+    }
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO school_grades (id, student_id, subject, term, score, max_score, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [id, student_id, subject.trim(), term, Number(score), Number(max_score || 10), notes || null]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/school/grades/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM school_grades WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Lista de Materiais, Livros & Uniformes (+ envio direto p/ Lista de Compras)
+app.get('/api/school/supplies', authenticate, async (req, res) => {
+  try {
+    const { student_id } = req.query;
+    const where = student_id ? `WHERE sp.student_id = ?` : '';
+    const params = student_id ? [student_id] : [];
+    const [items] = await pool.query(
+      `SELECT sp.*, s.name AS student_name
+       FROM school_supplies sp JOIN students s ON s.id = sp.student_id
+       ${where}
+       ORDER BY sp.is_acquired ASC, sp.category ASC, sp.item_name ASC`,
+      params
+    );
+    res.json({ items: items.map((i) => ({ ...i, is_acquired: Boolean(i.is_acquired) })) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/school/supplies', authenticate, async (req, res) => {
+  try {
+    const { student_id, item_name, quantity = '1 un', category = 'Material' } = req.body;
+    if (!student_id || !item_name) return res.status(400).json({ error: 'Criança e item são obrigatórios.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO school_supplies (id, student_id, item_name, quantity, category) VALUES (?, ?, ?, ?, ?)`,
+      [id, student_id, item_name.trim(), quantity, category]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/school/supplies/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`UPDATE school_supplies SET is_acquired = ? WHERE id = ?`, [req.body.is_acquired ? 1 : 0, req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/school/supplies/to-shopping', authenticate, async (req, res) => {
+  try {
+    const { student_id } = req.body;
+    const where = student_id ? `WHERE is_acquired = 0 AND student_id = ?` : `WHERE is_acquired = 0`;
+    const [pending] = await pool.query(`SELECT item_name, quantity FROM school_supplies ${where}`, student_id ? [student_id] : []);
+    for (const it of pending) {
+      await pool.query(
+        `INSERT INTO shopping_items (id, name, quantity, category, added_by) VALUES (?, ?, ?, 'Outros', ?)`,
+        [uuid(), `🎒 ${it.item_name}`, it.quantity || '1 un', req.userId]
+      );
+    }
+    res.json({ added: pending.length });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/school/supplies/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM school_supplies WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 17. FASE 4 — PREMIUM OURO (PREVISÃO 12M, CLIMA, MOCHILA, EMERGÊNCIA, VIAGENS, BACKUP)
+// ==============================================================================
+
+// Item 1: Previsão Financeira 12 Meses ("Bola de Cristal")
+app.get('/api/finance/forecast', authenticate, async (req, res) => {
+  try {
+    const monthsCount = Math.min(12, Math.max(3, parseInt(req.query.months || '12', 10)));
+    const startMonth = formatDateOnly(new Date()).slice(0, 7);
+
+    // Renda mensal base dos membros como referência caso algum mês futuro ainda não tenha salário lançado
+    const [[incomeBaseRow]] = await pool.query(
+      `SELECT COALESCE(SUM(monthly_income), 0) AS total_base FROM users WHERE is_active = 1`
+    );
+    const baseSalarySum = Number(incomeBaseRow.total_base || 0);
+
+    // Custo fixo recorrente mensal estimado
+    const [recRows] = await pool.query(
+      `SELECT COALESCE(recurrence_group_id, id) AS grp, amount, recurrence_interval
+       FROM transactions
+       WHERE type = 'expense' AND is_recurring = 1 AND status != 'cancelled'
+         AND (visibility = 'family' OR owner_id = ?)`,
+      [req.userId]
+    );
+    const seenRec = new Map();
+    for (const r of recRows) {
+      if (!seenRec.has(r.grp)) {
+        const amt = Number(r.amount);
+        seenRec.set(r.grp, r.recurrence_interval === 'yearly' ? amt / 12 : r.recurrence_interval === 'weekly' ? amt * 4.33 : amt);
+      }
+    }
+    const recurringBaseline = Array.from(seenRec.values()).reduce((s, v) => s + v, 0);
+
+    const forecast = [];
+    let cumulative = 0;
+
+    for (let i = 0; i < monthsCount; i++) {
+      const m = addMonths(`${startMonth}-01`, i).slice(0, 7);
+      const [rows] = await pool.query(
+        `SELECT type,
+                SUM(amount) AS total,
+                SUM(CASE WHEN installment_total IS NOT NULL AND installment_total > 1 THEN amount ELSE 0 END) AS installments_total
+         FROM transactions
+         WHERE status != 'cancelled'
+           AND (DATE_FORMAT(due_date, '%Y-%m') = ? OR invoice_month = ?)
+           AND (visibility = 'family' OR owner_id = ?)
+         GROUP BY type`,
+        [m, m, req.userId]
+      );
+
+      const scheduledIncome = Number(rows.find((r) => r.type === 'income')?.total || 0);
+      const scheduledExpense = Number(rows.find((r) => r.type === 'expense')?.total || 0);
+      const installmentsTotal = Number(rows.find((r) => r.type === 'expense')?.installments_total || 0);
+
+      const projectedIncome = scheduledIncome > 0 ? scheduledIncome : baseSalarySum;
+      const projectedExpense = scheduledExpense > 0 ? scheduledExpense : Number(recurringBaseline.toFixed(2));
+      const balance = Number((projectedIncome - projectedExpense).toFixed(2));
+      cumulative = Number((cumulative + balance).toFixed(2));
+
+      forecast.push({
+        month: m,
+        income: Number(projectedIncome.toFixed(2)),
+        expense: Number(projectedExpense.toFixed(2)),
+        installments: Number(installmentsTotal.toFixed(2)),
+        balance,
+        cumulative,
+        isEstimated: scheduledIncome === 0 && scheduledExpense === 0,
+      });
+    }
+
+    res.json({ forecast, baseSalarySum, recurringBaseline: Number(recurringBaseline.toFixed(2)) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Item 4: Clima ao Vivo (Open-Meteo gratuito, com cache de 15 min)
+let weatherCache = { key: '', fetchedAt: 0, data: null };
+
+function decodeWeatherCode(code) {
+  if (code === 0) return { label: 'Céu limpo', icon: 'sun', rainAlert: false };
+  if ([1, 2, 3].includes(code)) return { label: 'Parcialmente nublado', icon: 'cloud', rainAlert: false };
+  if ([45, 48].includes(code)) return { label: 'Neblina', icon: 'cloud', rainAlert: false };
+  if ([51, 53, 55, 61, 63, 65, 80, 81, 82].includes(code)) return { label: 'Chuva prevista', icon: 'rain', rainAlert: true };
+  if ([95, 96, 99].includes(code)) return { label: 'Tempestade', icon: 'storm', rainAlert: true };
+  return { label: 'Tempo estável', icon: 'cloud', rainAlert: false };
+}
+
+app.get('/api/weather', authenticate, async (_req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT setting_key, setting_value FROM family_settings WHERE setting_key IN ('weather_city','weather_lat','weather_lon')`
+    );
+    const cfg = {};
+    for (const r of rows) cfg[r.setting_key] = r.setting_value;
+    const city = cfg.weather_city || 'São Paulo';
+    const lat = cfg.weather_lat || '-23.5505';
+    const lon = cfg.weather_lon || '-46.6333';
+    const cacheKey = `${lat},${lon}`;
+
+    if (weatherCache.data && weatherCache.key === cacheKey && Date.now() - weatherCache.fetchedAt < 15 * 60 * 1000) {
+      return res.json(weatherCache.data);
+    }
+
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1`;
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error('Serviço de clima indisponível');
+    const raw = await resp.json();
+
+    const code = raw.current?.weather_code ?? 0;
+    const decoded = decodeWeatherCode(code);
+    const rainProb = raw.daily?.precipitation_probability_max?.[0] ?? 0;
+
+    const payload = {
+      city,
+      temperature: Math.round(raw.current?.temperature_2m ?? 22),
+      tempMax: Math.round(raw.daily?.temperature_2m_max?.[0] ?? 26),
+      tempMin: Math.round(raw.daily?.temperature_2m_min?.[0] ?? 16),
+      rainProbability: rainProb,
+      condition: decoded.label,
+      icon: decoded.icon,
+      rainAlert: decoded.rainAlert || rainProb >= 50,
+    };
+
+    weatherCache = { key: cacheKey, fetchedAt: Date.now(), data: payload };
+    res.json(payload);
+  } catch {
+    res.json({
+      city: 'Local',
+      temperature: null,
+      tempMax: null,
+      tempMin: null,
+      rainProbability: 0,
+      condition: 'Clima offline',
+      icon: 'cloud',
+      rainAlert: false,
+    });
+  }
+});
+
+// Item 4: Mochila de Hoje (itens escolares do dia da semana atual)
+app.get('/api/school/backpack-today', authenticate, async (_req, res) => {
+  try {
+    const todayDow = new Date().getDay(); // 0=Dom, 1=Seg..6=Sab
+    const [items] = await pool.query(
+      `SELECT sc.*, s.name AS student_name, s.color AS student_color
+       FROM school_schedule sc JOIN students s ON s.id = sc.student_id
+       WHERE sc.day_of_week = ?
+       ORDER BY sc.start_time ASC`,
+      [todayDow]
+    );
+    res.json({ dayOfWeek: todayDow, items });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Item 2: Cartão de Emergência
+app.get('/api/emergency/profiles', authenticate, async (_req, res) => {
+  try {
+    const [profiles] = await pool.query(`SELECT * FROM emergency_profiles ORDER BY member_name ASC`);
+    res.json({ profiles });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/emergency/profiles', authenticate, async (req, res) => {
+  try {
+    const {
+      member_name, blood_type, allergies, health_plan_name, health_plan_number,
+      emergency_medications, emergency_contact_name, emergency_contact_phone, notes,
+    } = req.body;
+    if (!member_name?.trim()) return res.status(400).json({ error: 'Nome é obrigatório.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO emergency_profiles (
+        id, member_name, blood_type, allergies, health_plan_name, health_plan_number,
+        emergency_medications, emergency_contact_name, emergency_contact_phone, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id, member_name.trim(), blood_type || null, allergies || null, health_plan_name || null,
+        health_plan_number || null, emergency_medications || null, emergency_contact_name || null,
+        emergency_contact_phone || null, notes || null,
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/emergency/profiles/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM emergency_profiles WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Item 5: Aniversários & Datas Especiais
+app.get('/api/special-dates', authenticate, async (_req, res) => {
+  try {
+    const [dates] = await pool.query(`SELECT * FROM special_dates ORDER BY MONTH(event_date) ASC, DAY(event_date) ASC`);
+    res.json({ dates });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/special-dates', authenticate, async (req, res) => {
+  try {
+    const { title, person_name, event_date, category = 'birthday', notes } = req.body;
+    if (!title || !event_date) return res.status(400).json({ error: 'Título e data são obrigatórios.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO special_dates (id, title, person_name, event_date, category, notes) VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, title.trim(), person_name || null, event_date, category, notes || null]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/special-dates/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM special_dates WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Item 5: Lista de Desejos (Wishlists)
+app.get('/api/wishlist', authenticate, async (_req, res) => {
+  try {
+    const [items] = await pool.query(`SELECT * FROM wishlist_items ORDER BY is_fulfilled ASC, FIELD(priority, 'high', 'medium', 'low'), created_at DESC`);
+    res.json({
+      items: items.map((i) => ({ ...i, estimated_price: Number(i.estimated_price || 0), is_fulfilled: Boolean(i.is_fulfilled) })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/wishlist', authenticate, async (req, res) => {
+  try {
+    const { member_name, title, estimated_price = 0, link_url, priority = 'medium' } = req.body;
+    if (!member_name || !title) return res.status(400).json({ error: 'Membro e item são obrigatórios.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO wishlist_items (id, member_name, title, estimated_price, link_url, priority) VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, member_name.trim(), title.trim(), Number(estimated_price || 0), link_url || null, priority]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/wishlist/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`UPDATE wishlist_items SET is_fulfilled = ? WHERE id = ?`, [req.body.is_fulfilled ? 1 : 0, req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/wishlist/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM wishlist_items WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Item 6: Modo Viagem & Checklist de Malas Reutilizável
+const PACKING_TEMPLATES = {
+  beach: [
+    ['Documentos & Carteirinha Plano', 'Documentos'],
+    ['Protetor Solar & Pós-sol', 'Higiene'],
+    ['Roupas de Banho (Maiô / Sunga)', 'Roupas'],
+    ['Chinelos & Óculos de Sol', 'Roupas'],
+    ['Toalhas de Praia', 'Acessórios'],
+    ['Carregadores & Powerbank', 'Eletrônicos'],
+    ['Kit Remédios Básicos', 'Saúde'],
+  ],
+  cold: [
+    ['Documentos & Carteirinha Plano', 'Documentos'],
+    ['Casacos Pesados & Segunda Pele', 'Roupas'],
+    ['Meias Grossas, Gorro & Cachecol', 'Roupas'],
+    ['Hidratante Labial & Creme', 'Higiene'],
+    ['Carregadores & Powerbank', 'Eletrônicos'],
+    ['Kit Remédios (Gripe / Febre)', 'Saúde'],
+  ],
+  weekend: [
+    ['Documentos & CNH', 'Documentos'],
+    ['Trocas de Roupa + Pijama', 'Roupas'],
+    ['Escova de Dente & Higiene', 'Higiene'],
+    ['Carregadores de Celular', 'Eletrônicos'],
+    ['Remédios de Uso Contínuo', 'Saúde'],
+  ],
+};
+
+app.get('/api/trips', authenticate, async (_req, res) => {
+  try {
+    const [trips] = await pool.query(`SELECT * FROM trips ORDER BY start_date IS NULL, start_date ASC, created_at DESC`);
+    const result = [];
+    for (const t of trips) {
+      const [packing] = await pool.query(
+        `SELECT * FROM trip_packing_items WHERE trip_id = ? ORDER BY is_packed ASC, person_name ASC, category ASC`,
+        [t.id]
+      );
+      result.push({
+        ...t,
+        packing: packing.map((p) => ({ ...p, is_packed: Boolean(p.is_packed) })),
+      });
+    }
+    res.json({ trips: result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/trips', authenticate, async (req, res) => {
+  try {
+    const { title, destination, start_date, end_date, template_type = 'custom', hotel_info, transport_info, notes } = req.body;
+    if (!title || !destination) return res.status(400).json({ error: 'Título e destino são obrigatórios.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO trips (id, title, destination, start_date, end_date, template_type, hotel_info, transport_info, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, title.trim(), destination.trim(), start_date || null, end_date || null, template_type, hotel_info || null, transport_info || null, notes || null]
+    );
+
+    const templateItems = PACKING_TEMPLATES[template_type] || [];
+    for (const [itemName, category] of templateItems) {
+      await pool.query(
+        `INSERT INTO trip_packing_items (id, trip_id, person_name, item_name, category) VALUES (?, ?, 'Família', ?, ?)`,
+        [uuid(), id, itemName, category]
+      );
+    }
+
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/trips/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM trips WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/trips/:id/packing', authenticate, async (req, res) => {
+  try {
+    const { person_name = 'Família', item_name, category = 'Roupas' } = req.body;
+    if (!item_name?.trim()) return res.status(400).json({ error: 'Item é obrigatório.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO trip_packing_items (id, trip_id, person_name, item_name, category) VALUES (?, ?, ?, ?, ?)`,
+      [id, req.params.id, person_name.trim(), item_name.trim(), category]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/packing/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`UPDATE trip_packing_items SET is_packed = ? WHERE id = ?`, [req.body.is_packed ? 1 : 0, req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/packing/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM trip_packing_items WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Item 7: Backup Completo do Banco em 1 Clique (Admin)
+app.get('/api/admin/backup', authenticate, requireAdmin, async (_req, res) => {
+  try {
+    const tables = [
+      'categories', 'credit_cards', 'projects', 'project_milestones', 'transactions', 'transaction_splits',
+      'tasks', 'calendar_events', 'family_settings', 'shopping_items', 'meal_plans', 'family_notes',
+      'useful_contacts', 'savings_goals', 'goal_contributions', 'category_budgets', 'vault_documents',
+      'maintenance_items', 'health_records', 'family_rewards', 'member_points_log',
+      'students', 'school_schedule', 'school_assignments', 'school_grades', 'school_supplies',
+      'emergency_profiles', 'special_dates', 'wishlist_items', 'trips', 'trip_packing_items',
+    ];
+    const backup = {
+      app: 'CasaPlan — Gestor Familiar',
+      exported_at: new Date().toISOString(),
+      tables: {},
+    };
+    const [safeUsers] = await pool.query(`SELECT id, name, email, role, relationship, monthly_income, color, is_active, created_at FROM users`);
+    backup.tables.users = safeUsers;
+
+    for (const tbl of tables) {
+      const [rows] = await pool.query(`SELECT * FROM \`${tbl}\``).catch(() => [[]]);
+      backup.tables[tbl] = rows;
+    }
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="casaplan-backup-${formatDateOnly(new Date())}.json"`);
+    res.send(JSON.stringify(backup, null, 2));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 18. FASE 5 — NÍVEL DIAMANTE (PATRIMÔNIO, BUSCA GLOBAL, RECEITAS, ENQUETES, RESTORE)
+// ==============================================================================
+
+// Contas Bancárias & Patrimônio Líquido
+app.get('/api/accounts', authenticate, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT a.*, u.name AS owner_name FROM bank_accounts a JOIN users u ON u.id = a.owner_id ORDER BY a.account_type ASC, a.name ASC`
+    );
+    const visible = rows
+      .filter((a) => a.visibility === 'family' || a.owner_id === req.userId)
+      .map((a) => ({ ...a, balance: Number(a.balance || 0) }));
+
+    const totalLiquid = visible.filter((a) => ['checking', 'savings', 'cash'].includes(a.account_type)).reduce((s, a) => s + a.balance, 0);
+    const totalInvested = visible.filter((a) => a.account_type === 'investment').reduce((s, a) => s + a.balance, 0);
+    const totalAssets = visible.filter((a) => a.account_type === 'asset').reduce((s, a) => s + a.balance, 0);
+
+    res.json({
+      accounts: visible,
+      summary: {
+        totalLiquid: Number(totalLiquid.toFixed(2)),
+        totalInvested: Number(totalInvested.toFixed(2)),
+        totalAssets: Number(totalAssets.toFixed(2)),
+        netWorth: Number((totalLiquid + totalInvested + totalAssets).toFixed(2)),
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/accounts', authenticate, async (req, res) => {
+  try {
+    const { name, account_type = 'checking', institution, balance = 0, visibility = 'family', color = '#0f766e' } = req.body;
+    if (!name?.trim()) return res.status(400).json({ error: 'Nome da conta/bem é obrigatório.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO bank_accounts (id, name, account_type, institution, balance, owner_id, visibility, color)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, name.trim(), account_type, institution || null, Number(balance || 0), req.userId, visibility, color]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/accounts/:id', authenticate, async (req, res) => {
+  try {
+    const { name, balance, institution, account_type } = req.body;
+    await pool.query(
+      `UPDATE bank_accounts SET
+        name = COALESCE(?, name),
+        balance = COALESCE(?, balance),
+        institution = COALESCE(?, institution),
+        account_type = COALESCE(?, account_type)
+       WHERE id = ?`,
+      [name?.trim() || null, balance !== undefined ? Number(balance) : null, institution || null, account_type || null, req.params.id]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/accounts/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM bank_accounts WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Busca Global Instantânea (Ctrl+K)
+app.get('/api/search', authenticate, async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    if (q.length < 2) return res.json({ results: [] });
+    const like = `%${q}%`;
+    const results = [];
+
+    const [txs] = await pool.query(
+      `SELECT id, title, amount, due_date, type FROM transactions WHERE title LIKE ? AND (visibility = 'family' OR owner_id = ?) LIMIT 5`,
+      [like, req.userId]
+    );
+    txs.forEach((r) => results.push({ id: r.id, type: 'Finanças', title: r.title, subtitle: `${r.due_date} • R$ ${Number(r.amount).toFixed(2)}`, path: '/financas' }));
+
+    const [tasks] = await pool.query(
+      `SELECT id, title, category, due_date FROM tasks WHERE title LIKE ? LIMIT 5`,
+      [like]
+    );
+    tasks.forEach((r) => results.push({ id: r.id, type: 'Tarefa', title: r.title, subtitle: `${r.category}${r.due_date ? ` • ${r.due_date}` : ''}`, path: '/tarefas' }));
+
+    const [events] = await pool.query(
+      `SELECT id, title, start_at FROM calendar_events WHERE title LIKE ? LIMIT 5`,
+      [like]
+    );
+    events.forEach((r) => results.push({ id: r.id, type: 'Agenda', title: r.title, subtitle: String(r.start_at).slice(0, 16), path: '/calendario' }));
+
+    const [docs] = await pool.query(
+      `SELECT id, title, category FROM vault_documents WHERE (title LIKE ? OR notes LIKE ?) AND (visibility = 'family' OR owner_id = ?) LIMIT 5`,
+      [like, like, req.userId]
+    );
+    docs.forEach((r) => results.push({ id: r.id, type: 'Cofre', title: r.title, subtitle: r.category, path: '/cofre' }));
+
+    const [contacts] = await pool.query(
+      `SELECT id, name, phone, category FROM useful_contacts WHERE name LIKE ? OR category LIKE ? LIMIT 5`,
+      [like, like]
+    );
+    contacts.forEach((r) => results.push({ id: r.id, type: 'Contato', title: r.name, subtitle: `${r.category} • ${r.phone}`, path: '/casa' }));
+
+    const [school] = await pool.query(
+      `SELECT a.id, a.title, a.subject, a.due_date, s.name AS student_name FROM school_assignments a JOIN students s ON s.id = a.student_id WHERE a.title LIKE ? OR a.subject LIKE ? LIMIT 5`,
+      [like, like]
+    ).catch(() => [[]]);
+    (school || []).forEach((r) => results.push({ id: r.id, type: 'Escola', title: `${r.title} (${r.student_name})`, subtitle: `${r.subject} • ${r.due_date}`, path: '/escola' }));
+
+    const [recipes] = await pool.query(
+      `SELECT id, title, category FROM recipes WHERE title LIKE ? OR ingredients LIKE ? LIMIT 5`,
+      [like, like]
+    ).catch(() => [[]]);
+    (recipes || []).forEach((r) => results.push({ id: r.id, type: 'Receita', title: r.title, subtitle: r.category, path: '/casa' }));
+
+    res.json({ results });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Livro de Receitas da Família
+app.get('/api/recipes', authenticate, async (_req, res) => {
+  try {
+    const [recipes] = await pool.query(`SELECT * FROM recipes ORDER BY created_at DESC`);
+    res.json({ recipes });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/recipes', authenticate, async (req, res) => {
+  try {
+    const { title, category = 'Prato Principal', prep_time, servings, ingredients, instructions } = req.body;
+    if (!title?.trim() || !ingredients?.trim()) return res.status(400).json({ error: 'Título e ingredientes são obrigatórios.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO recipes (id, title, category, prep_time, servings, ingredients, instructions, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, title.trim(), category, prep_time || null, servings || null, ingredients.trim(), instructions || null, req.userId]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/recipes/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM recipes WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Enquetes / Votações da Família
+app.get('/api/polls', authenticate, async (_req, res) => {
+  try {
+    const [polls] = await pool.query(
+      `SELECT p.*, u.name AS creator_name FROM family_polls p LEFT JOIN users u ON u.id = p.created_by WHERE p.is_active = 1 ORDER BY p.created_at DESC`
+    );
+    res.json({
+      polls: polls.map((p) => ({ ...p, options: parseJsonSafe(p.options, []) })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/polls', authenticate, async (req, res) => {
+  try {
+    const { question, options } = req.body;
+    const cleanOpts = (Array.isArray(options) ? options : [])
+      .map((o) => String(o).trim())
+      .filter(Boolean)
+      .map((label, idx) => ({ id: `opt-${idx + 1}`, label, votes: [] }));
+    if (!question?.trim() || cleanOpts.length < 2) {
+      return res.status(400).json({ error: 'Informe a pergunta e pelo menos 2 opções.' });
+    }
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO family_polls (id, question, options, created_by) VALUES (?, ?, ?, ?)`,
+      [id, question.trim(), JSON.stringify(cleanOpts), req.userId]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/polls/:id/vote', authenticate, async (req, res) => {
+  try {
+    const { option_id } = req.body;
+    const [[poll]] = await pool.query(`SELECT options FROM family_polls WHERE id = ?`, [req.params.id]);
+    if (!poll) return res.status(404).json({ error: 'Enquete não encontrada.' });
+    const opts = parseJsonSafe(poll.options, []);
+    const updated = opts.map((o) => {
+      const votes = Array.isArray(o.votes) ? o.votes.filter((uid) => uid !== req.userId) : [];
+      if (o.id === option_id) votes.push(req.userId);
+      return { ...o, votes };
+    });
+    await pool.query(`UPDATE family_polls SET options = ? WHERE id = ?`, [JSON.stringify(updated), req.params.id]);
+    res.json({ options: updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/polls/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`UPDATE family_polls SET is_active = 0 WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Restaurar Backup (.JSON) — Admin
+app.post('/api/admin/restore', authenticate, requireAdmin, async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    const { tables } = req.body;
+    if (!tables || typeof tables !== 'object') {
+      return res.status(400).json({ error: 'Arquivo de backup inválido.' });
+    }
+    const allowedTables = [
+      'categories', 'credit_cards', 'projects', 'project_milestones', 'transactions', 'transaction_splits',
+      'tasks', 'calendar_events', 'family_settings', 'shopping_items', 'meal_plans', 'family_notes',
+      'useful_contacts', 'savings_goals', 'goal_contributions', 'category_budgets', 'vault_documents',
+      'maintenance_items', 'health_records', 'family_rewards', 'member_points_log',
+      'students', 'school_schedule', 'school_assignments', 'school_grades', 'school_supplies',
+      'emergency_profiles', 'special_dates', 'wishlist_items', 'trips', 'trip_packing_items',
+      'bank_accounts', 'recipes', 'family_polls',
+    ];
+
+    await conn.query('SET FOREIGN_KEY_CHECKS = 0');
+    let restoredRows = 0;
+
+    for (const tbl of allowedTables) {
+      const rows = tables[tbl];
+      if (!Array.isArray(rows) || rows.length === 0) continue;
+      for (const row of rows) {
+        const keys = Object.keys(row);
+        if (keys.length === 0) continue;
+        const cols = keys.map((k) => `\`${k}\``).join(', ');
+        const placeholders = keys.map(() => '?').join(', ');
+        const updates = keys.map((k) => `\`${k}\` = VALUES(\`${k}\`)`).join(', ');
+        const values = keys.map((k) => (typeof row[k] === 'object' && row[k] !== null ? JSON.stringify(row[k]) : row[k]));
+        await conn.query(
+          `INSERT INTO \`${tbl}\` (${cols}) VALUES (${placeholders}) ON DUPLICATE KEY UPDATE ${updates}`,
+          values
+        );
+        restoredRows++;
+      }
+    }
+
+    await conn.query('SET FOREIGN_KEY_CHECKS = 1');
+    res.json({ ok: true, restoredRows });
+  } catch (err) {
+    await conn.query('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
+    res.status(500).json({ error: err.message });
+  } finally {
+    conn.release();
+  }
+});
+
+// ==============================================================================
+// 19. FASE 6 — BOT DE WHATSAPP INTELIGENTE (QR CODE + SIMULADOR + WEBHOOK)
+// ==============================================================================
+app.get('/api/whatsapp/status', authenticate, async (_req, res) => {
+  try {
+    const [settingsRows] = await pool.query(
+      `SELECT setting_key, setting_value FROM family_settings WHERE setting_key IN ('whatsapp_allow_self_chat','gemini_api_key')`
+    ).catch(() => [[]]);
+    const cfg = {};
+    for (const r of settingsRows || []) cfg[r.setting_key] = r.setting_value;
+    res.json({
+      ...whatsappBot.getStatus(),
+      allowSelfChat: cfg.whatsapp_allow_self_chat !== '0',
+      geminiConfigured: Boolean(cfg.gemini_api_key || process.env.GEMINI_API_KEY),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/whatsapp/connect', authenticate, requireAdmin, async (_req, res) => {
+  try {
+    whatsappBot.init({ pool, computeSplits });
+    const status = await whatsappBot.connect();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/whatsapp/disconnect', authenticate, requireAdmin, async (req, res) => {
+  try {
+    const status = await whatsappBot.disconnect(Boolean(req.body?.clearSession));
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/whatsapp/config', authenticate, requireAdmin, async (req, res) => {
+  try {
+    const { gemini_api_key, whatsapp_allow_self_chat } = req.body;
+    if (gemini_api_key !== undefined) {
+      await pool.query(
+        `INSERT INTO family_settings (setting_key, setting_value) VALUES ('gemini_api_key', ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+        [String(gemini_api_key).trim()]
+      );
+    }
+    if (whatsapp_allow_self_chat !== undefined) {
+      await pool.query(
+        `INSERT INTO family_settings (setting_key, setting_value) VALUES ('whatsapp_allow_self_chat', ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+        [whatsapp_allow_self_chat ? '1' : '0']
+      );
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Whitelist de números autorizados da família
+app.get('/api/whatsapp/contacts', authenticate, async (_req, res) => {
+  try {
+    const [contacts] = await pool.query(
+      `SELECT c.*, u.name AS member_name
+       FROM whatsapp_contacts c LEFT JOIN users u ON u.id = c.member_id
+       ORDER BY c.label ASC`
+    );
+    res.json({ contacts });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/whatsapp/contacts', authenticate, requireAdmin, async (req, res) => {
+  try {
+    const { phone, label, member_id } = req.body;
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (digits.length < 10 || !label?.trim()) {
+      return res.status(400).json({ error: 'Informe nome/apelido e número com DDD (ex: 5511999999999).' });
+    }
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO whatsapp_contacts (id, phone, label, member_id) VALUES (?, ?, ?, ?)`,
+      [id, digits, label.trim(), member_id || null]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/whatsapp/contacts/:id', authenticate, requireAdmin, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM whatsapp_contacts WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Simulador de Chat ao Vivo (funciona mesmo sem conectar o celular!)
+app.post('/api/whatsapp/simulate', authenticate, async (req, res) => {
+  try {
+    const { text } = req.body;
+    if (!text?.trim()) return res.status(400).json({ error: 'Digite uma mensagem.' });
+    const [[me]] = await pool.query(`SELECT name FROM users WHERE id = ?`, [req.userId]);
+    const result = await processWhatsAppMessage({
+      pool,
+      text,
+      memberId: req.userId,
+      senderName: me?.name || 'Família',
+      phone: 'simulador',
+      computeSplits,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Histórico de conversas com o Bot
+app.get('/api/whatsapp/logs', authenticate, async (_req, res) => {
+  try {
+    const [logs] = await pool.query(`SELECT * FROM whatsapp_logs ORDER BY created_at DESC LIMIT 30`);
+    res.json({ logs });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Webhook genérico (compatível com Evolution API / Z-API / Meta Cloud API / n8n)
+app.post('/api/whatsapp/webhook', async (req, res) => {
+  try {
+    const phone = String(req.body?.phone || req.body?.from || req.body?.data?.key?.remoteJid || '').replace(/\D/g, '');
+    const text = req.body?.text || req.body?.message || req.body?.data?.message?.conversation || '';
+    if (!text) return res.json({ ignored: true });
+
+    const [allowed] = await pool.query(`SELECT * FROM whatsapp_contacts WHERE is_active = 1`).catch(() => [[]]);
+    let matched = null;
+    if (allowed.length > 0 && phone) {
+      matched = allowed.find((c) => {
+        const d = String(c.phone).replace(/\D/g, '');
+        return d && (phone.endsWith(d.slice(-8)) || d.endsWith(phone.slice(-8)));
+      });
+      if (!matched) return res.status(403).json({ error: 'Número não autorizado.' });
+    }
+
+    const result = await processWhatsAppMessage({
+      pool,
+      text,
+      memberId: matched?.member_id || null,
+      senderName: matched?.label || 'WhatsApp',
+      phone: phone || 'webhook',
+      computeSplits,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Servir frontend buildado em produção
+const distPath = path.join(__dirname, 'dist');
+app.use(express.static(distPath));
+app.get('*', (req, res, next) => {
+  if (req.path.startsWith('/api') || req.path.startsWith('/uploads')) return next();
+  res.sendFile(path.join(distPath, 'index.html'), (err) => {
+    if (err) res.status(404).send('Frontend ainda não compilado. Execute npm run dev.');
+  });
+});
+
+// Inicialização
+initDb()
+  .then(() => {
+    whatsappBot.init({ pool, computeSplits });
+    app.listen(PORT, () => {
+      console.log(`🏠 CasaPlan API rodando em http://localhost:${PORT} (Banco: ${process.env.MYSQL_DATABASE || 'gestao_familiar'})`);
+    });
+  })
+  .catch((err) => {
+    console.error('❌ Falha fatal ao iniciar CasaPlan API:', err.message);
+    process.exit(1);
+  });

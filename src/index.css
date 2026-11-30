@@ -1,0 +1,274 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 213 27% 94%;
+    --foreground: 215 30% 14%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 215 30% 14%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 215 30% 14%;
+
+    --primary: 203 86% 28%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 214 24% 89%;
+    --secondary-foreground: 215 28% 15%;
+
+    --muted: 214 24% 89%;
+    --muted-foreground: 215 16% 42%;
+
+    --accent: 35 90% 55%;
+    --accent-foreground: 35 90% 15%;
+
+    --destructive: 0 72% 50%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 214 22% 83%;
+    --input: 214 22% 83%;
+    --ring: 203 86% 28%;
+
+    --radius: 0.5rem;
+
+    /* Clinical status colors */
+    --status-occupied: 195 80% 30%;
+    --status-empty: 145 50% 45%;
+    --status-alert: 35 90% 55%;
+    --status-critical: 0 72% 50%;
+
+    /* Risk level colors for scales */
+    --risk-none: 145 50% 45%;
+    --risk-low: 210 70% 50%;
+    --risk-moderate: 45 90% 50%;
+    --risk-high: 25 90% 50%;
+    --risk-critical: 0 72% 50%;
+    --risk-extreme: 0 72% 35%;
+
+    /* Section colors for form */
+    --section-neuro: 260 50% 55%;
+    --section-resp: 195 70% 45%;
+    --section-cardio: 0 60% 50%;
+    --section-device: 215 50% 45%;
+    --section-drug: 280 45% 50%;
+    --section-renal: 45 70% 50%;
+    --section-abdominal: 160 50% 40%;
+    --section-nutrition: 25 70% 50%;
+    --section-infection: 340 60% 50%;
+    --section-prophy: 170 50% 40%;
+
+    /* Interactive/form accent — used on badges, buttons, form rings */
+    --interactive: 230 60% 50%;
+    --interactive-foreground: 0 0% 100%;
+
+    /* Success semantic */
+    --success: 145 50% 45%;
+    --success-foreground: 0 0% 100%;
+
+    /* Warning semantic */
+    --warning: 35 90% 50%;
+    --warning-foreground: 35 90% 15%;
+
+    --sidebar-background: 215 25% 15%;
+    --sidebar-foreground: 210 15% 85%;
+    --sidebar-primary: 195 80% 45%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 215 25% 22%;
+    --sidebar-accent-foreground: 210 15% 90%;
+    --sidebar-border: 215 20% 25%;
+    --sidebar-ring: 195 80% 45%;
+  }
+
+  .dark {
+    --background: 215 25% 10%;
+    --foreground: 210 15% 90%;
+    --card: 215 25% 14%;
+    --card-foreground: 210 15% 90%;
+    --popover: 215 25% 14%;
+    --popover-foreground: 210 15% 90%;
+    --primary: 195 70% 45%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 215 20% 20%;
+    --secondary-foreground: 210 15% 90%;
+    --muted: 215 20% 20%;
+    --muted-foreground: 210 10% 55%;
+    --accent: 35 80% 50%;
+    --accent-foreground: 35 90% 15%;
+    --destructive: 0 62.8% 30.6%;
+    --destructive-foreground: 210 40% 98%;
+    --border: 215 20% 22%;
+    --input: 215 20% 22%;
+    --ring: 195 70% 45%;
+    --sidebar-background: 215 30% 8%;
+    --sidebar-foreground: 210 15% 85%;
+    --sidebar-primary: 195 70% 45%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 215 25% 15%;
+    --sidebar-accent-foreground: 210 15% 90%;
+    --sidebar-border: 215 25% 15%;
+    --sidebar-ring: 195 70% 45%;
+
+    --interactive: 230 55% 60%;
+    --interactive-foreground: 0 0% 100%;
+    --success: 145 50% 40%;
+    --success-foreground: 0 0% 100%;
+    --warning: 35 80% 50%;
+    --warning-foreground: 35 90% 15%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+}
+
+@layer components {
+  .clinical-section {
+    @apply bg-card rounded-lg border p-3 mb-2 md:p-4 md:mb-3;
+  }
+
+  .clinical-section-header {
+    @apply flex items-center gap-2 cursor-pointer select-none text-sm font-semibold uppercase tracking-wide;
+  }
+
+  .clinical-badge {
+    @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border;
+  }
+
+  .badge-occupied {
+    @apply bg-primary/10 text-primary border-primary/30;
+  }
+
+  .badge-empty {
+    color: hsl(var(--status-empty));
+    background: hsl(var(--status-empty) / 0.1);
+    border-color: hsl(var(--status-empty) / 0.3);
+  }
+
+  .badge-alert {
+    color: hsl(var(--status-alert));
+    background: hsl(var(--status-alert) / 0.1);
+    border-color: hsl(var(--status-alert) / 0.3);
+  }
+
+  .badge-critical {
+    color: hsl(var(--status-critical));
+    background: hsl(var(--status-critical) / 0.1);
+    border-color: hsl(var(--status-critical) / 0.3);
+  }
+
+  .bed-card {
+    @apply bg-card rounded-lg border p-3 cursor-pointer transition-all hover:shadow-md hover:border-primary/40;
+  }
+
+  .bed-card-occupied {
+    @apply border-l-4;
+    border-left-color: hsl(var(--status-occupied));
+  }
+
+  .bed-card-empty {
+    @apply border-l-4 border-dashed opacity-70;
+    border-left-color: hsl(var(--status-empty));
+  }
+
+  .form-field-compact {
+    @apply h-8 text-sm px-2 py-1;
+  }
+
+  .form-checkbox-group {
+    @apply flex flex-wrap gap-x-4 gap-y-1;
+  }
+
+  .form-checkbox-item {
+    @apply flex items-center gap-1.5 text-sm;
+  }
+
+  @keyframes flash-red {
+    0%, 100% { background-color: transparent; }
+    50% { background-color: rgba(239, 68, 68, 0.2); }
+  }
+
+  .animate-flash-red {
+    animation: flash-red 1.5s infinite;
+  }
+}
+
+/* Tipografia Numérica Clínica e Acabamento Visual Premium */
+input[type="number"],
+.tabular-nums,
+.font-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes page-enter {
+  0% {
+    opacity: 0.6;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.animate-page-enter {
+  animation: page-enter 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Otimizações globais de espaço para telas pequenas (preservando ícones internos pl-8/pl-9/pl-10) */
+@media (max-w: 768px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([class*="pl-"]), 
+  select {
+    height: 2.25rem;
+    font-size: 0.8125rem;
+  }
+
+  /* Garante que inputs com ícone à esquerda (pl-8, pl-9, pl-10) nunca sobreponham a lupa no celular */
+  input.pl-8 {
+    padding-left: 2rem !important;
+  }
+  input.pl-9 {
+    padding-left: 2.25rem !important;
+  }
+  input.pl-10 {
+    padding-left: 2.5rem !important;
+  }
+}
+
+/* Utilitário para ocultar barra de rolagem em chips horizontais */
+.no-scrollbar::-webkit-scrollbar,
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+  background: transparent;
+}
+.no-scrollbar,
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+
+/* Ergonomia Mobile & Tablet (Safe Areas iOS/Android + Touch targets) */
+@layer utilities {
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .pt-safe {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+}

@@ -1,0 +1,424 @@
+import { useState } from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  ShieldCheck,
+  Car,
+  HeartPulse,
+  Plus,
+  Trash2,
+  ExternalLink,
+  Upload,
+  AlertTriangle,
+  PawPrint,
+  Wrench,
+} from 'lucide-react';
+import { api } from '@/lib/api';
+import { formatCurrency, formatDateBR } from '@/lib/format';
+import { toast } from 'sonner';
+import { PageHeader } from '@/components/PageHeader';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Card, CardContent } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Badge } from '@/components/ui/badge';
+import { Textarea } from '@/components/ui/textarea';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+
+export default function VaultHealthPage() {
+  const queryClient = useQueryClient();
+
+  const [vaultOpen, setVaultOpen] = useState(false);
+  const [vaultForm, setVaultForm] = useState({ title: '', category: 'Garantia', file_url: '', warranty_expiry: '', notes: '', visibility: 'family' });
+  const [uploading, setUploading] = useState(false);
+
+  const [maintOpen, setMaintOpen] = useState(false);
+  const [maintForm, setMaintForm] = useState({
+    asset_name: '', asset_type: 'vehicle', service_title: '', last_done_date: '', next_due_date: '',
+    current_km: '', next_due_km: '', estimated_cost: '', notes: '',
+  });
+
+  const [healthOpen, setHealthOpen] = useState(false);
+  const [healthForm, setHealthForm] = useState({
+    subject_name: '', subject_type: 'member', record_type: 'vaccine', title: '',
+    schedule_info: '', record_date: '', next_due_date: '', provider_name: '', notes: '',
+  });
+
+  const { data: vaultData } = useQuery({ queryKey: ['vault'], queryFn: () => api.get<{ documents: any[] }>('/api/vault') });
+  const { data: maintData } = useQuery({ queryKey: ['maintenance'], queryFn: () => api.get<{ items: any[] }>('/api/maintenance') });
+  const { data: healthData } = useQuery({ queryKey: ['health-records'], queryFn: () => api.get<{ records: any[] }>('/api/health-records') });
+
+  const docs = vaultData?.documents || [];
+  const maintItems = maintData?.items || [];
+  const healthRecords = healthData?.records || [];
+
+  const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await api.post<{ url: string }>('/api/uploads', fd);
+      setVaultForm((p) => ({ ...p, file_url: res.url }));
+      toast.success('Arquivo anexado!');
+    } catch (err: any) {
+      toast.error(err.message);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const createVaultMutation = useMutation({
+    mutationFn: () => api.post('/api/vault', vaultForm),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['vault'] });
+      toast.success('Salvo no Cofre!');
+      setVaultOpen(false);
+      setVaultForm({ title: '', category: 'Garantia', file_url: '', warranty_expiry: '', notes: '', visibility: 'family' });
+    },
+  });
+
+  const deleteVaultMutation = useMutation({
+    mutationFn: (id: string) => api.delete(`/api/vault/${id}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['vault'] }),
+  });
+
+  const createMaintMutation = useMutation({
+    mutationFn: () => api.post('/api/maintenance', {
+      ...maintForm,
+      current_km: maintForm.current_km ? Number(maintForm.current_km) : null,
+      next_due_km: maintForm.next_due_km ? Number(maintForm.next_due_km) : null,
+      estimated_cost: Number(maintForm.estimated_cost || 0),
+    }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['maintenance'] });
+      toast.success('Manutenção registrada!');
+      setMaintOpen(false);
+      setMaintForm({ asset_name: '', asset_type: 'vehicle', service_title: '', last_done_date: '', next_due_date: '', current_km: '', next_due_km: '', estimated_cost: '', notes: '' });
+    },
+  });
+
+  const deleteMaintMutation = useMutation({
+    mutationFn: (id: string) => api.delete(`/api/maintenance/${id}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['maintenance'] }),
+  });
+
+  const createHealthMutation = useMutation({
+    mutationFn: () => api.post('/api/health-records', healthForm),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['health-records'] });
+      toast.success('Registro de saúde salvo!');
+      setHealthOpen(false);
+      setHealthForm({ subject_name: '', subject_type: 'member', record_type: 'vaccine', title: '', schedule_info: '', record_date: '', next_due_date: '', provider_name: '', notes: '' });
+    },
+  });
+
+  const deleteHealthMutation = useMutation({
+    mutationFn: (id: string) => api.delete(`/api/health-records/${id}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['health-records'] }),
+  });
+
+  const isExpiringSoon = (dateStr?: string | null) => {
+    if (!dateStr) return false;
+    const diffDays = (new Date(dateStr).getTime() - Date.now()) / 86400000;
+    return diffDays <= 30;
+  };
+
+  return (
+    <div className="min-h-screen">
+      <PageHeader
+        title="Cofre, Garagem & Saúde"
+        subtitle="Documentos e garantias da casa, manutenção preventiva de veículos/imóveis e saúde da família & pets"
+      />
+
+      <div className="max-w-7xl mx-auto p-4 sm:p-6">
+        <Tabs defaultValue="vault" className="space-y-5">
+          <TabsList className="grid grid-cols-3 w-full h-auto gap-1 p-1">
+            <TabsTrigger value="vault" className="gap-1.5 py-2"><ShieldCheck className="w-4 h-4" /> Cofre & Garantias</TabsTrigger>
+            <TabsTrigger value="maintenance" className="gap-1.5 py-2"><Car className="w-4 h-4" /> Garagem & Casa</TabsTrigger>
+            <TabsTrigger value="health" className="gap-1.5 py-2"><HeartPulse className="w-4 h-4" /> Saúde & Pets</TabsTrigger>
+          </TabsList>
+
+          {/* ABA 1: COFRE & GARANTIAS */}
+          <TabsContent value="vault" className="space-y-4">
+            <div className="flex justify-end">
+              <Button onClick={() => setVaultOpen(true)} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
+                <Plus className="w-4 h-4" /> Guardar Documento / Garantia
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {docs.length === 0 ? (
+                <Card className="col-span-full"><CardContent className="p-10 text-center text-sm text-muted-foreground">Guarde notas fiscais com garantia, contratos, apólices de seguro ou dados do Wi-Fi/condomínio.</CardContent></Card>
+              ) : (
+                docs.map((d) => (
+                  <Card key={d.id}>
+                    <CardContent className="p-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <Badge variant="outline" className="text-[10px] mb-1">{d.category}</Badge>
+                          <p className="font-semibold text-sm">{d.title}</p>
+                        </div>
+                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => deleteVaultMutation.mutate(d.id)}>
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                      {d.notes && <p className="text-xs text-muted-foreground whitespace-pre-wrap">{d.notes}</p>}
+                      {d.warranty_expiry && (
+                        <div className="flex items-center gap-1.5 text-xs">
+                          {isExpiringSoon(d.warranty_expiry) && <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />}
+                          <span>Validade / Garantia: <strong>{formatDateBR(d.warranty_expiry)}</strong></span>
+                        </div>
+                      )}
+                      {d.file_url && (
+                        <a href={d.file_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-teal-600 hover:underline font-medium">
+                          <ExternalLink className="w-3.5 h-3.5" /> Abrir anexo
+                        </a>
+                      )}
+                    </CardContent>
+                  </Card>
+                ))
+              )}
+            </div>
+          </TabsContent>
+
+          {/* ABA 2: GARAGEM & MANUTENÇÃO PREVENTIVA */}
+          <TabsContent value="maintenance" className="space-y-4">
+            <div className="flex justify-end">
+              <Button onClick={() => setMaintOpen(true)} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
+                <Plus className="w-4 h-4" /> Nova Manutenção
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {maintItems.length === 0 ? (
+                <Card className="col-span-full"><CardContent className="p-10 text-center text-sm text-muted-foreground">Controle troca de óleo, IPVA, seguro do carro, limpeza do ar-condicionado e revisões da casa.</CardContent></Card>
+              ) : (
+                maintItems.map((m) => (
+                  <Card key={m.id} className={isExpiringSoon(m.next_due_date) ? 'border-amber-500/50' : ''}>
+                    <CardContent className="p-4 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <Badge variant="secondary" className="text-[10px] gap-1 mb-1">
+                            {m.asset_type === 'vehicle' ? <Car className="w-3 h-3" /> : <Wrench className="w-3 h-3" />}
+                            {m.asset_name}
+                          </Badge>
+                          <p className="font-semibold text-sm">{m.service_title}</p>
+                        </div>
+                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => deleteMaintMutation.mutate(m.id)}>
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                      <div className="text-xs text-muted-foreground space-y-1">
+                        {m.next_due_date && <p>Próxima data: <strong className="text-foreground">{formatDateBR(m.next_due_date)}</strong></p>}
+                        {m.next_due_km && <p>Próxima revisão KM: <strong className="text-foreground">{m.next_due_km.toLocaleString('pt-BR')} km</strong></p>}
+                        {m.estimated_cost > 0 && <p>Custo estimado: <strong>{formatCurrency(m.estimated_cost)}</strong></p>}
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))
+              )}
+            </div>
+          </TabsContent>
+
+          {/* ABA 3: SAÚDE & PETS */}
+          <TabsContent value="health" className="space-y-4">
+            <div className="flex justify-end">
+              <Button onClick={() => setHealthOpen(true)} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
+                <Plus className="w-4 h-4" /> Novo Registro de Saúde / Pet
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {healthRecords.length === 0 ? (
+                <Card className="col-span-full"><CardContent className="p-10 text-center text-sm text-muted-foreground">Registre vacinas, medicações de uso contínuo, exames e cuidados veterinários dos pets.</CardContent></Card>
+              ) : (
+                healthRecords.map((r) => (
+                  <Card key={r.id}>
+                    <CardContent className="p-4 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-1.5 mb-1">
+                            <Badge variant="outline" className="text-[10px] gap-1">
+                              {r.subject_type === 'pet' ? <PawPrint className="w-3 h-3 text-amber-600" /> : <HeartPulse className="w-3 h-3 text-rose-600" />}
+                              {r.subject_name}
+                            </Badge>
+                            <Badge variant="secondary" className="text-[10px]">
+                              {r.record_type === 'vaccine' ? 'Vacina' : r.record_type === 'medication' ? 'Medicação' : r.record_type === 'exam' ? 'Exame' : 'Consulta'}
+                            </Badge>
+                          </div>
+                          <p className="font-semibold text-sm">{r.title}</p>
+                        </div>
+                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => deleteHealthMutation.mutate(r.id)}>
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                      {r.schedule_info && <p className="text-xs font-medium text-teal-700 dark:text-teal-300">Dose/Horário: {r.schedule_info}</p>}
+                      <div className="text-xs text-muted-foreground space-y-0.5">
+                        {r.next_due_date && <p>Próxima dose / retorno: <strong className="text-foreground">{formatDateBR(r.next_due_date)}</strong></p>}
+                        {r.provider_name && <p>Médico / Vet: {r.provider_name}</p>}
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))
+              )}
+            </div>
+          </TabsContent>
+        </Tabs>
+      </div>
+
+      {/* Modal Cofre */}
+      <Dialog open={vaultOpen} onOpenChange={setVaultOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Guardar no Cofre Familiar</DialogTitle></DialogHeader>
+          <form onSubmit={(e) => { e.preventDefault(); createVaultMutation.mutate(); }} className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Título</Label>
+                <Input value={vaultForm.title} onChange={(e) => setVaultForm({ ...vaultForm, title: e.target.value })} placeholder="Ex: Nota TV Sala, Wi-Fi Casa" required />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Categoria</Label>
+                <Select value={vaultForm.category} onValueChange={(v) => setVaultForm({ ...vaultForm, category: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Garantia">Nota Fiscal / Garantia</SelectItem>
+                    <SelectItem value="Documento">Documento Pessoal</SelectItem>
+                    <SelectItem value="Contrato">Contrato / Imóvel</SelectItem>
+                    <SelectItem value="Seguro">Apólice de Seguro</SelectItem>
+                    <SelectItem value="Casa">Dados da Casa / Wi-Fi</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Validade / Fim da Garantia</Label>
+                <Input type="date" value={vaultForm.warranty_expiry} onChange={(e) => setVaultForm({ ...vaultForm, warranty_expiry: e.target.value })} />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Anexar PDF / Foto</Label>
+                <div className="flex items-center gap-2">
+                  <Input type="file" onChange={handleUploadFile} disabled={uploading} />
+                  {uploading && <Upload className="w-4 h-4 animate-bounce" />}
+                </div>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Informações / Notas</Label>
+              <Textarea rows={3} value={vaultForm.notes} onChange={(e) => setVaultForm({ ...vaultForm, notes: e.target.value })} placeholder="Número da apólice, senha do Wi-Fi, código do portão..." />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setVaultOpen(false)}>Cancelar</Button>
+              <Button type="submit" className="bg-teal-600 hover:bg-teal-700 text-white">Salvar</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Manutenção */}
+      <Dialog open={maintOpen} onOpenChange={setMaintOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Nova Manutenção Preventiva</DialogTitle></DialogHeader>
+          <form onSubmit={(e) => { e.preventDefault(); createMaintMutation.mutate(); }} className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Veículo ou Bem</Label>
+                <Input value={maintForm.asset_name} onChange={(e) => setMaintForm({ ...maintForm, asset_name: e.target.value })} placeholder="Ex: Honda Civic, Ar-Condicionado" required />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Tipo</Label>
+                <Select value={maintForm.asset_type} onValueChange={(v) => setMaintForm({ ...maintForm, asset_type: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="vehicle">Veículo</SelectItem>
+                    <SelectItem value="home">Casa / Imóvel</SelectItem>
+                    <SelectItem value="appliance">Eletrodoméstico</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Serviço / Revisão</Label>
+              <Input value={maintForm.service_title} onChange={(e) => setMaintForm({ ...maintForm, service_title: e.target.value })} placeholder="Ex: Troca de óleo, Renovação Seguro, Limpeza filtro" required />
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div className="space-y-1.5">
+                <Label>Próxima Data</Label>
+                <Input type="date" value={maintForm.next_due_date} onChange={(e) => setMaintForm({ ...maintForm, next_due_date: e.target.value })} />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Próx. KM</Label>
+                <Input type="number" value={maintForm.next_due_km} onChange={(e) => setMaintForm({ ...maintForm, next_due_km: e.target.value })} placeholder="60000" />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Custo Est. (R$)</Label>
+                <Input type="number" step="0.01" value={maintForm.estimated_cost} onChange={(e) => setMaintForm({ ...maintForm, estimated_cost: e.target.value })} />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setMaintOpen(false)}>Cancelar</Button>
+              <Button type="submit" className="bg-teal-600 hover:bg-teal-700 text-white">Salvar</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Saúde & Pets */}
+      <Dialog open={healthOpen} onOpenChange={setHealthOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Novo Registro de Saúde / Pet</DialogTitle></DialogHeader>
+          <form onSubmit={(e) => { e.preventDefault(); createHealthMutation.mutate(); }} className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Pessoa ou Pet</Label>
+                <Input value={healthForm.subject_name} onChange={(e) => setHealthForm({ ...healthForm, subject_name: e.target.value })} placeholder="Ex: Pedro, Thor (Cachorro)" required />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Quem?</Label>
+                <Select value={healthForm.subject_type} onValueChange={(v) => setHealthForm({ ...healthForm, subject_type: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="member">Membro da Família</SelectItem>
+                    <SelectItem value="pet">Pet</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Tipo de Registro</Label>
+                <Select value={healthForm.record_type} onValueChange={(v) => setHealthForm({ ...healthForm, record_type: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="vaccine">Vacina / Vermífugo</SelectItem>
+                    <SelectItem value="medication">Medicação Contínua</SelectItem>
+                    <SelectItem value="exam">Exame</SelectItem>
+                    <SelectItem value="appointment">Consulta</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Título</Label>
+                <Input value={healthForm.title} onChange={(e) => setHealthForm({ ...healthForm, title: e.target.value })} placeholder="Ex: Vacina V10, Vitamina D" required />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Dose / Horário (opcional)</Label>
+                <Input value={healthForm.schedule_info} onChange={(e) => setHealthForm({ ...healthForm, schedule_info: e.target.value })} placeholder="Ex: 1 comp. às 08h" />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Próxima Dose / Retorno</Label>
+                <Input type="date" value={healthForm.next_due_date} onChange={(e) => setHealthForm({ ...healthForm, next_due_date: e.target.value })} />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setHealthOpen(false)}>Cancelar</Button>
+              <Button type="submit" className="bg-teal-600 hover:bg-teal-700 text-white">Salvar</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

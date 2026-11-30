@@ -1,0 +1,432 @@
+import { useState } from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowDownCircle,
+  ArrowUpCircle,
+  CheckSquare,
+  CalendarPlus,
+  Loader2,
+  X,
+  Mic,
+  MicOff,
+} from 'lucide-react';
+import { api, Category, Member } from '@/lib/api';
+import { useAuth } from '@/hooks/useAuth';
+import { toast } from 'sonner';
+import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from '@/components/ui/drawer';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+
+type QuickMode = 'menu' | 'expense' | 'income' | 'task' | 'event';
+
+interface QuickActionSheetProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}
+
+export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) => {
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const today = new Date().toISOString().slice(0, 10);
+
+  const [mode, setMode] = useState<QuickMode>('menu');
+  const [listening, setListening] = useState(false);
+
+  const startVoiceCommand = () => {
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      toast.error('Reconhecimento de voz não suportado neste navegador. Use Chrome ou Edge.');
+      return;
+    }
+    const recognition = new SpeechRec();
+    recognition.lang = 'pt-BR';
+    recognition.interimResults = false;
+    setListening(true);
+
+    recognition.onresult = async (event: any) => {
+      const transcript: string = event.results?.[0]?.[0]?.transcript || '';
+      setListening(false);
+      if (!transcript) return;
+      const lower = transcript.toLowerCase();
+
+      // Detecta lista de compras ("comprar leite", "adicionar café na lista")
+      if (lower.includes('lista de compras') || lower.startsWith('comprar ') || lower.startsWith('adicionar ')) {
+        const cleaned = transcript
+          .replace(/^(adicionar|colocar|coloca|comprar)\s+/i, '')
+          .replace(/\s+(na|para a|à)\s+lista de compras$/i, '')
+          .trim();
+        if (cleaned) {
+          await api.post('/api/shopping', { name: cleaned, quantity: '1 un', category: 'Mercado' });
+          queryClient.invalidateQueries({ queryKey: ['shopping'] });
+          toast.success(`🎙️ "${cleaned}" adicionado à Lista de Compras!`);
+          resetAndClose();
+          return;
+        }
+      }
+
+      // Extrai valor numérico se houver ("gastei 85 reais na farmácia")
+      const numMatch = transcript.match(/(\d+(?:[.,]\d{1,2})?)/);
+      const val = numMatch ? numMatch[1].replace(',', '.') : '';
+
+      if (lower.includes('recebi') || lower.includes('salário') || lower.includes('salario') || lower.includes('entrada')) {
+        setMode('income');
+        setTitle(transcript);
+        if (val) setAmount(val);
+        toast.info(`🎙️ Entendido: "${transcript}"`);
+        return;
+      }
+
+      if (lower.includes('tarefa') || lower.includes('lembrar')) {
+        setMode('task');
+        setTitle(transcript.replace(/^(tarefa|lembrar de|lembrar)\s+/i, '').trim());
+        toast.info(`🎙️ Tarefa preenchida por voz!`);
+        return;
+      }
+
+      if (val) {
+        setMode('expense');
+        setAmount(val);
+        setTitle(transcript.replace(/gastei|paguei|reais|r\$/gi, '').replace(numMatch![0], '').trim() || transcript);
+        setAlreadyPaid(lower.includes('gastei') || lower.includes('paguei'));
+        toast.info(`🎙️ Despesa preenchida: "${transcript}"`);
+        return;
+      }
+
+      setMode('event');
+      setTitle(transcript);
+      toast.info(`🎙️ Compromisso preenchido: "${transcript}"`);
+    };
+
+    recognition.onerror = () => {
+      setListening(false);
+      toast.error('Não foi possível ouvir. Tente novamente.');
+    };
+    recognition.onend = () => setListening(false);
+    recognition.start();
+  };
+
+  // Estados rápidos
+  const [title, setTitle] = useState('');
+  const [amount, setAmount] = useState('');
+  const [date, setDate] = useState(today);
+  const [categoryId, setCategoryId] = useState('');
+  const [splitType, setSplitType] = useState<'none' | 'equal' | 'proportional'>('proportional');
+  const [alreadyPaid, setAlreadyPaid] = useState(false);
+
+  const [assigneeId, setAssigneeId] = useState(user?.id || '');
+  const [priority, setPriority] = useState<'low' | 'medium' | 'high' | 'urgent'>('medium');
+
+  const [startTime, setStartTime] = useState('09:00');
+  const [endTime, setEndTime] = useState('10:00');
+  const [location, setLocation] = useState('');
+
+  const { data: catData } = useQuery({
+    queryKey: ['categories'],
+    queryFn: () => api.get<{ categories: Category[] }>('/api/categories'),
+    enabled: open,
+  });
+
+  const { data: membersData } = useQuery({
+    queryKey: ['members'],
+    queryFn: () => api.get<{ members: Member[] }>('/api/members'),
+    enabled: open,
+  });
+
+  const members = membersData?.members || [];
+  const categories = (catData?.categories || []).filter((c) =>
+    mode === 'income' ? c.type === 'income' : c.type === 'expense'
+  );
+
+  const resetAndClose = () => {
+    setMode('menu');
+    setTitle('');
+    setAmount('');
+    setDate(today);
+    setCategoryId('');
+    setAlreadyPaid(false);
+    setLocation('');
+    onOpenChange(false);
+  };
+
+  const submitMutation = useMutation({
+    mutationFn: async () => {
+      if (mode === 'expense' || mode === 'income') {
+        return api.post('/api/transactions', {
+          title,
+          type: mode,
+          amount: Number(amount.replace(',', '.')),
+          due_date: date,
+          category_id: categoryId || null,
+          status: alreadyPaid ? 'paid' : 'pending',
+          paid_by_id: alreadyPaid ? user?.id : null,
+          owner_id: user?.id,
+          visibility: 'family',
+          split_type: mode === 'expense' ? splitType : 'none',
+          split_member_ids: members.map((m) => m.id),
+        });
+      }
+      if (mode === 'task') {
+        return api.post('/api/tasks', {
+          title,
+          due_date: date || null,
+          priority,
+          assigned_to: assigneeId || null,
+          visibility: 'family',
+        });
+      }
+      if (mode === 'event') {
+        return api.post('/api/calendar/events', {
+          title,
+          location: location || null,
+          start_at: `${date} ${startTime}:00`,
+          end_at: `${date} ${endTime}:00`,
+          all_day: false,
+          visibility: 'family',
+          sync_google: true,
+        });
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      queryClient.invalidateQueries({ queryKey: ['finance-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['tasks-dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['calendar-unified'] });
+      queryClient.invalidateQueries({ queryKey: ['wallboard'] });
+      toast.success('Registrado com sucesso!');
+      resetAndClose();
+    },
+    onError: (err: any) => toast.error(err.message || 'Erro ao salvar.'),
+  });
+
+  return (
+    <Drawer
+      open={open}
+      onOpenChange={(isOpen) => {
+        if (!isOpen) setMode('menu');
+        onOpenChange(isOpen);
+      }}
+    >
+      <DrawerContent className="max-w-lg mx-auto pb-safe">
+        <DrawerHeader className="flex flex-row items-center justify-between pb-2">
+          <DrawerTitle className="text-base">
+            {mode === 'menu' && 'Lançamento Rápido'}
+            {mode === 'expense' && 'Nova Conta / Despesa'}
+            {mode === 'income' && 'Novo Salário / Entrada'}
+            {mode === 'task' && 'Nova Tarefa da Casa'}
+            {mode === 'event' && 'Novo Compromisso'}
+          </DrawerTitle>
+          {mode !== 'menu' && (
+            <Button variant="ghost" size="sm" className="h-8 px-2 text-xs" onClick={() => setMode('menu')}>
+              <X className="w-4 h-4 mr-1" /> Voltar
+            </Button>
+          )}
+        </DrawerHeader>
+
+        <div className="px-4 pb-6">
+          {mode === 'menu' ? (
+            <div className="space-y-3 pt-2">
+              <button
+                type="button"
+                onClick={startVoiceCommand}
+                className={`w-full flex items-center justify-center gap-2.5 p-3.5 rounded-2xl border font-semibold text-sm transition-all ${
+                  listening
+                    ? 'bg-rose-600 text-white border-rose-600 animate-pulse'
+                    : 'bg-teal-600/10 text-teal-700 dark:text-teal-300 border-teal-600/30 hover:bg-teal-600/20'
+                }`}
+              >
+                {listening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                <span>{listening ? 'Ouvindo... Fale agora!' : 'Falar para Lançar (Ex: "Gastei 85 na farmácia")'}</span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setMode('expense')}
+                className="flex flex-col items-center justify-center gap-2 p-5 rounded-2xl border bg-rose-500/5 hover:bg-rose-500/10 border-rose-500/20 active:scale-[0.98] transition-all"
+              >
+                <ArrowDownCircle className="w-8 h-8 text-rose-600" />
+                <span className="text-sm font-semibold">Nova Conta</span>
+                <span className="text-[11px] text-muted-foreground">Despesa ou compra</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMode('income')}
+                className="flex flex-col items-center justify-center gap-2 p-5 rounded-2xl border bg-emerald-500/5 hover:bg-emerald-500/10 border-emerald-500/20 active:scale-[0.98] transition-all"
+              >
+                <ArrowUpCircle className="w-8 h-8 text-emerald-600" />
+                <span className="text-sm font-semibold">Salário / Entrada</span>
+                <span className="text-[11px] text-muted-foreground">Recebimento</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMode('task')}
+                className="flex flex-col items-center justify-center gap-2 p-5 rounded-2xl border bg-teal-500/5 hover:bg-teal-500/10 border-teal-500/20 active:scale-[0.98] transition-all"
+              >
+                <CheckSquare className="w-8 h-8 text-teal-600" />
+                <span className="text-sm font-semibold">Nova Tarefa</span>
+                <span className="text-[11px] text-muted-foreground">Afazer da casa</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMode('event')}
+                className="flex flex-col items-center justify-center gap-2 p-5 rounded-2xl border bg-blue-500/5 hover:bg-blue-500/10 border-blue-500/20 active:scale-[0.98] transition-all"
+              >
+                <CalendarPlus className="w-8 h-8 text-blue-600" />
+                <span className="text-sm font-semibold">Compromisso</span>
+                <span className="text-[11px] text-muted-foreground">Agenda & Google</span>
+              </button>
+              </div>
+            </div>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                submitMutation.mutate();
+              }}
+              className="space-y-4 pt-2"
+            >
+              <div className="space-y-1.5">
+                <Label>Título</Label>
+                <Input
+                  className="h-11 text-base"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder={
+                    mode === 'expense' ? 'Ex: Supermercado, Farmácia, Luz'
+                      : mode === 'income' ? 'Ex: Salário, Freela'
+                        : mode === 'task' ? 'Ex: Comprar gás, Levar cachorro'
+                          : 'Ex: Consulta médica, Reunião'
+                  }
+                  required
+                  autoFocus
+                />
+              </div>
+
+              {(mode === 'expense' || mode === 'income') && (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <Label>Valor (R$)</Label>
+                      <Input
+                        className="h-11 text-base font-semibold"
+                        type="number"
+                        inputMode="decimal"
+                        step="0.01"
+                        min="0.01"
+                        placeholder="0,00"
+                        value={amount}
+                        onChange={(e) => setAmount(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Data</Label>
+                      <Input className="h-11" type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <Label>Categoria</Label>
+                      <Select value={categoryId} onValueChange={setCategoryId}>
+                        <SelectTrigger className="h-11"><SelectValue placeholder="Escolha..." /></SelectTrigger>
+                        <SelectContent>
+                          {categories.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    {mode === 'expense' && (
+                      <div className="space-y-1.5">
+                        <Label>Rateio</Label>
+                        <Select value={splitType} onValueChange={(v: any) => setSplitType(v)}>
+                          <SelectTrigger className="h-11"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="proportional">Proporcional</SelectItem>
+                            <SelectItem value="equal">Igualitário</SelectItem>
+                            <SelectItem value="none">Sem rateio</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                  </div>
+
+                  <label className="flex items-center gap-2.5 py-1 text-sm cursor-pointer">
+                    <Checkbox checked={alreadyPaid} onCheckedChange={(v) => setAlreadyPaid(Boolean(v))} />
+                    <span>{mode === 'income' ? 'Já recebido' : 'Já paguei agora'}</span>
+                  </label>
+                </>
+              )}
+
+              {mode === 'task' && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label>Responsável</Label>
+                    <Select value={assigneeId || 'none'} onValueChange={(v) => setAssigneeId(v === 'none' ? '' : v)}>
+                      <SelectTrigger className="h-11"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">Qualquer um</SelectItem>
+                        {members.map((m) => <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Prazo</Label>
+                    <Input className="h-11" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+                  </div>
+                  <div className="col-span-2 space-y-1.5">
+                    <Label>Prioridade</Label>
+                    <Select value={priority} onValueChange={(v: any) => setPriority(v)}>
+                      <SelectTrigger className="h-11"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="low">Baixa</SelectItem>
+                        <SelectItem value="medium">Média</SelectItem>
+                        <SelectItem value="high">Alta</SelectItem>
+                        <SelectItem value="urgent">Urgente</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              )}
+
+              {mode === 'event' && (
+                <>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="space-y-1.5">
+                      <Label>Data</Label>
+                      <Input className="h-11" type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Início</Label>
+                      <Input className="h-11" type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Fim</Label>
+                      <Input className="h-11" type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Local (opcional)</Label>
+                    <Input className="h-11" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Endereço ou clínica" />
+                  </div>
+                </>
+              )}
+
+              <Button type="submit" className="w-full h-12 text-base bg-teal-600 hover:bg-teal-700 text-white" disabled={submitMutation.isPending}>
+                {submitMutation.isPending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+                Salvar Agora
+              </Button>
+            </form>
+          )}
+        </div>
+      </DrawerContent>
+    </Drawer>
+  );
+};
