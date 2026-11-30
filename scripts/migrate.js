@@ -60,6 +60,16 @@ export async function runMigrations(customConnection = null) {
   }
 
   try {
+    // 0. Se o banco estiver vazio (primeiro deploy na VPS), aplica o schema base consolidado primeiro
+    const [baseTables] = await connection.query(`SHOW TABLES LIKE 'users'`);
+    if (baseTables.length === 0) {
+      const schemaPath = path.join(rootDir, 'supabase', 'schema.sql');
+      console.log(`[MIGRATIONS] 📦 Banco '${dbName}' vazio. Aplicando supabase/schema.sql inicial...`);
+      const schemaSql = await fs.readFile(schemaPath, 'utf8');
+      await connection.query(schemaSql);
+      console.log(`[MIGRATIONS] ✅ Schema inicial aplicado com sucesso!`);
+    }
+
     // 1. Garante que a tabela de controle _schema_migrations existe
     await connection.query(`
       CREATE TABLE IF NOT EXISTS _schema_migrations (
