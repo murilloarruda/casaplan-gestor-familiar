@@ -222,7 +222,7 @@ export const AppSidebar = () => {
       {/* Mobile Drawer */}
       {isOpenMobile && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="fixed inset-0 bg-black/50 backdrop-blur-xs" onClick={closeMobile} />
+          <div className="fixed inset-0 bg-black/50 backdrop-blur-sm" onClick={closeMobile} />
           <div className="relative w-72 max-w-[85vw] h-full z-10 shadow-2xl">
             {renderNavContent(true)}
           </div>

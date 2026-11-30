@@ -154,7 +154,7 @@ export default function FamilyHubExtrasPage() {
 
       <div className="max-w-7xl mx-auto p-4 sm:p-6">
         <Tabs defaultValue="digest" className="space-y-5">
-          <TabsList className="grid grid-cols-3 w-full max-w-lg h-auto gap-1 p-1">
+          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-3 w-full max-w-lg h-auto gap-1 p-1">
             <TabsTrigger value="digest" className="gap-1.5 py-2"><Bell className="w-4 h-4" /> Resumo Diário</TabsTrigger>
             <TabsTrigger value="points" className="gap-1.5 py-2"><Trophy className="w-4 h-4" /> Pontos & Mesada</TabsTrigger>
             <TabsTrigger value="polls" className="gap-1.5 py-2"><Vote className="w-4 h-4" /> Enquetes</TabsTrigger>

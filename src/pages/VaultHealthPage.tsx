@@ -135,7 +135,7 @@ export default function VaultHealthPage() {
 
       <div className="max-w-7xl mx-auto p-4 sm:p-6">
         <Tabs defaultValue="vault" className="space-y-5">
-          <TabsList className="grid grid-cols-3 w-full h-auto gap-1 p-1">
+          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-3 w-full h-auto gap-1 p-1">
             <TabsTrigger value="vault" className="gap-1.5 py-2"><ShieldCheck className="w-4 h-4" /> Cofre & Garantias</TabsTrigger>
             <TabsTrigger value="maintenance" className="gap-1.5 py-2"><Car className="w-4 h-4" /> Garagem & Casa</TabsTrigger>
             <TabsTrigger value="health" className="gap-1.5 py-2"><HeartPulse className="w-4 h-4" /> Saúde & Pets</TabsTrigger>

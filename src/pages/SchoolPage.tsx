@@ -319,7 +319,7 @@ export default function SchoolPage() {
 
             {/* Abas do Módulo Escolar */}
             <Tabs defaultValue="assignments" className="space-y-5">
-              <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full h-auto gap-1 p-1">
+              <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-4 w-full h-auto gap-1 p-1">
                 <TabsTrigger value="assignments" className="gap-1.5 py-2"><BookOpen className="w-4 h-4" /> Provas & Deveres</TabsTrigger>
                 <TabsTrigger value="schedule" className="gap-1.5 py-2"><CalendarClock className="w-4 h-4" /> Grade & Mochila</TabsTrigger>
                 <TabsTrigger value="grades" className="gap-1.5 py-2"><Award className="w-4 h-4" /> Boletim & Notas</TabsTrigger>
