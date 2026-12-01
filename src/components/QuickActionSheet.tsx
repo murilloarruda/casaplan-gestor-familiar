@@ -9,6 +9,8 @@ import {
   X,
   Mic,
   MicOff,
+  ShoppingCart,
+  Thermometer,
 } from 'lucide-react';
 import { api, Category, Member } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
@@ -20,7 +22,7 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
-type QuickMode = 'menu' | 'expense' | 'income' | 'task' | 'event';
+type QuickMode = 'menu' | 'expense' | 'income' | 'task' | 'event' | 'shopping' | 'fever';
 
 interface QuickActionSheetProps {
   open: boolean;
@@ -123,6 +125,13 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
   const [endTime, setEndTime] = useState('10:00');
   const [location, setLocation] = useState('');
 
+  // Compras & Febre rápidos
+  const [shopQty, setShopQty] = useState('1 un');
+  const [feverPatient, setFeverPatient] = useState('');
+  const [feverTemp, setFeverTemp] = useState('');
+  const [feverMed, setFeverMed] = useState('');
+  const [feverInterval, setFeverInterval] = useState('6');
+
   const { data: catData } = useQuery({
     queryKey: ['categories'],
     queryFn: () => api.get<{ categories: Category[] }>('/api/categories'),
@@ -188,6 +197,17 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
           sync_google: true,
         });
       }
+      if (mode === 'shopping') {
+        return api.post('/api/shopping', { name: title, quantity: shopQty || '1 un', category: 'Mercado' });
+      }
+      if (mode === 'fever') {
+        return api.post('/api/fever-logs', {
+          patient_name: feverPatient,
+          temperature: feverTemp || null,
+          medication_name: feverMed || null,
+          interval_hours: feverMed ? Number(feverInterval) : null,
+        });
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['transactions'] });
@@ -195,7 +215,8 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
       queryClient.invalidateQueries({ queryKey: ['tasks'] });
       queryClient.invalidateQueries({ queryKey: ['tasks-dashboard'] });
       queryClient.invalidateQueries({ queryKey: ['calendar-unified'] });
-      queryClient.invalidateQueries({ queryKey: ['wallboard'] });
+      queryClient.invalidateQueries({ queryKey: ['shopping'] });
+      queryClient.invalidateQueries({ queryKey: ['fever-logs'] });
       toast.success('Registrado com sucesso!');
       resetAndClose();
     },
@@ -218,6 +239,8 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
             {mode === 'income' && 'Novo Salário / Entrada'}
             {mode === 'task' && 'Nova Tarefa da Casa'}
             {mode === 'event' && 'Novo Compromisso'}
+            {mode === 'shopping' && 'Adicionar à Lista de Compras'}
+            {mode === 'fever' && 'Registrar Febre / Remédio'}
           </DrawerTitle>
           {mode !== 'menu' && (
             <Button variant="ghost" size="sm" className="h-8 px-2 text-xs" onClick={() => setMode('menu')}>
@@ -276,11 +299,31 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
               <button
                 type="button"
                 onClick={() => setMode('event')}
-                className="flex flex-col items-center justify-center gap-2 p-5 rounded-2xl border bg-blue-500/5 hover:bg-blue-500/10 border-blue-500/20 active:scale-[0.98] transition-all"
+                className="flex flex-col items-center justify-center gap-2 p-4 rounded-2xl border bg-blue-500/5 hover:bg-blue-500/10 border-blue-500/20 active:scale-[0.98] transition-all"
               >
-                <CalendarPlus className="w-8 h-8 text-blue-600" />
+                <CalendarPlus className="w-7 h-7 text-blue-600" />
                 <span className="text-sm font-semibold">Compromisso</span>
                 <span className="text-[11px] text-muted-foreground">Agenda & Google</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMode('shopping')}
+                className="flex flex-col items-center justify-center gap-2 p-4 rounded-2xl border bg-orange-500/5 hover:bg-orange-500/10 border-orange-500/20 active:scale-[0.98] transition-all"
+              >
+                <ShoppingCart className="w-7 h-7 text-orange-600" />
+                <span className="text-sm font-semibold">Compras</span>
+                <span className="text-[11px] text-muted-foreground">Lista do mercado</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMode('fever')}
+                className="flex flex-col items-center justify-center gap-2 p-4 rounded-2xl border bg-pink-500/5 hover:bg-pink-500/10 border-pink-500/20 active:scale-[0.98] transition-all"
+              >
+                <Thermometer className="w-7 h-7 text-pink-600" />
+                <span className="text-sm font-semibold">Febre / Remédio</span>
+                <span className="text-[11px] text-muted-foreground">Diário de saúde</span>
               </button>
               </div>
             </div>
@@ -292,22 +335,65 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
               }}
               className="space-y-4 pt-2"
             >
-              <div className="space-y-1.5">
-                <Label>Título</Label>
-                <Input
-                  className="h-11 text-base"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder={
-                    mode === 'expense' ? 'Ex: Supermercado, Farmácia, Luz'
-                      : mode === 'income' ? 'Ex: Salário, Freela'
-                        : mode === 'task' ? 'Ex: Comprar gás, Levar cachorro'
-                          : 'Ex: Consulta médica, Reunião'
-                  }
-                  required
-                  autoFocus
-                />
-              </div>
+              {mode !== 'fever' && (
+                <div className="space-y-1.5">
+                  <Label>{mode === 'shopping' ? 'Item para Comprar' : 'Título'}</Label>
+                  <Input
+                    className="h-11 text-base"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder={
+                      mode === 'expense' ? 'Ex: Supermercado, Farmácia, Luz'
+                        : mode === 'income' ? 'Ex: Salário, Freela'
+                          : mode === 'task' ? 'Ex: Comprar gás, Levar cachorro'
+                            : mode === 'shopping' ? 'Ex: Leite, Café, Pão, Detergente'
+                              : 'Ex: Consulta médica, Reunião'
+                    }
+                    required
+                    autoFocus
+                  />
+                </div>
+              )}
+
+              {mode === 'shopping' && (
+                <div className="space-y-1.5">
+                  <Label>Quantidade</Label>
+                  <Input className="h-11" value={shopQty} onChange={(e) => setShopQty(e.target.value)} placeholder="Ex: 2 un, 1 kg" />
+                </div>
+              )}
+
+              {mode === 'fever' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label>Criança / Membro</Label>
+                      <Input className="h-11" value={feverPatient} onChange={(e) => setFeverPatient(e.target.value)} placeholder="Ex: Pedro" required />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Temperatura (°C)</Label>
+                      <Input className="h-11" type="number" inputMode="decimal" step="0.1" value={feverTemp} onChange={(e) => setFeverTemp(e.target.value)} placeholder="38.2" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label>Remédio (opcional)</Label>
+                      <Input className="h-11" value={feverMed} onChange={(e) => setFeverMed(e.target.value)} placeholder="Dipirona / Paracetamol" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Intervalo (h)</Label>
+                      <Select value={feverInterval} onValueChange={setFeverInterval}>
+                        <SelectTrigger className="h-11"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="4">4 em 4h</SelectItem>
+                          <SelectItem value="6">6 em 6h</SelectItem>
+                          <SelectItem value="8">8 em 8h</SelectItem>
+                          <SelectItem value="12">12 em 12h</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {(mode === 'expense' || mode === 'income') && (
                 <>

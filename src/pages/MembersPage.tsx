@@ -6,6 +6,7 @@ import { formatCurrency, getInitials } from '@/lib/format';
 import { useAuth } from '@/hooks/useAuth';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
+import { useConfirm } from '@/components/ConfirmDialog';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -20,6 +21,7 @@ const COLORS = ['#0f766e', '#2563eb', '#7c3aed', '#db2777', '#ea580c', '#16a34a'
 export default function MembersPage() {
   const { user, isAdmin } = useAuth();
   const queryClient = useQueryClient();
+  const confirmDialog = useConfirm();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Member | null>(null);
 
@@ -180,8 +182,10 @@ export default function MembersPage() {
                             variant="ghost"
                             size="icon"
                             className="h-8 w-8 text-destructive"
-                            onClick={() => {
-                              if (confirm(`Remover ${m.name} da família?`)) deleteMutation.mutate(m.id);
+                            onClick={async () => {
+                              if (await confirmDialog({ title: `Remover ${m.name} da família?`, description: 'O acesso deste membro será removido.', confirmText: 'Remover' })) {
+                                deleteMutation.mutate(m.id);
+                              }
                             }}
                           >
                             <Trash2 className="w-3.5 h-3.5" />

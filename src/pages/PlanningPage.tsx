@@ -27,6 +27,7 @@ import { api, CreditCard } from '@/lib/api';
 import { formatCurrency, formatDateBR, formatMonthLabel, getCurrentMonth, shiftMonth } from '@/lib/format';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
+import { useConfirm } from '@/components/ConfirmDialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -39,6 +40,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 
 export default function PlanningPage() {
   const queryClient = useQueryClient();
+  const confirmDialog = useConfirm();
   const [month, setMonth] = useState(getCurrentMonth());
 
   // Cofrinhos
@@ -412,7 +414,9 @@ export default function PlanningPage() {
                               {g.target_date ? `Meta até ${formatDateBR(g.target_date)}` : 'Sem data limite'}
                             </CardDescription>
                           </div>
-                          <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => confirm(`Remover "${g.title}"?`) && deleteGoalMutation.mutate(g.id)}>
+                          <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={async () => {
+                            if (await confirmDialog({ title: `Remover cofrinho "${g.title}"?`, confirmText: 'Excluir' })) deleteGoalMutation.mutate(g.id);
+                          }}>
                             <Trash2 className="w-3.5 h-3.5" />
                           </Button>
                         </div>

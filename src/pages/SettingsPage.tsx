@@ -6,6 +6,7 @@ import { lockParentalPin } from '@/components/PinGuard';
 import { useAuth } from '@/hooks/useAuth';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
+import { useConfirm } from '@/components/ConfirmDialog';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -16,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 export default function SettingsPage() {
   const { user, isAdmin, refreshUser } = useAuth();
   const queryClient = useQueryClient();
+  const confirmDialog = useConfirm();
 
   const [profileForm, setProfileForm] = useState({
     name: user?.name || '',
@@ -66,7 +68,16 @@ export default function SettingsPage() {
   const handleRestoreBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!confirm('Restaurar este backup? Os dados existentes serão atualizados com os registros do arquivo.')) return;
+    const ok = await confirmDialog({
+      title: 'Restaurar este backup?',
+      description: 'Os dados existentes serão atualizados com os registros do arquivo selecionado.',
+      confirmText: 'Restaurar',
+      destructive: false,
+    });
+    if (!ok) {
+      e.target.value = '';
+      return;
+    }
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);

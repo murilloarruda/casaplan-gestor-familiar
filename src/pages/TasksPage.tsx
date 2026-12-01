@@ -6,6 +6,8 @@ import { formatDateBR } from '@/lib/format';
 import { useAuth } from '@/hooks/useAuth';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
+import { useConfirm } from '@/components/ConfirmDialog';
+import { ListSkeleton } from '@/components/PageSkeleton';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,6 +23,7 @@ const TASK_CATEGORIES = ['Casa', 'Compras', 'Manutenção', 'Financeiro', 'Filho
 export default function TasksPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const confirmDialog = useConfirm();
 
   const [statusFilter, setStatusFilter] = useState('all');
   const [assigneeFilter, setAssigneeFilter] = useState('all');
@@ -44,7 +47,7 @@ export default function TasksPage() {
 
   const [form, setForm] = useState(defaultForm);
 
-  const { data: tasksData } = useQuery({
+  const { data: tasksData, isLoading } = useQuery({
     queryKey: ['tasks', statusFilter, assigneeFilter],
     queryFn: () => {
       const qs = new URLSearchParams();
@@ -94,11 +97,20 @@ export default function TasksPage() {
     onSuccess: (_data, task) => {
       queryClient.invalidateQueries({ queryKey: ['tasks'] });
       queryClient.invalidateQueries({ queryKey: ['tasks-dashboard'] });
-      if (task.status !== 'done' && task.is_recurring) {
-        toast.success('Tarefa concluída! Próxima recorrência agendada automaticamente.');
-      } else {
-        toast.success('Status da tarefa atualizado!');
-      }
+      const msg = task.status !== 'done'
+        ? (task.is_recurring ? 'Tarefa concluída! Próxima recorrência agendada.' : 'Tarefa concluída!')
+        : 'Tarefa reaberta!';
+      toast.success(msg, {
+        action: {
+          label: 'Desfazer',
+          onClick: () => {
+            api.put(`/api/tasks/${task.id}`, { status: task.status }).then(() => {
+              queryClient.invalidateQueries({ queryKey: ['tasks'] });
+              queryClient.invalidateQueries({ queryKey: ['tasks-dashboard'] });
+            });
+          },
+        },
+      });
     },
   });
 
@@ -172,7 +184,9 @@ export default function TasksPage() {
         {/* Lista */}
         <Card>
           <CardContent className="p-0 divide-y divide-border">
-            {tasks.length === 0 ? (
+            {isLoading ? (
+              <ListSkeleton rows={5} />
+            ) : tasks.length === 0 ? (
               <div className="p-10 text-center text-sm text-muted-foreground">
                 Nenhuma tarefa encontrada. Clique em "Nova Tarefa" para criar a primeira!
               </div>
@@ -244,7 +258,11 @@ export default function TasksPage() {
                       variant="ghost"
                       size="icon"
                       className="h-8 w-8 text-destructive"
-                      onClick={() => confirm(`Excluir tarefa "${t.title}"?`) && deleteMutation.mutate(t.id)}
+                      onClick={async () => {
+                        if (await confirmDialog({ title: `Excluir tarefa "${t.title}"?`, confirmText: 'Excluir' })) {
+                          deleteMutation.mutate(t.id);
+                        }
+                      }}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </Button>

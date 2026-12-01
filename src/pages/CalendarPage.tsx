@@ -16,6 +16,7 @@ import { api, CalendarEvent } from '@/lib/api';
 import { buildGoogleCalendarUrl, formatDateBR, formatMonthLabel, getCurrentMonth, shiftMonth } from '@/lib/format';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
+import { useConfirm } from '@/components/ConfirmDialog';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -30,6 +31,7 @@ const WEEKDAYS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
 export default function CalendarPage() {
   const queryClient = useQueryClient();
+  const confirmDialog = useConfirm();
   const [month, setMonth] = useState(getCurrentMonth());
   const [selectedDay, setSelectedDay] = useState<string>(new Date().toISOString().slice(0, 10));
   const [showBills, setShowBills] = useState(true);
@@ -324,7 +326,11 @@ export default function CalendarPage() {
                           variant="ghost"
                           size="icon"
                           className="h-7 w-7 text-destructive shrink-0"
-                          onClick={() => confirm(`Remover "${item.title}"?`) && deleteMutation.mutate(item.id)}
+                          onClick={async () => {
+                            if (await confirmDialog({ title: `Remover "${item.title}"?`, confirmText: 'Excluir' })) {
+                              deleteMutation.mutate(item.id);
+                            }
+                          }}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </Button>

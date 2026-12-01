@@ -17,6 +17,8 @@ import { formatCurrency, formatDateBR, formatMonthLabel, getCurrentMonth, shiftM
 import { useAuth } from '@/hooks/useAuth';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
+import { useConfirm } from '@/components/ConfirmDialog';
+import { CardsGridSkeleton } from '@/components/PageSkeleton';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -32,6 +34,7 @@ const CARD_COLORS = ['#1e293b', '#4c1d95', '#0f766e', '#991b1b', '#1d4ed8', '#b4
 export default function CardsPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const confirmDialog = useConfirm();
   const [month, setMonth] = useState(getCurrentMonth());
 
   // Modal Novo Cartão
@@ -70,7 +73,7 @@ export default function CardsPage() {
   });
   const [txForm, setTxForm] = useState(emptyTxForm);
 
-  const { data } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: ['credit-cards', month],
     queryFn: () => api.get<{ cards: CreditCard[] }>(`/api/credit-cards?month=${month}`),
   });
@@ -282,7 +285,9 @@ export default function CardsPage() {
       />
 
       <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
-        {cards.length === 0 ? (
+        {isLoading ? (
+          <CardsGridSkeleton count={2} />
+        ) : cards.length === 0 ? (
           <Card>
             <CardContent className="p-12 text-center space-y-2">
               <CardIcon className="w-10 h-10 mx-auto text-muted-foreground/50" />
@@ -475,11 +480,15 @@ export default function CardsPage() {
                               size="icon"
                               className="h-8 w-8 text-destructive"
                               title="Excluir movimentação"
-                              onClick={() => {
+                              onClick={async () => {
                                 if (item.installment_total) {
-                                  const delGroup = confirm('Excluir também as parcelas futuras desta compra? (OK = excluir futuras | Cancelar = excluir só esta)');
-                                  deleteTxMutation.mutate({ id: item.id, deleteGroup: delGroup });
-                                } else if (confirm(`Excluir "${item.title}"?`)) {
+                                  const delGroup = await confirmDialog({
+                                    title: `Excluir "${item.title}" e parcelas futuras?`,
+                                    description: 'Escolha "Excluir futuras" para apagar esta e as próximas parcelas, ou "Cancelar" para manter.',
+                                    confirmText: 'Excluir futuras',
+                                  });
+                                  if (delGroup) deleteTxMutation.mutate({ id: item.id, deleteGroup: true });
+                                } else if (await confirmDialog({ title: `Excluir "${item.title}"?`, confirmText: 'Excluir' })) {
                                   deleteTxMutation.mutate({ id: item.id });
                                 }
                               }}
@@ -583,7 +592,11 @@ export default function CardsPage() {
                         variant="destructive"
                         size="sm"
                         className="gap-1.5"
-                        onClick={() => confirm(`Excluir o cartão "${selectedCard.name}"?`) && deleteCardMutation.mutate(selectedCard.id)}
+                        onClick={async () => {
+                          if (await confirmDialog({ title: `Excluir o cartão "${selectedCard.name}"?`, description: 'O cartão será desativado da lista.', confirmText: 'Excluir Cartão' })) {
+                            deleteCardMutation.mutate(selectedCard.id);
+                          }
+                        }}
                       >
                         <Trash2 className="w-4 h-4" /> Excluir Cartão
                       </Button>

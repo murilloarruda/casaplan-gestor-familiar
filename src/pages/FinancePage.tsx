@@ -25,6 +25,8 @@ import { formatCurrency, formatDateBR, formatMonthLabel, getCurrentMonth, shiftM
 import { useAuth } from '@/hooks/useAuth';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
+import { useConfirm } from '@/components/ConfirmDialog';
+import { ListSkeleton } from '@/components/PageSkeleton';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -38,6 +40,7 @@ import { Textarea } from '@/components/ui/textarea';
 export default function FinancePage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const confirmDialog = useConfirm();
 
   const [month, setMonth] = useState(getCurrentMonth());
   const [typeFilter, setTypeFilter] = useState<'all' | 'expense' | 'income'>('all');
@@ -171,9 +174,16 @@ export default function FinancePage() {
         status: tx.status === 'paid' ? 'pending' : 'paid',
         paid_by_id: user?.id,
       }),
-    onSuccess: () => {
+    onSuccess: (_d, tx) => {
       invalidateAll();
-      toast.success('Status de pagamento atualizado!');
+      toast.success(tx.status === 'paid' ? 'Marcado como pendente!' : 'Pagamento confirmado!', {
+        action: {
+          label: 'Desfazer',
+          onClick: () => {
+            api.patch(`/api/transactions/${tx.id}/pay`, { status: tx.status, paid_by_id: tx.paid_by_id }).then(invalidateAll);
+          },
+        },
+      });
     },
     onError: (err: any) => toast.error(err.message),
   });
@@ -368,7 +378,7 @@ export default function FinancePage() {
         <Card>
           <CardContent className="p-0 divide-y divide-border">
             {isLoading ? (
-              <div className="p-8 text-center text-sm text-muted-foreground">Carregando lançamentos...</div>
+              <ListSkeleton rows={6} />
             ) : transactions.length === 0 ? (
               <div className="p-10 text-center space-y-2">
                 <p className="text-sm font-medium">Nenhum lançamento encontrado para {formatMonthLabel(month)}.</p>
@@ -463,11 +473,15 @@ export default function FinancePage() {
                         variant="ghost"
                         size="icon"
                         className="h-8 w-8 text-destructive"
-                        onClick={() => {
+                        onClick={async () => {
                           if (tx.installment_total || tx.is_recurring) {
-                            const delAll = confirm('Deseja excluir também as parcelas/recorrências futuras? (OK = excluir futuras | Cancelar = excluir só esta)');
-                            deleteMutation.mutate({ id: tx.id, deleteGroup: delAll });
-                          } else if (confirm(`Excluir "${tx.title}"?`)) {
+                            const delAll = await confirmDialog({
+                              title: `Excluir "${tx.title}" e futuras?`,
+                              description: 'Confirme para excluir esta e todas as parcelas/recorrências futuras.',
+                              confirmText: 'Excluir futuras',
+                            });
+                            if (delAll) deleteMutation.mutate({ id: tx.id, deleteGroup: true });
+                          } else if (await confirmDialog({ title: `Excluir "${tx.title}"?`, confirmText: 'Excluir' })) {
                             deleteMutation.mutate({ id: tx.id });
                           }
                         }}

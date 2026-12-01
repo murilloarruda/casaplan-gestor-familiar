@@ -26,6 +26,8 @@ import {
   ArrowRight,
   Umbrella,
   RefreshCw,
+  Sparkles,
+  X,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { api, CalendarEvent, TaskItem } from '@/lib/api';
@@ -62,6 +64,22 @@ export default function DashboardPage() {
 
   const [now, setNow] = useState(new Date());
   const wakeLockRef = useRef<any>(null);
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('casaplan_onboarding_dismissed') !== 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const dismissOnboarding = () => {
+    setShowOnboarding(false);
+    try {
+      localStorage.setItem('casaplan_onboarding_dismissed', 'true');
+    } catch {
+      // ignore
+    }
+  };
 
   // Relógio em tempo real
   useEffect(() => {
@@ -185,10 +203,20 @@ export default function DashboardPage() {
   const toggleTaskMutation = useMutation({
     mutationFn: (task: TaskItem) =>
       api.put(`/api/tasks/${task.id}`, { status: task.status === 'done' ? 'todo' : 'done' }),
-    onSuccess: () => {
+    onSuccess: (_d, task) => {
       queryClient.invalidateQueries({ queryKey: ['tasks-dashboard'] });
       queryClient.invalidateQueries({ queryKey: ['tasks'] });
-      toast.success('Tarefa concluída! +pontos');
+      toast.success('Tarefa concluída! +pontos', {
+        action: {
+          label: 'Desfazer',
+          onClick: () => {
+            api.put(`/api/tasks/${task.id}`, { status: task.status }).then(() => {
+              queryClient.invalidateQueries({ queryKey: ['tasks-dashboard'] });
+              queryClient.invalidateQueries({ queryKey: ['tasks'] });
+            });
+          },
+        },
+      });
     },
   });
 
@@ -269,6 +297,28 @@ export default function DashboardPage() {
       )}
 
       <div className={isKioskMode ? 'w-full p-4 md:p-5 space-y-5' : 'max-w-7xl mx-auto p-4 sm:p-6 space-y-6'}>
+        {/* Onboarding Guiado (Dispensável — oculto no Modo Tablet Tela Cheia) */}
+        {showOnboarding && !isKioskMode && (
+          <Card className="border-teal-500/30 bg-gradient-to-r from-teal-500/10 via-card to-card">
+            <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <p className="text-sm font-bold flex items-center gap-2 text-teal-800 dark:text-teal-300">
+                  <Sparkles className="w-4 h-4" /> Primeiros Passos da Família no CasaPlan
+                </p>
+                <div className="flex flex-wrap gap-2 pt-1 text-xs">
+                  <Link to="/membros" className="px-2.5 py-1 rounded-full bg-background border hover:border-teal-500 transition-colors">1. Cadastrar Membros →</Link>
+                  <Link to="/configuracoes" className="px-2.5 py-1 rounded-full bg-background border hover:border-teal-500 transition-colors">2. Cidade & Endereço →</Link>
+                  <Link to="/financas" className="px-2.5 py-1 rounded-full bg-background border hover:border-teal-500 transition-colors">3. Salários & Contas →</Link>
+                  <Link to="/whatsapp-bot" className="px-2.5 py-1 rounded-full bg-background border hover:border-teal-500 transition-colors">4. Conectar Bot WhatsApp →</Link>
+                </div>
+              </div>
+              <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 self-end sm:self-center" onClick={dismissOnboarding} title="Dispensar guia">
+                <X className="w-4 h-4" />
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+
         {/* Banner Topo: Clima ao Vivo + Resumo Rápido de Alertas */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <Card className="bg-gradient-to-br from-teal-600 to-cyan-700 text-white border-0 shadow-md">
@@ -333,19 +383,27 @@ export default function DashboardPage() {
         {/* Atalhos Rápidos dos Mundos */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           {[
-            { label: 'Finanças', sub: 'Contas & Salários', path: '/financas', icon: Wallet, color: 'text-emerald-600' },
-            { label: 'Casa & Compras', sub: 'Mercado & Cardápio', path: '/casa', icon: ShoppingCart, color: 'text-teal-600' },
-            { label: 'Escola', sub: 'Provas & Mochila', path: '/escola', icon: GraduationCap, color: 'text-violet-600' },
-            { label: 'Tarefas', sub: 'Rotina da casa', path: '/tarefas', icon: CheckSquare, color: 'text-blue-600' },
-            { label: 'Calendário', sub: 'Agenda & Google', path: '/calendario', icon: CalendarDays, color: 'text-amber-600' },
-            { label: 'Viagens & Datas', sub: 'Malas & Aniversários', path: '/viagens-datas', icon: Plane, color: 'text-pink-600' },
+            { label: 'Finanças', sub: 'Contas & Salários', path: '/financas', icon: Wallet, color: 'text-emerald-600 dark:text-emerald-400', bg: 'bg-emerald-500/12' },
+            { label: 'Casa & Compras', sub: 'Mercado & Cardápio', path: '/casa', icon: ShoppingCart, color: 'text-teal-600 dark:text-teal-400', bg: 'bg-teal-500/12' },
+            { label: 'Escola', sub: 'Provas & Mochila', path: '/escola', icon: GraduationCap, color: 'text-violet-600 dark:text-violet-400', bg: 'bg-violet-500/12' },
+            { label: 'Tarefas', sub: 'Rotina da casa', path: '/tarefas', icon: CheckSquare, color: 'text-blue-600 dark:text-blue-400', bg: 'bg-blue-500/12' },
+            { label: 'Calendário', sub: 'Agenda & Google', path: '/calendario', icon: CalendarDays, color: 'text-amber-600 dark:text-amber-400', bg: 'bg-amber-500/12' },
+            { label: 'Viagens & Datas', sub: 'Malas & Aniversários', path: '/viagens-datas', icon: Plane, color: 'text-pink-600 dark:text-pink-400', bg: 'bg-pink-500/12' },
           ].map((item) => {
             const Icon = item.icon;
             return (
-              <Link key={item.path} to={item.path} className="p-3.5 rounded-xl border bg-card hover:bg-muted/50 transition-colors flex flex-col gap-1.5">
-                <Icon className={`w-5 h-5 ${item.color}`} />
-                <p className="text-sm font-semibold leading-tight">{item.label}</p>
-                <p className="text-[11px] text-muted-foreground truncate">{item.sub}</p>
+              <Link
+                key={item.path}
+                to={item.path}
+                className="group p-3.5 rounded-2xl border border-border/75 bg-card/95 hover:border-teal-500/35 hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 flex flex-col gap-2"
+              >
+                <span className={`w-9 h-9 rounded-xl ${item.bg} flex items-center justify-center group-hover:scale-110 transition-transform duration-200`}>
+                  <Icon className={`w-5 h-5 ${item.color}`} />
+                </span>
+                <div>
+                  <p className="text-sm font-semibold leading-tight">{item.label}</p>
+                  <p className="text-[11px] text-muted-foreground truncate mt-0.5">{item.sub}</p>
+                </div>
               </Link>
             );
           })}

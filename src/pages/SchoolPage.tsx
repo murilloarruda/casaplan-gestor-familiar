@@ -19,6 +19,7 @@ import { api } from '@/lib/api';
 import { formatDateBR } from '@/lib/format';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
+import { useConfirm } from '@/components/ConfirmDialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -43,6 +44,7 @@ const STUDENT_COLORS = ['#7c3aed', '#2563eb', '#db2777', '#0f766e', '#ea580c', '
 
 export default function SchoolPage() {
   const queryClient = useQueryClient();
+  const confirmDialog = useConfirm();
   const [selectedStudentId, setSelectedStudentId] = useState<string>('all');
 
   // Modais
@@ -303,9 +305,11 @@ export default function SchoolPage() {
                       )}
                       <button
                         type="button"
-                        onClick={(e) => {
+                        onClick={async (e) => {
                           e.stopPropagation();
-                          if (confirm(`Remover perfil escolar de ${st.name}?`)) deleteStudentMutation.mutate(st.id);
+                          if (await confirmDialog({ title: `Remover perfil escolar de ${st.name}?`, confirmText: 'Remover' })) {
+                            deleteStudentMutation.mutate(st.id);
+                          }
                         }}
                         className="p-1 text-muted-foreground hover:text-destructive"
                       >

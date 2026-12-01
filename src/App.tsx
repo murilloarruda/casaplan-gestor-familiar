@@ -9,6 +9,7 @@ import { AuthProvider, useAuth } from '@/hooks/useAuth';
 import { SidebarProvider } from '@/contexts/SidebarContext';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { PinGuard } from '@/components/PinGuard';
+import { ConfirmProvider } from '@/components/ConfirmDialog';
 import ScrollToTop from '@/components/ScrollToTop';
 import LoginPage from '@/pages/LoginPage';
 import DashboardPage from '@/pages/DashboardPage';
@@ -72,9 +73,10 @@ export function App() {
     <QueryClientProvider client={queryClient}>
       <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
         <TooltipProvider>
-          <Toaster />
-          <Sonner richColors position="top-right" />
-          <BrowserRouter>
+          <ConfirmProvider>
+            <Toaster />
+            <Sonner richColors position="top-right" />
+            <BrowserRouter>
             <ScrollToTop />
             <AuthProvider>
               <SidebarProvider>
@@ -105,6 +107,7 @@ export function App() {
               </SidebarProvider>
             </AuthProvider>
           </BrowserRouter>
+          </ConfirmProvider>
         </TooltipProvider>
       </ThemeProvider>
     </QueryClientProvider>

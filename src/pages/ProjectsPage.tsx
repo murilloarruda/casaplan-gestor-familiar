@@ -5,6 +5,8 @@ import { api, Project } from '@/lib/api';
 import { formatCurrency, formatDateBR } from '@/lib/format';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
+import { useConfirm } from '@/components/ConfirmDialog';
+import { CardsGridSkeleton } from '@/components/PageSkeleton';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -25,6 +27,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 export default function ProjectsPage() {
   const queryClient = useQueryClient();
+  const confirmDialog = useConfirm();
   const [open, setOpen] = useState(false);
   const [milestoneInputs, setMilestoneInputs] = useState<Record<string, string>>({});
 
@@ -39,7 +42,7 @@ export default function ProjectsPage() {
     color: '#0f766e',
   });
 
-  const { data } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: ['projects'],
     queryFn: () => api.get<{ projects: Project[] }>('/api/projects'),
   });
@@ -98,7 +101,9 @@ export default function ProjectsPage() {
       />
 
       <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
-        {projects.length === 0 ? (
+        {isLoading ? (
+          <CardsGridSkeleton count={2} />
+        ) : projects.length === 0 ? (
           <Card>
             <CardContent className="p-12 text-center space-y-2">
               <FolderKanban className="w-10 h-10 mx-auto text-muted-foreground/50" />
@@ -129,7 +134,9 @@ export default function ProjectsPage() {
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8 text-destructive"
-                          onClick={() => confirm(`Excluir projeto "${p.title}"?`) && deleteProjectMutation.mutate(p.id)}
+                          onClick={async () => {
+                            if (await confirmDialog({ title: `Excluir projeto "${p.title}"?`, confirmText: 'Excluir' })) deleteProjectMutation.mutate(p.id);
+                          }}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </Button>
