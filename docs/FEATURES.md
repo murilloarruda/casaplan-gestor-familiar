@@ -35,3 +35,5 @@
     - **Enquetes / Votações da Família** em `/engajamento` e **Restauração de Backup (`.JSON`)** em `/configuracoes`.
 
 20. **Bot de WhatsApp da Casa (`/whatsapp-bot`)**: Conector local via QR Code (`@whiskeysockets/baileys`) + Webhook REST (`/api/whatsapp/webhook`) + Simulador de Chat ao vivo, com motor híbrido inteligente (comandos naturais em português para lançar despesas/salários/compras/tarefas/recados e consultar resumo/saldo/escola/cardápio + Gemini AI opcional) e whitelist de números autorizados da família.
+
+21. **Diário de Febre & Remédios (`/cofre?tab=fever`)**: Registro rápido (ideal no celular de madrugada) de temperatura com alerta visual (normal/febrícula/febre), atalhos de medicações e intervalos (`4h/6h/8h/12h`), contagem regressiva automática da próxima dose por criança e exportação em 1 toque para enviar ao pediatra no WhatsApp.

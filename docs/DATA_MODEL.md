@@ -65,3 +65,9 @@ Schema consolidado mantido em [supabase/schema.sql](../supabase/schema.sql).
 | :--- | :--- |
 | `whatsapp_contacts` | Whitelist de números autorizados da família vinculados aos membros (`member_id`). |
 | `whatsapp_logs` | Histórico das mensagens recebidas, respostas enviadas e ações executadas pelo Bot. |
+
+## Tabelas Fase 7 — Diário de Febre & Remédios
+
+| Tabela | Finalidade |
+| :--- | :--- |
+| `fever_logs` | Registro cronológico de temperatura (°C), medicação, dose, intervalo (`4h/6h/8h/12h`), cálculo automático da próxima dose (`next_dose_at`) e sintomas por membro/criança. |

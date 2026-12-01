@@ -3882,6 +3882,106 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
   }
 });
 
+// ==============================================================================
+// 20. FASE 7 — DIÁRIO DE FEBRE & REMÉDIOS
+// ==============================================================================
+app.get('/api/fever-logs', authenticate, async (req, res) => {
+  try {
+    const { patient } = req.query;
+    const where = patient && patient !== 'all' ? `WHERE f.patient_name = ?` : '';
+    const params = patient && patient !== 'all' ? [patient] : [];
+    const [logs] = await pool.query(
+      `SELECT f.*, u.name AS recorded_by_name
+       FROM fever_logs f
+       LEFT JOIN users u ON u.id = f.recorded_by
+       ${where}
+       ORDER BY f.measured_at DESC
+       LIMIT 100`,
+      params
+    );
+    res.json({
+      logs: logs.map((l) => ({
+        ...l,
+        temperature: l.temperature !== null ? Number(l.temperature) : null,
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/fever-logs', authenticate, async (req, res) => {
+  try {
+    const {
+      patient_name,
+      measured_at,
+      temperature = null,
+      medication_name = null,
+      medication_dose = null,
+      interval_hours = null,
+      symptoms = null,
+      notes = null,
+    } = req.body;
+
+    if (!patient_name?.trim()) {
+      return res.status(400).json({ error: 'Informe o nome da criança ou membro.' });
+    }
+
+    const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19);
+    const normMeasured = measured_at ? String(measured_at).replace('T', ' ').slice(0, 19) : nowIso;
+    const cleanMeasured = normMeasured.length === 16 ? `${normMeasured}:00` : normMeasured;
+
+    let nextDoseAt = null;
+    const hrs = interval_hours ? parseInt(interval_hours, 10) : null;
+    if (medication_name?.trim() && hrs && hrs > 0) {
+      const dt = new Date(cleanMeasured.replace(' ', 'T'));
+      if (!isNaN(dt.getTime())) {
+        dt.setHours(dt.getHours() + hrs);
+        const y = dt.getFullYear();
+        const mo = String(dt.getMonth() + 1).padStart(2, '0');
+        const d = String(dt.getDate()).padStart(2, '0');
+        const h = String(dt.getHours()).padStart(2, '0');
+        const mi = String(dt.getMinutes()).padStart(2, '0');
+        nextDoseAt = `${y}-${mo}-${d} ${h}:${mi}:00`;
+      }
+    }
+
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO fever_logs (
+        id, patient_name, measured_at, temperature, medication_name, medication_dose,
+        interval_hours, next_dose_at, symptoms, notes, recorded_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        patient_name.trim(),
+        cleanMeasured,
+        temperature !== '' && temperature !== null ? Number(String(temperature).replace(',', '.')) : null,
+        medication_name?.trim() || null,
+        medication_dose?.trim() || null,
+        hrs,
+        nextDoseAt,
+        symptoms?.trim() || null,
+        notes?.trim() || null,
+        req.userId,
+      ]
+    );
+
+    res.status(201).json({ id, next_dose_at: nextDoseAt });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/fever-logs/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM fever_logs WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Servir frontend buildado em produção
 const distPath = path.join(__dirname, 'dist');
 app.use(express.static(distPath));

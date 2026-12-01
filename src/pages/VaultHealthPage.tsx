@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ShieldCheck,
@@ -11,9 +12,14 @@ import {
   AlertTriangle,
   PawPrint,
   Wrench,
+  Thermometer,
+  Pill,
+  Clock,
+  Copy,
+  MessageCircle,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { formatCurrency, formatDateBR } from '@/lib/format';
+import { formatCurrency, formatDateBR, formatDateTimeBR } from '@/lib/format';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -26,8 +32,23 @@ import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
+const QUICK_MEDS = ['Dipirona', 'Paracetamol', 'Ibuprofeno', 'Antialérgico', 'Antibiótico'];
+const QUICK_INTERVALS = [4, 6, 8, 12];
+
+function getLocalDateTimeValue() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const h = String(now.getHours()).padStart(2, '0');
+  const mi = String(now.getMinutes()).padStart(2, '0');
+  return `${y}-${m}-${d}T${h}:${mi}`;
+}
+
 export default function VaultHealthPage() {
   const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab') || 'vault';
 
   const [vaultOpen, setVaultOpen] = useState(false);
   const [vaultForm, setVaultForm] = useState({ title: '', category: 'Garantia', file_url: '', warranty_expiry: '', notes: '', visibility: 'family' });
@@ -45,13 +66,92 @@ export default function VaultHealthPage() {
     schedule_info: '', record_date: '', next_due_date: '', provider_name: '', notes: '',
   });
 
+  // Diário de Febre & Remédios
+  const [feverOpen, setFeverOpen] = useState(false);
+  const [patientFilter, setPatientFilter] = useState('all');
+  const [feverForm, setFeverForm] = useState({
+    patient_name: '',
+    measured_at: getLocalDateTimeValue(),
+    temperature: '',
+    medication_name: '',
+    medication_dose: '',
+    interval_hours: '6',
+    symptoms: '',
+    notes: '',
+  });
+
   const { data: vaultData } = useQuery({ queryKey: ['vault'], queryFn: () => api.get<{ documents: any[] }>('/api/vault') });
   const { data: maintData } = useQuery({ queryKey: ['maintenance'], queryFn: () => api.get<{ items: any[] }>('/api/maintenance') });
   const { data: healthData } = useQuery({ queryKey: ['health-records'], queryFn: () => api.get<{ records: any[] }>('/api/health-records') });
+  const { data: feverData } = useQuery({
+    queryKey: ['fever-logs'],
+    queryFn: () => api.get<{ logs: any[] }>('/api/fever-logs'),
+    refetchInterval: 60_000,
+  });
 
   const docs = vaultData?.documents || [];
   const maintItems = maintData?.items || [];
   const healthRecords = healthData?.records || [];
+  const allFeverLogs = feverData?.logs || [];
+
+  const patients = useMemo(
+    () => Array.from(new Set(allFeverLogs.map((l) => l.patient_name))).sort(),
+    [allFeverLogs]
+  );
+
+  const feverLogs = useMemo(
+    () => (patientFilter === 'all' ? allFeverLogs : allFeverLogs.filter((l) => l.patient_name === patientFilter)),
+    [allFeverLogs, patientFilter]
+  );
+
+  // Última dose por paciente para o cartão de Próxima Dose
+  const nextDoseByPatient = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const l of allFeverLogs) {
+      if (l.medication_name && l.next_dose_at && !map.has(l.patient_name)) {
+        map.set(l.patient_name, l);
+      }
+    }
+    return Array.from(map.values());
+  }, [allFeverLogs]);
+
+  const createFeverMutation = useMutation({
+    mutationFn: () => api.post('/api/fever-logs', feverForm),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['fever-logs'] });
+      toast.success('Registro salvo no Diário de Febre!');
+      setFeverOpen(false);
+      setFeverForm({
+        patient_name: feverForm.patient_name,
+        measured_at: getLocalDateTimeValue(),
+        temperature: '',
+        medication_name: '',
+        medication_dose: '',
+        interval_hours: '6',
+        symptoms: '',
+        notes: '',
+      });
+    },
+    onError: (err: any) => toast.error(err.message),
+  });
+
+  const deleteFeverMutation = useMutation({
+    mutationFn: (id: string) => api.delete(`/api/fever-logs/${id}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['fever-logs'] }),
+  });
+
+  const buildPediatricianReport = () => {
+    const target = patientFilter === 'all' ? 'Família' : patientFilter;
+    const lines = [`🤒 *Diário de Febre & Remédios — ${target}*`, ''];
+    for (const l of feverLogs.slice(0, 25)) {
+      const parts = [`• ${formatDateTimeBR(l.measured_at)} (${l.patient_name})`];
+      if (l.temperature !== null) parts.push(`Temp: ${l.temperature.toFixed(1)}°C`);
+      if (l.medication_name) parts.push(`Remédio: ${l.medication_name}${l.medication_dose ? ` (${l.medication_dose})` : ''}`);
+      if (l.symptoms) parts.push(`Sintomas: ${l.symptoms}`);
+      lines.push(parts.join(' | '));
+    }
+    return lines.join('\n');
+  };
 
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -134,11 +234,12 @@ export default function VaultHealthPage() {
       />
 
       <div className="max-w-7xl mx-auto p-4 sm:p-6">
-        <Tabs defaultValue="vault" className="space-y-5">
-          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-3 w-full h-auto gap-1 p-1">
+        <Tabs defaultValue={initialTab} className="space-y-5">
+          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-4 w-full h-auto gap-1 p-1">
             <TabsTrigger value="vault" className="gap-1.5 py-2"><ShieldCheck className="w-4 h-4" /> Cofre & Garantias</TabsTrigger>
             <TabsTrigger value="maintenance" className="gap-1.5 py-2"><Car className="w-4 h-4" /> Garagem & Casa</TabsTrigger>
             <TabsTrigger value="health" className="gap-1.5 py-2"><HeartPulse className="w-4 h-4" /> Saúde & Pets</TabsTrigger>
+            <TabsTrigger value="fever" className="gap-1.5 py-2"><Thermometer className="w-4 h-4" /> Febre & Remédios</TabsTrigger>
           </TabsList>
 
           {/* ABA 1: COFRE & GARANTIAS */}
@@ -262,6 +363,145 @@ export default function VaultHealthPage() {
                 ))
               )}
             </div>
+          </TabsContent>
+
+          {/* ABA 4: DIÁRIO DE FEBRE & REMÉDIOS */}
+          <TabsContent value="fever" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {patients.length > 0 && (
+                  <Select value={patientFilter} onValueChange={setPatientFilter}>
+                    <SelectTrigger className="w-44 h-9"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">Todos ({allFeverLogs.length})</SelectItem>
+                      {patients.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                )}
+                {feverLogs.length > 0 && (
+                  <>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="gap-1.5 h-9"
+                      onClick={() => {
+                        navigator.clipboard.writeText(buildPediatricianReport());
+                        toast.success('Histórico copiado para enviar ao pediatra!');
+                      }}
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Copiar p/ Pediatra
+                    </Button>
+                    <a href={`https://wa.me/?text=${encodeURIComponent(buildPediatricianReport())}`} target="_blank" rel="noreferrer">
+                      <Button variant="outline" size="sm" className="gap-1.5 h-9 text-emerald-700 dark:text-emerald-400">
+                        <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
+                      </Button>
+                    </a>
+                  </>
+                )}
+              </div>
+
+              <Button
+                onClick={() => {
+                  setFeverForm((p) => ({ ...p, measured_at: getLocalDateTimeValue() }));
+                  setFeverOpen(true);
+                }}
+                className="bg-rose-600 hover:bg-rose-700 text-white gap-1.5"
+              >
+                <Plus className="w-4 h-4" /> Registrar Febre / Remédio
+              </Button>
+            </div>
+
+            {/* Cartões de Próxima Dose */}
+            {nextDoseByPatient.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {nextDoseByPatient.map((d) => {
+                  const nextTime = new Date(String(d.next_dose_at).replace(' ', 'T')).getTime();
+                  const diffMin = Math.round((nextTime - Date.now()) / 60000);
+                  const isDue = diffMin <= 0;
+                  const hrsLeft = Math.floor(Math.abs(diffMin) / 60);
+                  const minsLeft = Math.abs(diffMin) % 60;
+                  return (
+                    <Card key={d.id} className={isDue ? 'border-emerald-500/50 bg-emerald-500/5' : 'border-amber-500/40 bg-amber-500/5'}>
+                      <CardContent className="p-4 flex items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <Pill className="w-4 h-4 text-rose-600" />
+                            <span className="font-bold text-sm">{d.patient_name} — {d.medication_name}</span>
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            Última dose: {formatDateTimeBR(d.measured_at)} {d.medication_dose ? `(${d.medication_dose})` : ''}
+                          </p>
+                          <p className="text-xs font-semibold flex items-center gap-1">
+                            <Clock className="w-3.5 h-3.5" />
+                            Próxima dose liberada às {formatDateTimeBR(d.next_dose_at)}
+                          </p>
+                        </div>
+                        <Badge className={isDue ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'}>
+                          {isDue ? 'Liberada!' : `Faltam ${hrsLeft}h${String(minsLeft).padStart(2, '0')}`}
+                        </Badge>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Linha do Tempo */}
+            <Card>
+              <CardContent className="p-0 divide-y divide-border">
+                {feverLogs.length === 0 ? (
+                  <div className="p-10 text-center space-y-2">
+                    <Thermometer className="w-10 h-10 mx-auto text-rose-500/50" />
+                    <p className="font-semibold text-sm">Nenhum registro no Diário de Febre</p>
+                    <p className="text-xs text-muted-foreground">
+                      Anote a temperatura, o remédio dado e o intervalo (4h/6h/8h) para acompanhar de madrugada e levar o histórico pronto ao pediatra.
+                    </p>
+                  </div>
+                ) : (
+                  feverLogs.map((l) => {
+                    const tempColor =
+                      l.temperature === null
+                        ? ''
+                        : l.temperature >= 37.8
+                          ? 'bg-rose-600 text-white'
+                          : l.temperature >= 37.5
+                            ? 'bg-amber-500 text-white'
+                            : 'bg-emerald-600 text-white';
+                    return (
+                      <div key={l.id} className="p-4 flex items-start justify-between gap-3 hover:bg-muted/20">
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-sm">{l.patient_name}</span>
+                            <span className="text-xs text-muted-foreground">{formatDateTimeBR(l.measured_at)}</span>
+                            {l.temperature !== null && (
+                              <Badge className={`text-xs font-bold ${tempColor}`}>
+                                🌡️ {l.temperature.toFixed(1)}°C
+                              </Badge>
+                            )}
+                            {l.medication_name && (
+                              <Badge variant="outline" className="text-xs gap-1">
+                                <Pill className="w-3 h-3 text-rose-600" />
+                                {l.medication_name} {l.medication_dose ? `(${l.medication_dose})` : ''}
+                              </Badge>
+                            )}
+                          </div>
+                          {l.next_dose_at && (
+                            <p className="text-xs text-teal-700 dark:text-teal-300 font-medium">
+                              ⏰ Próxima dose ({l.interval_hours}h): {formatDateTimeBR(l.next_dose_at)}
+                            </p>
+                          )}
+                          {l.symptoms && <p className="text-xs text-muted-foreground">Sintomas: {l.symptoms}</p>}
+                          {l.notes && <p className="text-xs text-muted-foreground">{l.notes}</p>}
+                        </div>
+                        <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive shrink-0" onClick={() => deleteFeverMutation.mutate(l.id)}>
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                    );
+                  })
+                )}
+              </CardContent>
+            </Card>
           </TabsContent>
         </Tabs>
       </div>
@@ -415,6 +655,96 @@ export default function VaultHealthPage() {
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setHealthOpen(false)}>Cancelar</Button>
               <Button type="submit" className="bg-teal-600 hover:bg-teal-700 text-white">Salvar</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Diário de Febre & Remédios */}
+      <Dialog open={feverOpen} onOpenChange={setFeverOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Registrar Febre / Medicação</DialogTitle></DialogHeader>
+          <form onSubmit={(e) => { e.preventDefault(); createFeverMutation.mutate(); }} className="space-y-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label>Criança / Membro</Label>
+                <Input value={feverForm.patient_name} onChange={(e) => setFeverForm({ ...feverForm, patient_name: e.target.value })} placeholder="Ex: Pedro, Sofia" required />
+              </div>
+              <div className="space-y-1">
+                <Label>Data e Hora</Label>
+                <Input type="datetime-local" value={feverForm.measured_at} onChange={(e) => setFeverForm({ ...feverForm, measured_at: e.target.value })} required />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label>Temperatura (°C, opcional)</Label>
+                <Input
+                  type="number"
+                  inputMode="decimal"
+                  step="0.1"
+                  min="34"
+                  max="43"
+                  value={feverForm.temperature}
+                  onChange={(e) => setFeverForm({ ...feverForm, temperature: e.target.value })}
+                  placeholder="Ex: 38.4"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>Dose (opcional)</Label>
+                <Input value={feverForm.medication_dose} onChange={(e) => setFeverForm({ ...feverForm, medication_dose: e.target.value })} placeholder="Ex: 15 gotas, 5 ml" />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>Medicação Administrada (opcional)</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_MEDS.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setFeverForm({ ...feverForm, medication_name: m })}
+                    className={`px-2.5 py-1 rounded-full text-xs border transition-colors ${
+                      feverForm.medication_name === m ? 'bg-rose-600 text-white border-rose-600' : 'bg-muted/40 hover:bg-muted'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+              <Input value={feverForm.medication_name} onChange={(e) => setFeverForm({ ...feverForm, medication_name: e.target.value })} placeholder="Ou digite outro remédio..." />
+            </div>
+
+            {feverForm.medication_name.trim() && (
+              <div className="space-y-1.5">
+                <Label>Intervalo para próxima dose (calcula horário automático)</Label>
+                <div className="flex gap-2">
+                  {QUICK_INTERVALS.map((h) => (
+                    <button
+                      key={h}
+                      type="button"
+                      onClick={() => setFeverForm({ ...feverForm, interval_hours: String(h) })}
+                      className={`flex-1 py-2 rounded-lg text-xs font-bold border transition-colors ${
+                        feverForm.interval_hours === String(h) ? 'bg-teal-600 text-white border-teal-600' : 'bg-card hover:bg-muted'
+                      }`}
+                    >
+                      {h} em {h}h
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <Label>Sintomas (opcional)</Label>
+              <Input value={feverForm.symptoms} onChange={(e) => setFeverForm({ ...feverForm, symptoms: e.target.value })} placeholder="Ex: Coriza, tosse, dor de ouvido, sonolência" />
+            </div>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setFeverOpen(false)}>Cancelar</Button>
+              <Button type="submit" className="bg-rose-600 hover:bg-rose-700 text-white" disabled={createFeverMutation.isPending}>
+                Salvar Registro
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>
