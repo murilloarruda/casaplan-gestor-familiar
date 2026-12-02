@@ -37,3 +37,17 @@
 20. **Bot de WhatsApp da Casa (`/whatsapp-bot`)**: Conector local via QR Code (`@whiskeysockets/baileys`) + Webhook REST (`/api/whatsapp/webhook`) + Simulador de Chat ao vivo, com motor híbrido inteligente (comandos naturais em português para lançar despesas/salários/compras/tarefas/recados e consultar resumo/saldo/escola/cardápio + Gemini AI opcional) e whitelist de números autorizados da família.
 
 21. **Diário de Febre & Remédios (`/cofre?tab=fever`)**: Registro rápido (ideal no celular de madrugada) de temperatura com alerta visual (normal/febrícula/febre), atalhos de medicações e intervalos (`4h/6h/8h/12h`), contagem regressiva automática da próxima dose por criança e exportação em 1 toque para enviar ao pediatra no WhatsApp.
+
+22. **Modo Rotina Guiada & Paz em Casa (Painel `/`, Botão Rápido `+` e WhatsApp)**:
+    - **Modo "1 Cômodo por Vez" (`15 min`)**: Guia sem distração passo a passo (1 micro-tarefa por tela + regra de ouro anti-dispersão + timer de 15 min + sinal sonoro gentil + `+15 pts`).
+    - **Ciclo da Máquina até Estender (`laundry_cycles`)**: Início em 1 toque (`35/50/70/95 min` ou comando *"liguei a máquina"* no WhatsApp), banner persistente no Painel/Tablet até estender, aviso automático proativo no WhatsApp da família quando a máquina termina e botão **"Já estendi! (+15 pts)"**.
+    - **Salva-Janta Anti-Delivery (`15 min`) + Lembrete Matinal do Freezer**: Lembrete gentil pela manhã para descongelar mistura e cardápio de emergência de 10–15 min com envio de ingredientes em 1 clique para a Lista de Compras (também disponível via *"janta"* no WhatsApp).
+    - **Foto de Papel Médico em 1 Toque**: Abre a câmera direto no Painel ou no botão `+` e arquiva automaticamente tanto no Cofre da Casa quanto em Saúde & Vacinas da filha, sem formulários.
+    - **Semáforo da Semana (`🟢 / 🟡 / 🔴`)**: Visão simples do saldo variável disponível na semana (`Seg–Dom`, descontando contas fixas recorrentes) frente ao teto semanal configurável.
+    - **Preparar Amanhã da Filha**: Card de véspera destacando aulas de amanhã, itens especiais da mochila e provas/trabalhos das próximas 48h (também consultável via *"amanhã"* no WhatsApp).
+
+23. **Design de Painel Digital & Identidade Própria CasaPlan**:
+    - Ícones PWA/Favicon e logotipo exclusivos do CasaPlan (`CasaPlanLogo.tsx`, `favicon.svg`, `icon-192.png`, `icon-512.png`).
+    - Menu lateral sólido com busca rápida sem acentos, recolhimento de seções, contadores por categoria, sistema de `⭐ Meus Favoritos` e filtro âmbar noturno de conforto ocular.
+    - Cabeçalho contextual com ícone e pílula de categoria, atalho `S.O.S.` e barra inferior mobile de 5 pilares.
+    - Hero de Comando Digital no Painel (relógio ao vivo, clima em pod translúcido e telemetria da casa) + cards e botões táteis com relevo 3D (`border-b-[3px]` / `border-b-[4px]`).

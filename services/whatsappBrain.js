@@ -343,6 +343,66 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
     action = 'add_event';
   }
 
+  // 15. CICLO DA ROUPA ("liguei a maquina", "lavar roupa 50", "estendi")
+  else if (norm.includes('liguei a maquina') || norm.startsWith('lavar roupa') || norm.startsWith('maquina ')) {
+    const amt = extractAmount(cleanText);
+    const mins = amt && amt.value >= 10 && amt.value <= 240 ? Math.round(amt.value) : 50;
+    const nowDt = new Date();
+    const readyDt = new Date(nowDt.getTime() + mins * 60000);
+    const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:00`;
+    await pool.query(
+      `INSERT INTO laundry_cycles (id, label, started_at, ready_at, status, started_by) VALUES (?, 'Roupas na Máquina', ?, ?, 'washing', ?)`,
+      [uuid(), fmt(nowDt), fmt(readyDt), effectiveUserId]
+    );
+    reply = `🧺 Combinado! Timer da máquina iniciado para *${mins} minutos*.\nVou avisar aqui às *${String(readyDt.getHours()).padStart(2, '0')}:${String(readyDt.getMinutes()).padStart(2, '0')}* para estender a roupa! ✨`;
+    action = 'start_laundry';
+  }
+
+  else if (norm === 'estendi' || norm.includes('estendi a roupa') || norm.includes('roupa estendida')) {
+    await pool.query(`UPDATE laundry_cycles SET status = 'done' WHERE status != 'done'`);
+    reply = `✨ Boa! Ciclo da roupa finalizado — menos uma coisa na cabeça!`;
+    action = 'finish_laundry';
+  }
+
+  // 16. SALVA-JANTA ANTI-DELIVERY ("janta", "sem ideia")
+  else if (norm === 'janta' || norm.includes('sem ideia') || norm.includes('o que fazer pra jantar')) {
+    reply = [
+      '🍳 *Salva-Janta Rápido (Pronto em 15 min — Sem Delivery!):*',
+      '',
+      '1️⃣ *Omelete Completo de Frigideira*: 3 ovos + queijo/presunto ou tomate + orégano + arroz pronto aquecido.',
+      '2️⃣ *Macarrão Alho, Azeite e Ovo/Atum*: 8 min na água + alho dourado no azeite + queijo ralado.',
+      '3️⃣ *Tapioca / Rap10 Recheado na Frigideira*: frango desfiado ou queijo + tomate + requeijão (5 min!).',
+      '4️⃣ *Arroz Mexido Tudo-Junto*: sobra de arroz + cenoura ralada + ovos mexidos + cheiro-verde.',
+    ].join('\n');
+    action = 'quick_dinner';
+  }
+
+  // 17. PREPARO DE AMANHÃ DA ESCOLA ("amanha", "escola amanha")
+  else if (norm === 'amanha' || norm.includes('mochila amanha') || norm.includes('escola amanha')) {
+    const tom = new Date(Date.now() + 86400000);
+    const tomDow = tom.getDay();
+    const tomDate = `${tom.getFullYear()}-${String(tom.getMonth() + 1).padStart(2, '0')}-${String(tom.getDate()).padStart(2, '0')}`;
+    const [sched] = await pool.query(
+      `SELECT sc.subject, sc.bring_items, s.name AS student_name FROM school_schedule sc JOIN students s ON s.id = sc.student_id WHERE sc.day_of_week = ?`,
+      [tomDow]
+    ).catch(() => [[]]);
+    const [assigns] = await pool.query(
+      `SELECT a.title, a.subject, s.name AS student_name FROM school_assignments a JOIN students s ON s.id = a.student_id WHERE a.due_date = ? AND a.status != 'done'`,
+      [tomDate]
+    ).catch(() => [[]]);
+
+    const lines = [`🌙 *Preparar para AMANHÃ (${formatDateBR(tomDate)}):*`];
+    if (sched?.length) {
+      sched.forEach((s) => lines.push(`• ${s.student_name}: ${s.subject}${s.bring_items ? ` (🎒 Levar: *${s.bring_items}*)` : ''}`));
+    }
+    if (assigns?.length) {
+      assigns.forEach((a) => lines.push(`• 📝 Entrega/Prova: [${a.student_name}] ${a.title} (${a.subject})`));
+    }
+    if (lines.length === 1) lines.push('• Tudo tranquilo! Nenhuma prova ou item especial na mochila para amanhã.');
+    reply = lines.join('\n');
+    action = 'tomorrow_prep';
+  }
+
   // 15. FALLBACK COM GEMINI AI (SE CONFIGURADA) OU ORIENTAÇÃO AMIGÁVEL
   else {
     const aiReply = await askGeminiFallback(pool, cleanText, senderName);

@@ -33,6 +33,7 @@ export default function SettingsPage() {
     home_address: '',
     home_reference: '',
     parental_pin: '',
+    weekly_spending_limit: '600',
   });
 
   const [newCat, setNewCat] = useState({ name: '', type: 'expense' as 'expense' | 'income', color: '#0f766e' });
@@ -61,6 +62,7 @@ export default function SettingsPage() {
         home_address: settingsData.settings.home_address || '',
         home_reference: settingsData.settings.home_reference || '',
         parental_pin: settingsData.settings.parental_pin || '',
+        weekly_spending_limit: settingsData.settings.weekly_spending_limit || '600',
       });
     }
   }, [settingsData]);
@@ -239,6 +241,16 @@ export default function SettingsPage() {
                     value={familyForm.parental_pin}
                     onChange={(e) => setFamilyForm({ ...familyForm, parental_pin: e.target.value.replace(/\D/g, '').slice(0, 4) })}
                     placeholder="Deixe vazio para desativar"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Limite Semanal de Gastos Extras — Semáforo do Painel (R$)</Label>
+                  <Input
+                    type="number"
+                    step="10"
+                    value={familyForm.weekly_spending_limit}
+                    onChange={(e) => setFamilyForm({ ...familyForm, weekly_spending_limit: e.target.value })}
+                    placeholder="Ex: 600"
                   />
                 </div>
               </div>

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDownCircle,
@@ -11,6 +11,8 @@ import {
   MicOff,
   ShoppingCart,
   Thermometer,
+  Shirt,
+  Camera,
 } from 'lucide-react';
 import { api, Category, Member } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
@@ -36,6 +38,43 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
 
   const [mode, setMode] = useState<QuickMode>('menu');
   const [listening, setListening] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const medicalPhotoRef = useRef<HTMLInputElement | null>(null);
+
+  const handleQuickLaundry = async () => {
+    try {
+      await api.post('/api/laundry/start', { minutes: 50, label: 'Máquina (50 min)' });
+      queryClient.invalidateQueries({ queryKey: ['peace-hub'] });
+      toast.success('🧺 Máquina iniciada (50 min)! Avisaremos no Painel e WhatsApp.');
+      resetAndClose();
+    } catch (err: any) {
+      toast.error(err.message || 'Erro ao iniciar máquina.');
+    }
+  };
+
+  const handleQuickMedicalPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingPhoto(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const uploaded = await api.post<{ url: string }>('/api/uploads', fd);
+      await api.post('/api/health-records/quick-photo', {
+        file_url: uploaded.url,
+        subject_name: 'Filha',
+      });
+      queryClient.invalidateQueries({ queryKey: ['vault'] });
+      queryClient.invalidateQueries({ queryKey: ['health-records'] });
+      toast.success('📸 Papel médico guardado no Cofre e na Saúde da Filha!');
+      resetAndClose();
+    } catch (err: any) {
+      toast.error(err.message || 'Falha ao salvar foto.');
+    } finally {
+      setUploadingPhoto(false);
+      e.target.value = '';
+    }
+  };
 
   const startVoiceCommand = () => {
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
@@ -325,7 +364,40 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
                 <span className="text-sm font-semibold">Febre / Remédio</span>
                 <span className="text-[11px] text-muted-foreground">Diário de saúde</span>
               </button>
+
+              <button
+                type="button"
+                onClick={handleQuickLaundry}
+                className="flex flex-col items-center justify-center gap-2 p-4 rounded-2xl border bg-sky-500/5 hover:bg-sky-500/10 border-sky-500/20 active:scale-[0.98] transition-all"
+              >
+                <Shirt className="w-7 h-7 text-sky-600" />
+                <span className="text-sm font-semibold">Liguei Máquina</span>
+                <span className="text-[11px] text-muted-foreground">Aviso em 50 min</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={uploadingPhoto}
+                onClick={() => medicalPhotoRef.current?.click()}
+                className="flex flex-col items-center justify-center gap-2 p-4 rounded-2xl border bg-violet-500/5 hover:bg-violet-500/10 border-violet-500/20 active:scale-[0.98] transition-all disabled:opacity-60"
+              >
+                {uploadingPhoto ? (
+                  <Loader2 className="w-7 h-7 text-violet-600 animate-spin" />
+                ) : (
+                  <Camera className="w-7 h-7 text-violet-600" />
+                )}
+                <span className="text-sm font-semibold">Papel Médico</span>
+                <span className="text-[11px] text-muted-foreground">Foto 1 toque</span>
+              </button>
               </div>
+              <input
+                ref={medicalPhotoRef}
+                type="file"
+                accept="image/*,application/pdf"
+                capture="environment"
+                onChange={handleQuickMedicalPhoto}
+                className="hidden"
+              />
             </div>
           ) : (
             <form

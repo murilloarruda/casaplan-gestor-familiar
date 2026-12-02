@@ -18,3 +18,7 @@
   - `family`: visível para todos os membros ativos.
   - `selected`: visível apenas para o titular e os membros listados em `shared_with`.
   - `private`: visível apenas para o titular.
+
+## Identidade Visual & Design System (Painel Digital)
+- **Ícones Exclusivos CasaPlan**: `public/favicon.svg`, `public/favicon.ico`, `public/icon-192.png`, `public/icon-512.png` e componente vetorial `src/components/CasaPlanLogo.tsx` (100% independentes do Enf+).
+- **Arquitetura de Contraste 60-30-10 & Relevo Tátil**: Fundo slate frio (`--background: 213 27% 93.5%`) contrastando com cards brancos elevados (`border-b-[3px]`, luz interna superior e micro-sombras), menu lateral sólido com busca instantânea e favoritos fixáveis (`⭐ Meus Favoritos`), filtro âmbar noturno de conforto ocular e Hero Digital no Painel (`/`).

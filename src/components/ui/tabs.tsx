@@ -12,7 +12,7 @@ const TabsList = React.forwardRef<
   <TabsPrimitive.List
     ref={ref}
     className={cn(
-      "inline-flex h-10 items-center justify-start sm:justify-center rounded-xl bg-muted/90 border border-border p-1 text-muted-foreground shadow-sm",
+      "inline-flex h-11 items-center justify-start sm:justify-center rounded-2xl bg-card/95 dark:bg-slate-900/90 border border-slate-200/95 dark:border-slate-800 border-b-[2px] border-b-slate-300/80 dark:border-b-slate-950 p-1 text-muted-foreground shadow-xs",
       className,
     )}
     {...props}
@@ -27,7 +27,7 @@ const TabsTrigger = React.forwardRef<
   <TabsPrimitive.Trigger
     ref={ref}
     className={cn(
-      "inline-flex items-center justify-center whitespace-nowrap rounded-lg px-3 py-1.5 text-xs sm:text-sm font-semibold ring-offset-background transition-all hover:text-teal-700 dark:hover:text-teal-300 hover:bg-background/70 data-[state=active]:bg-teal-600 data-[state=active]:text-white data-[state=active]:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 cursor-pointer shrink-0",
+      "inline-flex items-center justify-center whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs sm:text-sm font-bold ring-offset-background transition-all hover:text-teal-700 dark:hover:text-teal-300 hover:bg-muted/70 data-[state=active]:bg-teal-600 data-[state=active]:text-white data-[state=active]:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 cursor-pointer shrink-0",
       className,
     )}
     {...props}
@@ -42,7 +42,7 @@ const TabsContent = React.forwardRef<
   <TabsPrimitive.Content
     ref={ref}
     className={cn(
-      "mt-2 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+      "mt-3 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
       className,
     )}
     {...props}

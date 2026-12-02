@@ -71,3 +71,10 @@ Schema consolidado mantido em [supabase/schema.sql](../supabase/schema.sql).
 | Tabela | Finalidade |
 | :--- | :--- |
 | `fever_logs` | Registro cronológico de temperatura (°C), medicação, dose, intervalo (`4h/6h/8h/12h`), cálculo automático da próxima dose (`next_dose_at`) e sintomas por membro/criança. |
+
+## Tabelas Fase 8 — Rotina Guiada & Paz em Casa
+
+| Tabela / Chave | Finalidade |
+| :--- | :--- |
+| `laundry_cycles` | Controle ativo dos ciclos da máquina de lavar (`washing` → `waiting_hang` → `done`), disparo proativo de alerta no WhatsApp quando termina (`whatsapp_notified`) e recompensa ao estender no varal. |
+| `family_settings.weekly_spending_limit` | Teto semanal de gastos variáveis (padrão `600`) exibido no Semáforo da Semana (`🟢 / 🟡 / 🔴`) do Painel. |

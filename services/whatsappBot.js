@@ -172,6 +172,25 @@ class WhatsAppBotManager {
     }
   }
 
+  async broadcastToFamily(text) {
+    if (!this.sock || this.status !== 'connected' || !this.pool) return 0;
+    try {
+      const [contacts] = await this.pool.query(`SELECT phone FROM whatsapp_contacts WHERE is_active = 1`).catch(() => [[]]);
+      let sent = 0;
+      const targets = contacts.length > 0
+        ? contacts.map((c) => `${cleanPhone(c.phone)}@s.whatsapp.net`)
+        : this.connectedPhone ? [`${this.connectedPhone}@s.whatsapp.net`] : [];
+
+      for (const jid of targets) {
+        await this.sock.sendMessage(jid, { text }).catch(() => {});
+        sent++;
+      }
+      return sent;
+    } catch {
+      return 0;
+    }
+  }
+
   async disconnect(clearSession = false) {
     try {
       if (this.sock) {

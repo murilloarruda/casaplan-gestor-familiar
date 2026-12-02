@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d9488" />
+      <stop offset="52%" stop-color="#0f766e" />
+      <stop offset="100%" stop-color="#0369a1" />
+    </linearGradient>
+    <linearGradient id="roof" x1="128" y1="120" x2="384" y2="380" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#ccfbf1" />
+    </linearGradient>
+    <linearGradient id="spark" x1="210" y1="220" x2="310" y2="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fde047" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+  </defs>
+  <!-- Squircle Base -->
+  <rect x="24" y="24" width="464" height="464" rx="116" fill="url(#bg)" />
+  <rect x="28" y="28" width="456" height="456" rx="112" stroke="#ffffff" stroke-opacity="0.22" stroke-width="6" />
+  <!-- Ambient Glow -->
+  <circle cx="160" cy="128" r="140" fill="#2dd4bf" fill-opacity="0.18" />
+  <!-- Modern Architectural Roof + Home Body -->
+  <path d="M256 108L108 232C100 238.8 104.8 252 115.2 252H148V372C148 389.7 162.3 404 180 404H332C349.7 404 364 389.7 364 372V252H396.8C407.2 252 412 238.8 404 232L271.4 119.2C262.5 111.7 249.5 111.7 240.6 119.2L256 108Z" fill="url(#roof)" fill-opacity="0.16" />
+  <path d="M116 238L244.6 128.4C251.2 122.8 260.8 122.8 267.4 128.4L396 238" stroke="#ffffff" stroke-width="34" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M158 228V368C158 383.5 170.5 396 186 396H326C341.5 396 354 383.5 354 368V228" stroke="#ffffff" stroke-width="30" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- Check / Family Heart-Spark Inside -->
+  <path d="M208 298L242 332L312 256" stroke="url(#spark)" stroke-width="32" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- Warm Sun/Star Dot -->
+  <circle cx="348" cy="144" r="20" fill="#fde047" />
+</svg>

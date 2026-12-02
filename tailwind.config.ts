@@ -98,6 +98,16 @@ export default {
         md: "calc(var(--radius) - 2px)",
         sm: "calc(var(--radius) - 4px)",
       },
+      spacing: {
+        "0.2": "0.05rem",
+        "4.5": "1.125rem",
+        "8.5": "2.125rem",
+        "13": "3.25rem",
+      },
+      boxShadow: {
+        "2xs": "0 1px 2px 0 rgb(15 23 42 / 0.05)",
+        xs: "0 2px 5px -1px rgb(15 23 42 / 0.07), 0 1px 2px -1px rgb(15 23 42 / 0.04)",
+      },
       keyframes: {
         "accordion-down": {
           from: { height: "0" },

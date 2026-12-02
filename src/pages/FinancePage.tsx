@@ -341,35 +341,59 @@ export default function FinancePage() {
           </div>
         </div>
 
-        {/* Barra de Totais */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <Card>
-            <CardContent className="p-4 flex items-center justify-between">
+        {/* Barra de Totais com acabamento de Painel Digital */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <Card className="border-b-emerald-600/45 dark:border-b-emerald-500/45">
+            <CardContent className="p-4 sm:p-5 flex items-center justify-between gap-3">
               <div>
-                <p className="text-xs text-muted-foreground">Receitas no filtro</p>
-                <p className="text-lg font-bold text-emerald-600">{formatCurrency(totalIncome)}</p>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                  Receitas no mês
+                </p>
+                <p className="text-xl sm:text-2xl font-black tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
+                  {formatCurrency(totalIncome)}
+                </p>
               </div>
-              <ArrowUpCircle className="w-6 h-6 text-emerald-500/70" />
+              <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 ring-1 ring-inset ring-emerald-500/20 flex items-center justify-center shrink-0">
+                <ArrowUpCircle className="w-6 h-6" />
+              </div>
             </CardContent>
           </Card>
-          <Card>
-            <CardContent className="p-4 flex items-center justify-between">
+
+          <Card className="border-b-rose-600/45 dark:border-b-rose-500/45">
+            <CardContent className="p-4 sm:p-5 flex items-center justify-between gap-3">
               <div>
-                <p className="text-xs text-muted-foreground">Despesas no filtro</p>
-                <p className="text-lg font-bold text-rose-600">{formatCurrency(totalExpense)}</p>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                  Despesas no mês
+                </p>
+                <p className="text-xl sm:text-2xl font-black tabular-nums text-rose-600 dark:text-rose-400 mt-0.5">
+                  {formatCurrency(totalExpense)}
+                </p>
               </div>
-              <ArrowDownCircle className="w-6 h-6 text-rose-500/70" />
+              <div className="w-11 h-11 rounded-2xl bg-rose-500/15 text-rose-600 dark:text-rose-400 ring-1 ring-inset ring-rose-500/20 flex items-center justify-center shrink-0">
+                <ArrowDownCircle className="w-6 h-6" />
+              </div>
             </CardContent>
           </Card>
-          <Card>
-            <CardContent className="p-4 flex items-center justify-between">
+
+          <Card className="border-b-teal-600/45 dark:border-b-teal-500/45">
+            <CardContent className="p-4 sm:p-5 flex items-center justify-between gap-3">
               <div>
-                <p className="text-xs text-muted-foreground">Saldo do filtro</p>
-                <p className={`text-lg font-bold ${totalIncome - totalExpense >= 0 ? 'text-teal-600' : 'text-rose-600'}`}>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                  Saldo líquido do filtro
+                </p>
+                <p
+                  className={`text-xl sm:text-2xl font-black tabular-nums mt-0.5 ${
+                    totalIncome - totalExpense >= 0
+                      ? 'text-teal-700 dark:text-teal-300'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                >
                   {formatCurrency(totalIncome - totalExpense)}
                 </p>
               </div>
-              <Badge variant="outline">{transactions.length} lançamentos</Badge>
+              <Badge variant="outline" className="font-bold px-2.5 py-1 rounded-xl bg-muted/60">
+                {transactions.length} lançamentos
+              </Badge>
             </CardContent>
           </Card>
         </div>

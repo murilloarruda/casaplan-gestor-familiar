@@ -2037,7 +2037,7 @@ app.put('/api/settings', authenticate, requireAdmin, async (req, res) => {
   try {
     const {
       family_name, default_split_mode, regenerate_ics_token,
-      weather_city, weather_lat, weather_lon, home_address, home_reference, parental_pin,
+      weather_city, weather_lat, weather_lon, home_address, home_reference, parental_pin, weekly_spending_limit,
     } = req.body;
     const upsertSetting = async (key, val) => {
       if (val === undefined) return;
@@ -2055,6 +2055,7 @@ app.put('/api/settings', authenticate, requireAdmin, async (req, res) => {
     await upsertSetting('home_address', home_address);
     await upsertSetting('home_reference', home_reference);
     await upsertSetting('parental_pin', parental_pin);
+    await upsertSetting('weekly_spending_limit', weekly_spending_limit);
     if (regenerate_ics_token) {
       await upsertSetting('ics_feed_token', crypto.randomBytes(24).toString('hex'));
     }
@@ -3981,6 +3982,193 @@ app.delete('/api/fever-logs/:id', authenticate, async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+
+// ==============================================================================
+// 21. FASE 8 — MODO ROTINA GUIADA & PAZ EM CASA
+// ==============================================================================
+function toMysqlLocalDateTime(dt) {
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  const h = String(dt.getHours()).padStart(2, '0');
+  const mi = String(dt.getMinutes()).padStart(2, '0');
+  const s = String(dt.getSeconds()).padStart(2, '0');
+  return `${y}-${m}-${d} ${h}:${mi}:${s}`;
+}
+
+app.post('/api/laundry/start', authenticate, async (req, res) => {
+  try {
+    const minutes = Math.max(5, Math.min(300, parseInt(req.body?.minutes || '50', 10)));
+    const label = String(req.body?.label || 'Roupas na Máquina').trim();
+    const now = new Date();
+    const ready = new Date(now.getTime() + minutes * 60000);
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO laundry_cycles (id, label, started_at, ready_at, status, started_by) VALUES (?, ?, ?, ?, 'washing', ?)`,
+      [id, label, toMysqlLocalDateTime(now), toMysqlLocalDateTime(ready), req.userId]
+    );
+    res.status(201).json({ id, ready_at: toMysqlLocalDateTime(ready) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/laundry/:id/hang', authenticate, async (req, res) => {
+  try {
+    await pool.query(`UPDATE laundry_cycles SET status = 'done' WHERE id = ?`, [req.params.id]);
+    await pool.query(
+      `INSERT INTO member_points_log (id, member_id, points, reason) VALUES (?, ?, 15, 'Estendeu a roupa no horário!')`,
+      [uuid(), req.userId]
+    ).catch(() => {});
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/routine/focus-complete', authenticate, async (req, res) => {
+  try {
+    const room = String(req.body?.room || 'Cômodo').trim().slice(0, 80);
+    await pool.query(
+      `INSERT INTO member_points_log (id, member_id, points, reason) VALUES (?, ?, 15, ?)`,
+      [uuid(), req.userId, `Foco 15 min concluído: ${room}`]
+    ).catch(() => {});
+    res.json({ ok: true, points: 15 });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Captura em 1 toque de Receita / Exame / Papel Médico (zero burocracia)
+app.post('/api/health-records/quick-photo', authenticate, async (req, res) => {
+  try {
+    const { file_url, subject_name = 'Filha', title } = req.body;
+    if (!file_url) return res.status(400).json({ error: 'Foto não encontrada.' });
+    const today = formatDateOnly(new Date());
+    const docTitle = title?.trim() || `Papel Médico (${subject_name}) — ${today.split('-').reverse().join('/')}`;
+
+    const vaultId = uuid();
+    await pool.query(
+      `INSERT INTO vault_documents (id, title, category, file_url, notes, owner_id, visibility)
+       VALUES (?, ?, 'Saúde / Receita', ?, ?, ?, 'family')`,
+      [vaultId, docTitle, file_url, `Paciente: ${subject_name}`, req.userId]
+    );
+    await pool.query(
+      `INSERT INTO health_records (id, subject_name, subject_type, record_type, title, record_date, notes)
+       VALUES (?, ?, 'member', 'exam', ?, ?, ?)`,
+      [uuid(), subject_name.trim(), docTitle, today, `Foto salva no Cofre: ${file_url}`]
+    );
+    res.status(201).json({ id: vaultId, title: docTitle });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Hub consolidado de Paz em Casa (Máquina + Preparar Amanhã + Semáforo Semanal)
+app.get('/api/routine/peace-hub', authenticate, async (req, res) => {
+  try {
+    const now = new Date();
+    const nowStr = toMysqlLocalDateTime(now);
+
+    // Atualiza ciclos que já terminaram
+    await pool.query(
+      `UPDATE laundry_cycles SET status = 'waiting_hang' WHERE status = 'washing' AND ready_at <= ?`,
+      [nowStr]
+    ).catch(() => {});
+
+    const [laundry] = await pool.query(
+      `SELECT l.*, u.name AS started_by_name FROM laundry_cycles l LEFT JOIN users u ON u.id = l.started_by WHERE l.status != 'done' ORDER BY l.ready_at ASC`
+    ).catch(() => [[]]);
+
+    // Preparar Amanhã (Escola + Compromissos de amanhã)
+    const tom = new Date(now.getTime() + 86400000);
+    const tomDow = tom.getDay();
+    const tomDate = formatDateOnly(tom);
+    const inTwoDays = addDays(tomDate, 1);
+
+    const [tomSchedule] = await pool.query(
+      `SELECT sc.*, s.name AS student_name, s.color AS student_color
+       FROM school_schedule sc JOIN students s ON s.id = sc.student_id
+       WHERE sc.day_of_week = ? ORDER BY sc.start_time ASC`,
+      [tomDow]
+    ).catch(() => [[]]);
+
+    const [tomAssignments] = await pool.query(
+      `SELECT a.*, s.name AS student_name, s.color AS student_color
+       FROM school_assignments a JOIN students s ON s.id = a.student_id
+       WHERE a.due_date BETWEEN ? AND ? AND a.status != 'done'
+       ORDER BY a.due_date ASC`,
+      [tomDate, inTwoDays]
+    ).catch(() => [[]]);
+
+    // Semáforo da Semana (gastos variáveis da semana atual Seg..Dom)
+    const dayOfWeek = now.getDay(); // 0=Dom..6=Sab
+    const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+    const mondayStr = addDays(formatDateOnly(now), diffToMonday);
+    const sundayStr = addDays(mondayStr, 6);
+
+    const [[limitRow]] = await pool.query(
+      `SELECT setting_value FROM family_settings WHERE setting_key = 'weekly_spending_limit'`
+    ).catch(() => [[]]);
+    const weeklyLimit = Number(limitRow?.setting_value || 600);
+
+    const [[spentRow]] = await pool.query(
+      `SELECT COALESCE(SUM(amount), 0) AS spent
+       FROM transactions
+       WHERE type = 'expense' AND is_recurring = 0 AND status != 'cancelled'
+         AND due_date BETWEEN ? AND ?
+         AND (visibility = 'family' OR owner_id = ?)`,
+      [mondayStr, sundayStr, req.userId]
+    );
+    const spentThisWeek = Number(spentRow?.spent || 0);
+    const remainingWeek = Number((weeklyLimit - spentThisWeek).toFixed(2));
+    const pct = weeklyLimit > 0 ? Math.round((spentThisWeek / weeklyLimit) * 100) : 0;
+    const trafficLight = pct >= 100 ? 'red' : pct >= 75 ? 'yellow' : 'green';
+
+    res.json({
+      laundry,
+      tomorrow: {
+        date: tomDate,
+        schedule: tomSchedule || [],
+        assignments: tomAssignments || [],
+      },
+      weeklySemaphore: {
+        weeklyLimit,
+        spentThisWeek: Number(spentThisWeek.toFixed(2)),
+        remainingWeek,
+        percentage: pct,
+        trafficLight,
+        mondayStr,
+        sundayStr,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Watcher proativo a cada 45s: avisa no WhatsApp quando a máquina terminar de lavar!
+setInterval(async () => {
+  if (!pool) return;
+  try {
+    const nowStr = toMysqlLocalDateTime(new Date());
+    const [finished] = await pool.query(
+      `SELECT id, label FROM laundry_cycles WHERE status != 'done' AND whatsapp_notified = 0 AND ready_at <= ?`,
+      [nowStr]
+    );
+    for (const cycle of finished) {
+      await pool.query(
+        `UPDATE laundry_cycles SET status = 'waiting_hang', whatsapp_notified = 1 WHERE id = ?`,
+        [cycle.id]
+      );
+      await whatsappBot.broadcastToFamily(
+        `🧺 *Aviso da CasaPlan:* O ciclo "${cycle.label}" acabou de terminar!\nQuando puder, estenda as roupas no varal (e responda *estendi* aqui para encerrar o lembrete). ✨`
+      );
+    }
+  } catch {
+    // ignore
+  }
+}, 45_000);
 
 // Servir frontend buildado em produção
 const distPath = path.join(__dirname, 'dist');

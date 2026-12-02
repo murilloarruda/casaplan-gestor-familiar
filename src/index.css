@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -6,36 +6,46 @@
 
 @layer base {
   :root {
-    --background: 210 25% 97%;
-    --foreground: 215 28% 14%;
+    /* Arquitetura 60-30-10 inspirada no Enf+: fundo slate frio para destacar os cards brancos com profundidade real */
+    --background: 213 27% 93.5%;
+    --foreground: 215 30% 13%;
 
     --card: 0 0% 100%;
-    --card-foreground: 215 28% 14%;
+    --card-foreground: 215 30% 13%;
 
     --popover: 0 0% 100%;
-    --popover-foreground: 215 28% 14%;
+    --popover-foreground: 215 30% 13%;
 
-    /* Identidade CasaPlan — Teal elegante */
-    --primary: 175 77% 26%;
+    /* Identidade CasaPlan — Teal/Emerald Digital */
+    --primary: 175 78% 27%;
     --primary-foreground: 0 0% 100%;
 
-    --secondary: 210 22% 92%;
-    --secondary-foreground: 215 25% 18%;
+    --secondary: 214 24% 88.5%;
+    --secondary-foreground: 215 28% 15%;
 
-    --muted: 210 22% 93%;
-    --muted-foreground: 215 15% 44%;
+    --muted: 214 24% 89.5%;
+    --muted-foreground: 215 16% 41%;
 
-    --accent: 174 30% 93%;
-    --accent-foreground: 175 77% 22%;
+    --accent: 174 35% 91%;
+    --accent-foreground: 175 78% 22%;
 
-    --destructive: 0 72% 51%;
+    --destructive: 0 72% 50%;
     --destructive-foreground: 0 0% 100%;
 
-    --border: 214 20% 87%;
-    --input: 214 20% 85%;
-    --ring: 175 77% 26%;
+    --border: 214 22% 82.5%;
+    --input: 214 22% 82%;
+    --ring: 175 78% 27%;
 
-    --radius: 0.65rem;
+    --radius: 0.75rem;
+
+    --sidebar-background: 215 25% 15%;
+    --sidebar-foreground: 210 15% 85%;
+    --sidebar-primary: 173 72% 40%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 215 25% 22%;
+    --sidebar-accent-foreground: 210 15% 90%;
+    --sidebar-border: 215 20% 25%;
+    --sidebar-ring: 173 72% 40%;
 
     --success: 152 65% 38%;
     --success-foreground: 0 0% 100%;
@@ -44,23 +54,23 @@
   }
 
   .dark {
-    --background: 220 26% 9%;
+    --background: 220 30% 8%;
     --foreground: 210 20% 93%;
 
-    --card: 220 24% 13%;
+    --card: 220 26% 12.5%;
     --card-foreground: 210 20% 93%;
 
-    --popover: 220 24% 13%;
+    --popover: 220 26% 12.5%;
     --popover-foreground: 210 20% 93%;
 
-    --primary: 173 68% 40%;
+    --primary: 173 68% 42%;
     --primary-foreground: 0 0% 100%;
 
-    --secondary: 218 20% 19%;
+    --secondary: 218 22% 18%;
     --secondary-foreground: 210 20% 92%;
 
-    --muted: 218 20% 18%;
-    --muted-foreground: 215 14% 62%;
+    --muted: 218 22% 17.5%;
+    --muted-foreground: 215 14% 60%;
 
     --accent: 175 35% 18%;
     --accent-foreground: 173 70% 78%;
@@ -68,9 +78,18 @@
     --destructive: 0 72% 48%;
     --destructive-foreground: 0 0% 100%;
 
-    --border: 218 18% 22%;
-    --input: 218 18% 24%;
-    --ring: 173 68% 40%;
+    --border: 218 20% 21%;
+    --input: 218 20% 22%;
+    --ring: 173 68% 42%;
+
+    --sidebar-background: 220 32% 7%;
+    --sidebar-foreground: 210 15% 85%;
+    --sidebar-primary: 173 68% 42%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 220 25% 14%;
+    --sidebar-accent-foreground: 210 15% 90%;
+    --sidebar-border: 220 25% 15%;
+    --sidebar-ring: 173 68% 42%;
 
     --success: 152 60% 42%;
     --success-foreground: 0 0% 100%;
@@ -93,6 +112,12 @@
     @apply bg-background text-foreground font-sans antialiased;
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
   }
+}
+
+input[type="number"],
+.tabular-nums,
+.font-mono {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Scrollbar discreta e moderna */
@@ -130,10 +155,17 @@
   }
 }
 
+@layer components {
+  /* Botão/Card Analógico Tátil com relevo estilo Enf+ */
+  .tactile-tile {
+    @apply rounded-2xl border border-slate-200/95 dark:border-slate-800 border-b-[4px] border-b-slate-300/95 dark:border-b-slate-950 bg-gradient-to-b from-white via-white to-slate-50/90 dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 shadow-[0_4px_14px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[0_6px_16px_rgba(0,0,0,0.38),inset_0_1px_0_rgba(255,255,255,0.06)] transition-all duration-150 hover:shadow-md hover:-translate-y-[1px] active:translate-y-[1px] active:border-b-[2px];
+  }
+}
+
 @keyframes pageEnter {
   from {
-    opacity: 0;
-    transform: translateY(8px);
+    opacity: 0.65;
+    transform: translateY(5px);
   }
   to {
     opacity: 1;
@@ -142,11 +174,13 @@
 }
 
 .animate-page-enter {
-  animation: pageEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: pageEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+/* Fundo digital sutil com aurora + micro-grid arquitetônico */
 .bg-ambient-mesh {
   background-image:
-    radial-gradient(ellipse 65% 45% at 85% -10%, hsl(var(--primary) / 0.08), transparent 65%),
-    radial-gradient(ellipse 50% 40% at 5% 15%, hsl(199 89% 48% / 0.05), transparent 60%);
+    radial-gradient(ellipse 65% 45% at 88% -8%, hsl(175 78% 35% / 0.11), transparent 65%),
+    radial-gradient(ellipse 55% 40% at 6% 12%, hsl(199 89% 48% / 0.08), transparent 60%),
+    radial-gradient(ellipse 50% 45% at 50% 105%, hsl(160 84% 39% / 0.06), transparent 65%);
 }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Home, Lock, Mail, User, Users, Wallet, Loader2 } from 'lucide-react';
+import { Lock, Mail, User, Users, Wallet, Loader2, Sparkles } from 'lucide-react';
+import { CasaPlanIcon } from '@/components/CasaPlanLogo';
 import { api } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import { toast } from 'sonner';
@@ -77,18 +78,25 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-teal-50 via-background to-slate-100 dark:from-slate-950 dark:via-background dark:to-teal-950/30 p-4">
-      <Card className="w-full max-w-md shadow-xl border-border/70">
-        <CardHeader className="text-center space-y-2 pb-4">
-          <div className="mx-auto w-14 h-14 rounded-2xl bg-teal-600 text-white flex items-center justify-center shadow-md">
-            <Home className="w-7 h-7" />
+    <div className="min-h-screen flex items-center justify-center bg-slate-950 relative overflow-hidden p-4">
+      {/* Aurora digital de fundo */}
+      <div className="pointer-events-none absolute -top-32 -left-32 w-96 h-96 rounded-full bg-teal-500/20 blur-3xl" />
+      <div className="pointer-events-none absolute -bottom-32 -right-32 w-96 h-96 rounded-full bg-sky-500/20 blur-3xl" />
+
+      <Card className="w-full max-w-md shadow-2xl border-slate-200/90 dark:border-slate-800 relative z-10">
+        <CardHeader className="text-center space-y-2.5 pb-4">
+          <div className="mx-auto flex items-center justify-center">
+            <CasaPlanIcon className="w-16 h-16 rounded-2xl shadow-lg shadow-teal-900/30" />
           </div>
-          <CardTitle className="text-2xl font-bold tracking-tight">
+          <div className="inline-flex items-center gap-1.5 mx-auto px-2.5 py-0.5 rounded-full bg-teal-500/10 border border-teal-500/25 text-[11px] font-bold text-teal-700 dark:text-teal-300">
+            <Sparkles className="w-3 h-3" /> Painel Digital Familiar
+          </div>
+          <CardTitle className="text-2xl font-black tracking-tight">
             {hasUsers ? familyNameDisplay : 'Configurar CasaPlan'}
           </CardTitle>
           <CardDescription>
             {hasUsers
-              ? 'Acesse o painel financeiro, tarefas, projetos e agenda da família.'
+              ? 'Finanças, rotina guiada, escola, mercado e agenda em um único painel.'
               : 'Primeiro acesso: crie a conta do Administrador da família para começar.'}
           </CardDescription>
         </CardHeader>
