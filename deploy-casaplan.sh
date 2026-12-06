@@ -39,6 +39,7 @@ echo "✅ [1/6] Isolamento validado (banco e porta dedicados ao CasaPlan)."
 
 # 2. Atualiza código do GitHub (preserva .env, .whatsapp-session/ e public/uploads/)
 echo "⏳ [2/6] Puxando atualizações do GitHub (branch: $BRANCH)..."
+git checkout -- package-lock.json 2>/dev/null || true
 git fetch origin "$BRANCH"
 git pull --ff-only origin "$BRANCH"
 
