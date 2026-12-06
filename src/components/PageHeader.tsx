@@ -15,6 +15,7 @@ import {
   GraduationCap,
   FolderKanban,
   ShieldCheck,
+  Syringe,
   Plane,
   Trophy,
   CalendarDays,
@@ -110,6 +111,15 @@ function getRouteVisualMeta(pathname: string): RouteVisualMeta {
       iconBg: 'bg-fuchsia-500/15',
       iconText: 'text-fuchsia-700 dark:text-fuchsia-300',
       pillClass: 'bg-fuchsia-500/10 text-fuchsia-800 dark:text-fuchsia-300 border-fuchsia-500/25',
+    };
+  }
+  if (pathname.startsWith('/vacinas')) {
+    return {
+      icon: Syringe,
+      category: 'Vida & Saúde',
+      iconBg: 'bg-cyan-500/15',
+      iconText: 'text-cyan-700 dark:text-cyan-300',
+      pillClass: 'bg-cyan-500/10 text-cyan-800 dark:text-cyan-300 border-cyan-500/25',
     };
   }
   if (pathname.startsWith('/cofre')) {

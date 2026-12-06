@@ -51,3 +51,9 @@
     - Menu lateral sólido com busca rápida sem acentos, recolhimento de seções, contadores por categoria, sistema de `⭐ Meus Favoritos` e filtro âmbar noturno de conforto ocular.
     - Cabeçalho contextual com ícone e pílula de categoria, atalho `S.O.S.` e barra inferior mobile de 5 pilares.
     - Hero de Comando Digital no Painel (relógio ao vivo, clima em pod translúcido e telemetria da casa) + cards e botões táteis com relevo 3D (`border-b-[3px]` / `border-b-[4px]`).
+
+24. **Gestor de Carteira de Vacinação (`/vacinas` — Vida & Saúde)**:
+    - Baseado oficialmente no **Calendário Nacional de Vacinação da Criança (PNI — Ministério da Saúde)**, cobrindo todos os marcos etários (`Ao nascer`, `2m`, `3m`, `4m`, `5m`, `6m`, `7m`, `9m`, `12m`, `15m`, `4 anos` e transição `9 a 14 anos` com HPV dose única, Dengue e Meningo ACWY).
+    - **Cálculo e Recálculo Automático de Próximas Datas**: calcula a data prevista de cada vacina a partir da data de nascimento e recalcula dinamicamente as doses subsequentes/reforços quando uma dose anterior atrasa, respeitando os intervalos do PNI e agrupando automaticamente as próximas idas à UBS.
+    - **Registro Completo & Visita em Lote**: cadastro individual ou em lote (múltiplas vacinas da mesma visita) com data, lote, fabricante/laboratório, rede (`SUS` / `Rede Privada`), UBS/clínica, profissional, local de aplicação, reações pós-vacinais e anexo de foto do carimbo/etiqueta, além de suporte a vacinas extras/particulares (Meningo B, Hexavalente, Gripe anual, etc.).
+    - **Visual de Caderneta Digital & Integrações**: progresso circular de cobertura por idade, 4 visões (Próximas & Agenda, Caderneta PNI, Esquemas por Vacina e Histórico & Extras), agendamento em 1 clique na Agenda do CasaPlan e Google Calendar, cópia de resumo para WhatsApp/pediatra, impressão da caderneta e indexação na Busca Global (`Ctrl+K`) e Backup/Restore.

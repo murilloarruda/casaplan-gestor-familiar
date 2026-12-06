@@ -78,3 +78,10 @@ Schema consolidado mantido em [supabase/schema.sql](../supabase/schema.sql).
 | :--- | :--- |
 | `laundry_cycles` | Controle ativo dos ciclos da máquina de lavar (`washing` → `waiting_hang` → `done`), disparo proativo de alerta no WhatsApp quando termina (`whatsapp_notified`) e recompensa ao estender no varal. |
 | `family_settings.weekly_spending_limit` | Teto semanal de gastos variáveis (padrão `600`) exibido no Semáforo da Semana (`🟢 / 🟡 / 🔴`) do Painel. |
+
+## Tabelas Fase 9 — Gestor de Carteira de Vacinação (PNI)
+
+| Tabela | Finalidade |
+| :--- | :--- |
+| `vaccine_profiles` | Perfis das crianças/membros para a Carteira Digital de Vacinação (`name`, `birth_date`, `sex`, `cns_sus`, `blood_type`, `pediatrician_name`, `allergies`, `avatar_color`, `notes`). |
+| `vaccine_doses` | Registro completo das doses aplicadas (do Calendário Nacional PNI via `schedule_code` ou vacinas extras/rede privada), com data da aplicação, próxima dose opcional, lote, fabricante, rede (`sus`/`private`), UBS/clínica, profissional, local de aplicação, reações pós-vacinais e foto da etiqueta/carimbo (`attachment_url`). |

@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ShieldCheck,
@@ -17,6 +17,7 @@ import {
   Clock,
   Copy,
   MessageCircle,
+  Syringe,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatCurrency, formatDateBR, formatDateTimeBR } from '@/lib/format';
@@ -324,6 +325,26 @@ export default function VaultHealthPage() {
 
           {/* ABA 3: SAÚDE & PETS */}
           <TabsContent value="health" className="space-y-4">
+            <Card className="border-cyan-500/30 bg-cyan-500/[0.04]">
+              <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 flex items-center justify-center shrink-0">
+                    <Syringe className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <p className="text-sm font-bold">Gestor Completo da Carteira de Vacinação Infantil (PNI)</p>
+                    <p className="text-xs text-muted-foreground">
+                      Controle oficial do Ministério da Saúde com cálculo automático das próximas doses, lotes e alertas.
+                    </p>
+                  </div>
+                </div>
+                <Link to="/vacinas">
+                  <Button size="sm" className="bg-cyan-600 hover:bg-cyan-700 text-white gap-1.5 font-bold">
+                    <Syringe className="w-4 h-4" /> Abrir Carteira de Vacinação
+                  </Button>
+                </Link>
+              </CardContent>
+            </Card>
             <div className="flex justify-end">
               <Button onClick={() => setHealthOpen(true)} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
                 <Plus className="w-4 h-4" /> Novo Registro de Saúde / Pet

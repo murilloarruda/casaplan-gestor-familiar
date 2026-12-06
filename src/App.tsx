@@ -23,6 +23,7 @@ const CalendarPage = lazy(() => import('@/pages/CalendarPage'));
 const HomeRoutinePage = lazy(() => import('@/pages/HomeRoutinePage'));
 const PlanningPage = lazy(() => import('@/pages/PlanningPage'));
 const VaultHealthPage = lazy(() => import('@/pages/VaultHealthPage'));
+const VaccinesPage = lazy(() => import('@/pages/VaccinesPage'));
 const FamilyHubExtrasPage = lazy(() => import('@/pages/FamilyHubExtrasPage'));
 const SchoolPage = lazy(() => import('@/pages/SchoolPage'));
 const EmergencyPage = lazy(() => import('@/pages/EmergencyPage'));
@@ -97,6 +98,7 @@ export function App() {
                     <Route path="/viagens-datas" element={<ProtectedRoute><LifestylePage /></ProtectedRoute>} />
                     <Route path="/planejamento" element={<ProtectedRoute requirePin><PlanningPage /></ProtectedRoute>} />
                     <Route path="/cofre" element={<ProtectedRoute requirePin><VaultHealthPage /></ProtectedRoute>} />
+                    <Route path="/vacinas" element={<ProtectedRoute><VaccinesPage /></ProtectedRoute>} />
                     <Route path="/engajamento" element={<ProtectedRoute><FamilyHubExtrasPage /></ProtectedRoute>} />
                     <Route path="/membros" element={<ProtectedRoute requirePin><MembersPage /></ProtectedRoute>} />
                     <Route path="/whatsapp-bot" element={<ProtectedRoute><WhatsAppBotPage /></ProtectedRoute>} />

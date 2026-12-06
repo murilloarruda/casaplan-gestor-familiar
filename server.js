@@ -3420,6 +3420,7 @@ app.get('/api/admin/backup', authenticate, requireAdmin, async (_req, res) => {
       'maintenance_items', 'health_records', 'family_rewards', 'member_points_log',
       'students', 'school_schedule', 'school_assignments', 'school_grades', 'school_supplies',
       'emergency_profiles', 'special_dates', 'wishlist_items', 'trips', 'trip_packing_items',
+      'bank_accounts', 'recipes', 'family_polls', 'fever_logs', 'vaccine_profiles', 'vaccine_doses',
     ];
     const backup = {
       app: 'CasaPlan — Gestor Familiar',
@@ -3567,6 +3568,23 @@ app.get('/api/search', authenticate, async (req, res) => {
     ).catch(() => [[]]);
     (recipes || []).forEach((r) => results.push({ id: r.id, type: 'Receita', title: r.title, subtitle: r.category, path: '/casa' }));
 
+    const [vaccines] = await pool.query(
+      `SELECT d.id, d.vaccine_name, d.dose_label, d.applied_date, p.name AS profile_name
+       FROM vaccine_doses d JOIN vaccine_profiles p ON p.id = d.profile_id
+       WHERE d.vaccine_name LIKE ? OR p.name LIKE ? OR d.lot_number LIKE ?
+       ORDER BY d.applied_date DESC LIMIT 5`,
+      [like, like, like]
+    ).catch(() => [[]]);
+    (vaccines || []).forEach((r) =>
+      results.push({
+        id: r.id,
+        type: 'Vacina',
+        title: `${r.vaccine_name} — ${r.dose_label} (${r.profile_name})`,
+        subtitle: `Aplicada em ${String(r.applied_date).slice(0, 10).split('-').reverse().join('/')}`,
+        path: '/vacinas',
+      })
+    );
+
     res.json({ results });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3685,7 +3703,7 @@ app.post('/api/admin/restore', authenticate, requireAdmin, async (req, res) => {
       'maintenance_items', 'health_records', 'family_rewards', 'member_points_log',
       'students', 'school_schedule', 'school_assignments', 'school_grades', 'school_supplies',
       'emergency_profiles', 'special_dates', 'wishlist_items', 'trips', 'trip_packing_items',
-      'bank_accounts', 'recipes', 'family_polls',
+      'bank_accounts', 'recipes', 'family_polls', 'fever_logs', 'vaccine_profiles', 'vaccine_doses',
     ];
 
     await conn.query('SET FOREIGN_KEY_CHECKS = 0');
@@ -4169,6 +4187,440 @@ setInterval(async () => {
     // ignore
   }
 }, 45_000);
+
+// ==============================================================================
+// 22. FASE 9 — GESTOR DE CARTEIRA DE VACINAÇÃO (PNI / MINISTÉRIO DA SAÚDE)
+// ==============================================================================
+function normDateOnly(val) {
+  if (!val) return null;
+  const s = String(val).trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+}
+
+app.get('/api/vaccines/profiles', authenticate, async (_req, res) => {
+  try {
+    const [profiles] = await pool.query(
+      `SELECT p.*,
+              (SELECT COUNT(*) FROM vaccine_doses d WHERE d.profile_id = p.id) AS doses_count,
+              (SELECT MAX(d.applied_date) FROM vaccine_doses d WHERE d.profile_id = p.id) AS last_vaccine_date
+       FROM vaccine_profiles p
+       ORDER BY p.birth_date DESC, p.created_at ASC`
+    );
+    res.json({
+      profiles: profiles.map((p) => ({
+        ...p,
+        birth_date: p.birth_date ? String(p.birth_date).slice(0, 10) : null,
+        last_vaccine_date: p.last_vaccine_date ? String(p.last_vaccine_date).slice(0, 10) : null,
+        doses_count: Number(p.doses_count || 0),
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/vaccines/profiles', authenticate, async (req, res) => {
+  try {
+    const {
+      name,
+      birth_date,
+      sex = null,
+      cns_sus = null,
+      blood_type = null,
+      pediatrician_name = null,
+      allergies = null,
+      avatar_color = '#0d9488',
+      notes = null,
+    } = req.body;
+
+    if (!name?.trim()) {
+      return res.status(400).json({ error: 'Informe o nome da criança ou membro.' });
+    }
+    const cleanBirth = normDateOnly(birth_date);
+    if (!cleanBirth) {
+      return res.status(400).json({ error: 'Informe uma data de nascimento válida (AAAA-MM-DD).' });
+    }
+
+    const id = uuid();
+    const validSex = ['F', 'M', 'O'].includes(sex) ? sex : null;
+    await pool.query(
+      `INSERT INTO vaccine_profiles (
+        id, name, birth_date, sex, cns_sus, blood_type, pediatrician_name, allergies, avatar_color, notes, created_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        name.trim(),
+        cleanBirth,
+        validSex,
+        cns_sus?.trim() || null,
+        blood_type?.trim() || null,
+        pediatrician_name?.trim() || null,
+        allergies?.trim() || null,
+        avatar_color || '#0d9488',
+        notes?.trim() || null,
+        req.userId,
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/vaccines/profiles/:id', authenticate, async (req, res) => {
+  try {
+    const {
+      name,
+      birth_date,
+      sex = null,
+      cns_sus = null,
+      blood_type = null,
+      pediatrician_name = null,
+      allergies = null,
+      avatar_color = '#0d9488',
+      notes = null,
+    } = req.body;
+
+    if (!name?.trim()) {
+      return res.status(400).json({ error: 'Informe o nome da criança ou membro.' });
+    }
+    const cleanBirth = normDateOnly(birth_date);
+    if (!cleanBirth) {
+      return res.status(400).json({ error: 'Informe uma data de nascimento válida.' });
+    }
+
+    const validSex = ['F', 'M', 'O'].includes(sex) ? sex : null;
+    await pool.query(
+      `UPDATE vaccine_profiles
+       SET name = ?, birth_date = ?, sex = ?, cns_sus = ?, blood_type = ?, pediatrician_name = ?,
+           allergies = ?, avatar_color = ?, notes = ?
+       WHERE id = ?`,
+      [
+        name.trim(),
+        cleanBirth,
+        validSex,
+        cns_sus?.trim() || null,
+        blood_type?.trim() || null,
+        pediatrician_name?.trim() || null,
+        allergies?.trim() || null,
+        avatar_color || '#0d9488',
+        notes?.trim() || null,
+        req.params.id,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/vaccines/profiles/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM vaccine_profiles WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/vaccines/doses', authenticate, async (req, res) => {
+  try {
+    const { profile_id } = req.query;
+    const where = profile_id ? `WHERE d.profile_id = ?` : '';
+    const params = profile_id ? [profile_id] : [];
+    const [doses] = await pool.query(
+      `SELECT d.*, u.name AS recorded_by_name
+       FROM vaccine_doses d
+       LEFT JOIN users u ON u.id = d.recorded_by
+       ${where}
+       ORDER BY d.applied_date DESC, d.created_at DESC`,
+      params
+    );
+    res.json({
+      doses: doses.map((d) => ({
+        ...d,
+        applied_date: d.applied_date ? String(d.applied_date).slice(0, 10) : null,
+        next_due_date: d.next_due_date ? String(d.next_due_date).slice(0, 10) : null,
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/vaccines/doses', authenticate, async (req, res) => {
+  try {
+    const {
+      profile_id,
+      schedule_code = null,
+      vaccine_name,
+      dose_label,
+      applied_date,
+      next_due_date = null,
+      lot_number = null,
+      manufacturer = null,
+      network_type = 'sus',
+      location_name = null,
+      professional_name = null,
+      application_site = null,
+      reactions = null,
+      attachment_url = null,
+      notes = null,
+    } = req.body;
+
+    if (!profile_id) return res.status(400).json({ error: 'Selecione a criança.' });
+    if (!vaccine_name?.trim()) return res.status(400).json({ error: 'Informe o nome da vacina.' });
+    if (!dose_label?.trim()) return res.status(400).json({ error: 'Informe a dose.' });
+    const cleanApplied = normDateOnly(applied_date);
+    if (!cleanApplied) return res.status(400).json({ error: 'Informe uma data de aplicação válida.' });
+
+    const cleanNext = normDateOnly(next_due_date);
+    const cleanNetwork = network_type === 'private' ? 'private' : 'sus';
+    const cleanCode = schedule_code?.trim() || null;
+
+    // Se já existir registro para o mesmo schedule_code desta criança, atualiza para evitar duplicidade
+    if (cleanCode) {
+      const [existing] = await pool.query(
+        `SELECT id FROM vaccine_doses WHERE profile_id = ? AND schedule_code = ? LIMIT 1`,
+        [profile_id, cleanCode]
+      );
+      if (existing.length > 0) {
+        await pool.query(
+          `UPDATE vaccine_doses
+           SET vaccine_name = ?, dose_label = ?, applied_date = ?, next_due_date = ?, lot_number = ?,
+               manufacturer = ?, network_type = ?, location_name = ?, professional_name = ?,
+               application_site = ?, reactions = ?, attachment_url = ?, notes = ?
+           WHERE id = ?`,
+          [
+            vaccine_name.trim(),
+            dose_label.trim(),
+            cleanApplied,
+            cleanNext,
+            lot_number?.trim() || null,
+            manufacturer?.trim() || null,
+            cleanNetwork,
+            location_name?.trim() || null,
+            professional_name?.trim() || null,
+            application_site?.trim() || null,
+            reactions?.trim() || null,
+            attachment_url?.trim() || null,
+            notes?.trim() || null,
+            existing[0].id,
+          ]
+        );
+        return res.status(200).json({ id: existing[0].id, updated: true });
+      }
+    }
+
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO vaccine_doses (
+        id, profile_id, schedule_code, vaccine_name, dose_label, applied_date, next_due_date,
+        lot_number, manufacturer, network_type, location_name, professional_name,
+        application_site, reactions, attachment_url, notes, recorded_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        profile_id,
+        cleanCode,
+        vaccine_name.trim(),
+        dose_label.trim(),
+        cleanApplied,
+        cleanNext,
+        lot_number?.trim() || null,
+        manufacturer?.trim() || null,
+        cleanNetwork,
+        location_name?.trim() || null,
+        professional_name?.trim() || null,
+        application_site?.trim() || null,
+        reactions?.trim() || null,
+        attachment_url?.trim() || null,
+        notes?.trim() || null,
+        req.userId,
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/vaccines/doses/batch', authenticate, async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    const {
+      profile_id,
+      applied_date,
+      network_type = 'sus',
+      location_name = null,
+      professional_name = null,
+      notes = null,
+      items = [],
+    } = req.body;
+
+    if (!profile_id) return res.status(400).json({ error: 'Selecione a criança.' });
+    const cleanApplied = normDateOnly(applied_date);
+    if (!cleanApplied) return res.status(400).json({ error: 'Informe a data da visita.' });
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Selecione ao menos uma vacina para registrar.' });
+    }
+
+    const cleanNetwork = network_type === 'private' ? 'private' : 'sus';
+    await conn.beginTransaction();
+
+    let saved = 0;
+    for (const item of items) {
+      if (!item?.vaccine_name?.trim() || !item?.dose_label?.trim()) continue;
+      const cleanCode = item.schedule_code?.trim() || null;
+
+      if (cleanCode) {
+        const [existing] = await conn.query(
+          `SELECT id FROM vaccine_doses WHERE profile_id = ? AND schedule_code = ? LIMIT 1`,
+          [profile_id, cleanCode]
+        );
+        if (existing.length > 0) {
+          await conn.query(
+            `UPDATE vaccine_doses
+             SET vaccine_name = ?, dose_label = ?, applied_date = ?, lot_number = ?, manufacturer = ?,
+                 network_type = ?, location_name = ?, professional_name = ?, application_site = ?, notes = ?
+             WHERE id = ?`,
+            [
+              item.vaccine_name.trim(),
+              item.dose_label.trim(),
+              cleanApplied,
+              item.lot_number?.trim() || null,
+              item.manufacturer?.trim() || null,
+              cleanNetwork,
+              location_name?.trim() || null,
+              professional_name?.trim() || null,
+              item.application_site?.trim() || null,
+              notes?.trim() || null,
+              existing[0].id,
+            ]
+          );
+          saved++;
+          continue;
+        }
+      }
+
+      await conn.query(
+        `INSERT INTO vaccine_doses (
+          id, profile_id, schedule_code, vaccine_name, dose_label, applied_date,
+          lot_number, manufacturer, network_type, location_name, professional_name,
+          application_site, notes, recorded_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          uuid(),
+          profile_id,
+          cleanCode,
+          item.vaccine_name.trim(),
+          item.dose_label.trim(),
+          cleanApplied,
+          item.lot_number?.trim() || null,
+          item.manufacturer?.trim() || null,
+          cleanNetwork,
+          location_name?.trim() || null,
+          professional_name?.trim() || null,
+          item.application_site?.trim() || null,
+          notes?.trim() || null,
+          req.userId,
+        ]
+      );
+      saved++;
+    }
+
+    await conn.commit();
+    res.status(201).json({ ok: true, saved });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    res.status(500).json({ error: err.message });
+  } finally {
+    conn.release();
+  }
+});
+
+app.put('/api/vaccines/doses/:id', authenticate, async (req, res) => {
+  try {
+    const {
+      vaccine_name,
+      dose_label,
+      applied_date,
+      next_due_date = null,
+      lot_number = null,
+      manufacturer = null,
+      network_type = 'sus',
+      location_name = null,
+      professional_name = null,
+      application_site = null,
+      reactions = null,
+      attachment_url = null,
+      notes = null,
+    } = req.body;
+
+    if (!vaccine_name?.trim()) return res.status(400).json({ error: 'Informe o nome da vacina.' });
+    if (!dose_label?.trim()) return res.status(400).json({ error: 'Informe a dose.' });
+    const cleanApplied = normDateOnly(applied_date);
+    if (!cleanApplied) return res.status(400).json({ error: 'Informe uma data de aplicação válida.' });
+
+    const cleanNext = normDateOnly(next_due_date);
+    const cleanNetwork = network_type === 'private' ? 'private' : 'sus';
+
+    await pool.query(
+      `UPDATE vaccine_doses
+       SET vaccine_name = ?, dose_label = ?, applied_date = ?, next_due_date = ?, lot_number = ?,
+           manufacturer = ?, network_type = ?, location_name = ?, professional_name = ?,
+           application_site = ?, reactions = ?, attachment_url = ?, notes = ?
+       WHERE id = ?`,
+      [
+        vaccine_name.trim(),
+        dose_label.trim(),
+        cleanApplied,
+        cleanNext,
+        lot_number?.trim() || null,
+        manufacturer?.trim() || null,
+        cleanNetwork,
+        location_name?.trim() || null,
+        professional_name?.trim() || null,
+        application_site?.trim() || null,
+        reactions?.trim() || null,
+        attachment_url?.trim() || null,
+        notes?.trim() || null,
+        req.params.id,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/vaccines/doses/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM vaccine_doses WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/vaccines/schedule-calendar', authenticate, async (req, res) => {
+  try {
+    const { title, date, description = null, location = 'UBS / Posto de Saúde' } = req.body;
+    const cleanDate = normDateOnly(date);
+    if (!title?.trim() || !cleanDate) {
+      return res.status(400).json({ error: 'Informe título e data para agendar.' });
+    }
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO calendar_events (id, title, description, location, start_at, end_at, all_day, category, color, owner_id, visibility, participants)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 'Saúde', '#0d9488', ?, 'family', '[]')`,
+      [id, title.trim(), description, location, `${cleanDate} 09:00:00`, `${cleanDate} 10:00:00`, req.userId]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 // Servir frontend buildado em produção
 const distPath = path.join(__dirname, 'dist');

@@ -31,6 +31,7 @@ import {
   Bot,
   HeartHandshake,
   Sparkles,
+  Syringe,
   LucideIcon,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
@@ -173,6 +174,14 @@ const NAV_SECTIONS: NavSection[] = [
     title: 'Vida & Saúde',
     icon: HeartHandshake,
     items: [
+      {
+        id: 'vacinas',
+        title: 'Carteira de Vacinação',
+        path: '/vacinas',
+        icon: Syringe,
+        iconColor: 'text-cyan-600 dark:text-cyan-400',
+        keywords: 'vacina vacinacao carteira caderneta sus pni crianca doses bcg penta vip rotavirus meningite febre amarela triplice viral calendario saude',
+      },
       {
         id: 'cofre',
         title: 'Saúde, Febre & Cofre',
