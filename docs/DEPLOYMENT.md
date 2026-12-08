@@ -4,7 +4,7 @@ Este guia garante **isolamento 100% seguro** em relação ao **Enf+ (`nursing_in
 
 ## 🧱 Mapa de Isolamento na VPS
 
-| Recurso | Enf+ (Produção — NÃO TOCAR) | CasaPlan (Novo — Isolado) |
+| Recurso | Enf+ (Produção — NÃO TOCAR) | CasaPlan |
 | :--- | :--- | :--- |
 | Pasta na VPS | Pasta atual do Enf+ | `/var/www/casaplan` |
 | Banco MySQL | `nursing_insight_pro` | `gestao_familiar` |
