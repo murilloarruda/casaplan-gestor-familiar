@@ -784,7 +784,8 @@ INSERT IGNORE INTO family_settings (setting_key, setting_value) VALUES
   ('proactive_last_morning_date', ''),
   ('proactive_last_alerts_date', ''),
   ('auto_backup_enabled', '1'),
-  ('auto_backup_last_date', '');
+  ('auto_backup_last_date', ''),
+  ('finance_default_split', 'proportional');
 
 -- ==============================================================================
 -- FASE 11: HUB PESSOAL DE SAÚDE POR MEMBRO (LINHA DO TEMPO, EXAMES/LAUDOS,

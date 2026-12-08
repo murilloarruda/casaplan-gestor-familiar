@@ -2418,6 +2418,15 @@ app.patch('/api/shopping/:id', authenticate, async (req, res) => {
   }
 });
 
+app.delete('/api/shopping/checked', authenticate, async (_req, res) => {
+  try {
+    const [result] = await pool.query(`DELETE FROM shopping_items WHERE is_checked = 1`);
+    res.json({ ok: true, deleted: result.affectedRows || 0 });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.delete('/api/shopping/:id', authenticate, async (req, res) => {
   try {
     await pool.query(`DELETE FROM shopping_items WHERE id = ?`, [req.params.id]);
@@ -2548,6 +2557,28 @@ app.post('/api/notes', authenticate, async (req, res) => {
   }
 });
 
+app.put('/api/notes/:id', authenticate, async (req, res) => {
+  try {
+    const { content, color, is_pinned } = req.body;
+    await pool.query(
+      `UPDATE family_notes
+       SET content = COALESCE(?, content),
+           color = COALESCE(?, color),
+           is_pinned = COALESCE(?, is_pinned)
+       WHERE id = ?`,
+      [
+        content?.trim() || null,
+        color || null,
+        is_pinned !== undefined ? (is_pinned ? 1 : 0) : null,
+        req.params.id,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.delete('/api/notes/:id', authenticate, async (req, res) => {
   try {
     await pool.query(`DELETE FROM family_notes WHERE id = ?`, [req.params.id]);
@@ -2577,6 +2608,20 @@ app.post('/api/contacts', authenticate, async (req, res) => {
       [id, name.trim(), category, phone.trim(), notes || null]
     );
     res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/contacts/:id', authenticate, async (req, res) => {
+  try {
+    const { name, category = 'Casa', phone, notes = null } = req.body;
+    if (!name?.trim() || !phone?.trim()) return res.status(400).json({ error: 'Nome e telefone são obrigatórios.' });
+    await pool.query(
+      `UPDATE useful_contacts SET name = ?, category = ?, phone = ?, notes = ? WHERE id = ?`,
+      [name.trim(), category, phone.trim(), notes?.trim() || null, req.params.id]
+    );
+    res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -2828,6 +2873,22 @@ app.post('/api/vault', authenticate, async (req, res) => {
   }
 });
 
+app.put('/api/vault/:id', authenticate, async (req, res) => {
+  try {
+    const { title, category = 'Documento', file_url, notes = null, warranty_expiry = null, visibility = 'family' } = req.body;
+    if (!title?.trim()) return res.status(400).json({ error: 'Título é obrigatório.' });
+    await pool.query(
+      `UPDATE vault_documents
+       SET title = ?, category = ?, file_url = COALESCE(?, file_url), notes = ?, warranty_expiry = ?, visibility = ?
+       WHERE id = ?`,
+      [title.trim(), category, file_url !== undefined ? (file_url || null) : null, notes?.trim() || null, warranty_expiry || null, visibility, req.params.id]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.delete('/api/vault/:id', authenticate, async (req, res) => {
   try {
     await pool.query(`DELETE FROM vault_documents WHERE id = ?`, [req.params.id]);
@@ -2858,6 +2919,88 @@ app.post('/api/maintenance', authenticate, async (req, res) => {
       [id, asset_name.trim(), asset_type, service_title.trim(), last_done_date || null, next_due_date || null, current_km || null, next_due_km || null, Number(estimated_cost || 0), notes || null]
     );
     res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/maintenance/:id', authenticate, async (req, res) => {
+  try {
+    const { asset_name, asset_type = 'vehicle', service_title, last_done_date, next_due_date, current_km, next_due_km, estimated_cost = 0, notes } = req.body;
+    if (!asset_name?.trim() || !service_title?.trim()) return res.status(400).json({ error: 'Bem/Veículo e serviço são obrigatórios.' });
+    await pool.query(
+      `UPDATE maintenance_items
+       SET asset_name = ?, asset_type = ?, service_title = ?, last_done_date = ?, next_due_date = ?,
+           current_km = ?, next_due_km = ?, estimated_cost = ?, notes = ?
+       WHERE id = ?`,
+      [
+        asset_name.trim(), asset_type, service_title.trim(),
+        last_done_date || null, next_due_date || null,
+        current_km !== '' && current_km !== null && current_km !== undefined ? Number(current_km) : null,
+        next_due_km !== '' && next_due_km !== null && next_due_km !== undefined ? Number(next_due_km) : null,
+        Number(estimated_cost || 0), notes?.trim() || null, req.params.id,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/maintenance/:id/done', authenticate, async (req, res) => {
+  try {
+    const [[item]] = await pool.query(`SELECT * FROM maintenance_items WHERE id = ?`, [req.params.id]);
+    if (!item) return res.status(404).json({ error: 'Manutenção não encontrada.' });
+    const today = formatDateOnly(new Date());
+    const {
+      done_date = today,
+      next_months = 6,
+      next_due_date = null,
+      current_km = null,
+      next_due_km = null,
+      actual_cost = 0,
+      launch_expense = false,
+    } = req.body;
+
+    const cleanDone = normDateOnly(done_date) || today;
+    const computedNext = normDateOnly(next_due_date) || addMonths(cleanDone, Math.max(1, parseInt(next_months || 6, 10)));
+    const newCurKm = current_km !== '' && current_km !== null && current_km !== undefined ? Number(current_km) : item.current_km;
+    const newNextKm = next_due_km !== '' && next_due_km !== null && next_due_km !== undefined
+      ? Number(next_due_km)
+      : (newCurKm && item.asset_type === 'vehicle' ? Number(newCurKm) + 10000 : item.next_due_km);
+
+    await pool.query(
+      `UPDATE maintenance_items
+       SET last_done_date = ?, next_due_date = ?, current_km = ?, next_due_km = ?
+       WHERE id = ?`,
+      [cleanDone, computedNext, newCurKm || null, newNextKm || null, req.params.id]
+    );
+
+    let transactionId = null;
+    const costVal = Number(actual_cost || 0);
+    if (launch_expense && costVal > 0) {
+      const [[ruleRow]] = await pool.query(
+        `SELECT setting_value FROM family_settings WHERE setting_key = 'finance_default_split' LIMIT 1`
+      ).catch(() => [[null]]);
+      const splitMode = ruleRow?.setting_value === 'equal' ? 'equal' : 'proportional';
+      transactionId = uuid();
+      await pool.query(
+        `INSERT INTO transactions (
+          id, title, type, amount, due_date, paid_date, status, payment_method, owner_id, paid_by_id, visibility, split_type
+        ) VALUES (?, ?, 'expense', ?, ?, ?, 'paid', 'pix', ?, ?, 'family', ?)`,
+        [transactionId, `${item.asset_name}: ${item.service_title}`, costVal, cleanDone, cleanDone, req.userId, req.userId, splitMode]
+      );
+      const splits = await computeSplits(costVal, splitMode, [], []);
+      for (const s of splits) {
+        await pool.query(
+          `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount, is_settled)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [uuid(), transactionId, s.member_id, s.share_percentage, s.share_amount, s.member_id === req.userId ? 1 : 0]
+        );
+      }
+    }
+
+    res.json({ ok: true, last_done_date: cleanDone, next_due_date: computedNext, transactionId });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -3940,6 +4083,20 @@ app.post('/api/recipes', authenticate, async (req, res) => {
       [id, title.trim(), category, prep_time || null, servings || null, ingredients.trim(), instructions || null, req.userId]
     );
     res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/recipes/:id', authenticate, async (req, res) => {
+  try {
+    const { title, category = 'Prato Principal', prep_time = null, servings = null, ingredients, instructions = null } = req.body;
+    if (!title?.trim() || !ingredients?.trim()) return res.status(400).json({ error: 'Título e ingredientes são obrigatórios.' });
+    await pool.query(
+      `UPDATE recipes SET title = ?, category = ?, prep_time = ?, servings = ?, ingredients = ?, instructions = ? WHERE id = ?`,
+      [title.trim(), category, prep_time || null, servings || null, ingredients.trim(), instructions || null, req.params.id]
+    );
+    res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

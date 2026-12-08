@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, FolderKanban, CheckCircle2, Circle, Trash2, Calendar, Wallet } from 'lucide-react';
+import { Plus, FolderKanban, CheckCircle2, Circle, Trash2, Calendar, Wallet, Pencil, Receipt } from 'lucide-react';
 import { api, Project } from '@/lib/api';
 import { formatCurrency, formatDateBR } from '@/lib/format';
 import { toast } from 'sonner';
@@ -29,6 +29,9 @@ export default function ProjectsPage({ embedded = false }: { embedded?: boolean 
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
   const [open, setOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [expenseProject, setExpenseProject] = useState<Project | null>(null);
+  const [expForm, setExpForm] = useState({ title: '', amount: '', due_date: new Date().toISOString().slice(0, 10), split_type: 'proportional' });
   const [milestoneInputs, setMilestoneInputs] = useState<Record<string, string>>({});
 
   const [form, setForm] = useState({
@@ -49,16 +52,77 @@ export default function ProjectsPage({ embedded = false }: { embedded?: boolean 
 
   const projects = data?.projects || [];
 
-  const createProjectMutation = useMutation({
-    mutationFn: () => api.post('/api/projects', { ...form, budget: Number(form.budget || 0) }),
+  const saveProjectMutation = useMutation({
+    mutationFn: () => {
+      const payload = { ...form, budget: Number(form.budget || 0) };
+      return editingId ? api.put(`/api/projects/${editingId}`, payload) : api.post('/api/projects', payload);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['projects'] });
-      toast.success('Projeto criado!');
+      toast.success(editingId ? 'Projeto atualizado!' : 'Projeto criado!');
       setOpen(false);
+      setEditingId(null);
       setForm({ ...form, title: '', description: '', budget: '', target_date: '' });
     },
     onError: (err: any) => toast.error(err.message),
   });
+
+  const addProjectExpenseMutation = useMutation({
+    mutationFn: () => {
+      if (!expenseProject) return Promise.resolve();
+      return api.post('/api/transactions', {
+        title: expForm.title.trim(),
+        type: 'expense',
+        amount: Number(String(expForm.amount).replace(',', '.')),
+        due_date: expForm.due_date,
+        status: 'paid',
+        payment_method: 'pix',
+        project_id: expenseProject.id,
+        visibility: 'family',
+        split_type: expForm.split_type,
+      });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['projects'] });
+      queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      queryClient.invalidateQueries({ queryKey: ['transactions-hub'] });
+      queryClient.invalidateQueries({ queryKey: ['finance-summary'] });
+      toast.success('Gasto lançado no projeto e no Financeiro!');
+      setExpenseProject(null);
+      setExpForm({ title: '', amount: '', due_date: new Date().toISOString().slice(0, 10), split_type: 'proportional' });
+    },
+    onError: (err: any) => toast.error(err.message),
+  });
+
+  const openNewProject = () => {
+    setEditingId(null);
+    setForm({
+      title: '',
+      description: '',
+      status: 'active',
+      budget: '',
+      start_date: new Date().toISOString().slice(0, 10),
+      target_date: '',
+      visibility: 'family',
+      color: '#0f766e',
+    });
+    setOpen(true);
+  };
+
+  const openEditProject = (p: Project) => {
+    setEditingId(p.id);
+    setForm({
+      title: p.title,
+      description: p.description || '',
+      status: p.status,
+      budget: p.budget ? String(p.budget) : '',
+      start_date: p.start_date || new Date().toISOString().slice(0, 10),
+      target_date: p.target_date || '',
+      visibility: p.visibility === 'private' ? 'private' : 'family',
+      color: p.color || '#0f766e',
+    });
+    setOpen(true);
+  };
 
   const deleteProjectMutation = useMutation({
     mutationFn: (id: string) => api.delete(`/api/projects/${id}`),
@@ -95,14 +159,14 @@ export default function ProjectsPage({ embedded = false }: { embedded?: boolean 
           title="Projetos da Família"
           subtitle="Planeje reformas, viagens e objetivos com checklist de etapas e orçamento integrado às finanças"
           actions={
-            <Button size="sm" onClick={() => setOpen(true)} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
+            <Button size="sm" onClick={openNewProject} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5 font-bold">
               <Plus className="w-4 h-4" /> Novo Projeto
             </Button>
           }
         />
       ) : (
         <div className="flex justify-end mb-4">
-          <Button size="sm" onClick={() => setOpen(true)} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
+          <Button size="sm" onClick={openNewProject} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5 font-bold">
             <Plus className="w-4 h-4" /> Novo Projeto
           </Button>
         </div>
@@ -141,9 +205,35 @@ export default function ProjectsPage({ embedded = false }: { embedded?: boolean 
                         <Button
                           variant="ghost"
                           size="icon"
+                          className="h-8 w-8 text-muted-foreground hover:text-teal-600"
+                          title="Lançar gasto neste projeto"
+                          onClick={() => {
+                            setExpenseProject(p);
+                            setExpForm({
+                              title: `${p.title} — `,
+                              amount: '',
+                              due_date: new Date().toISOString().slice(0, 10),
+                              split_type: 'proportional',
+                            });
+                          }}
+                        >
+                          <Receipt className="w-3.5 h-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 text-muted-foreground"
+                          title="Editar projeto"
+                          onClick={() => openEditProject(p)}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
                           className="h-8 w-8 text-destructive"
                           onClick={async () => {
-                            if (await confirmDialog({ title: `Excluir projeto "${p.title}"?`, confirmText: 'Excluir' })) deleteProjectMutation.mutate(p.id);
+                            if (await confirmDialog({ title: `Excluir projeto "${p.title}"?`, confirmText: 'Excluir', variant: 'destructive' })) deleteProjectMutation.mutate(p.id);
                           }}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -236,16 +326,16 @@ export default function ProjectsPage({ embedded = false }: { embedded?: boolean 
         )}
       </div>
 
-      {/* Modal Novo Projeto */}
+      {/* Modal Novo / Editar Projeto */}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Novo Projeto Familiar</DialogTitle>
+            <DialogTitle>{editingId ? 'Editar Projeto Familiar' : 'Novo Projeto Familiar'}</DialogTitle>
           </DialogHeader>
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              createProjectMutation.mutate();
+              saveProjectMutation.mutate();
             }}
             className="space-y-4"
           >
@@ -287,7 +377,57 @@ export default function ProjectsPage({ embedded = false }: { embedded?: boolean 
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setOpen(false)}>Cancelar</Button>
-              <Button type="submit" className="bg-teal-600 hover:bg-teal-700 text-white">Criar Projeto</Button>
+              <Button type="submit" className="bg-teal-600 hover:bg-teal-700 text-white font-bold" disabled={saveProjectMutation.isPending}>
+                {editingId ? 'Salvar Alterações' : 'Criar Projeto'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Lançar Gasto Direto no Projeto */}
+      <Dialog open={Boolean(expenseProject)} onOpenChange={(o) => !o && setExpenseProject(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Lançar Gasto — {expenseProject?.title}</DialogTitle>
+          </DialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              addProjectExpenseMutation.mutate();
+            }}
+            className="space-y-3.5"
+          >
+            <div className="space-y-1">
+              <Label>Descrição do Gasto *</Label>
+              <Input value={expForm.title} onChange={(e) => setExpForm({ ...expForm, title: e.target.value })} required />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label>Valor (R$) *</Label>
+                <Input type="number" step="0.01" min="0.01" value={expForm.amount} onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })} required />
+              </div>
+              <div className="space-y-1">
+                <Label>Data</Label>
+                <Input type="date" value={expForm.due_date} onChange={(e) => setExpForm({ ...expForm, due_date: e.target.value })} required />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label>Rateio Familiar</Label>
+              <Select value={expForm.split_type} onValueChange={(v) => setExpForm({ ...expForm, split_type: v })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="proportional">Proporcional à Renda</SelectItem>
+                  <SelectItem value="equal">Igualitário (50/50)</SelectItem>
+                  <SelectItem value="none">Sem rateio</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setExpenseProject(null)}>Cancelar</Button>
+              <Button type="submit" className="bg-teal-600 hover:bg-teal-700 text-white font-bold" disabled={addProjectExpenseMutation.isPending}>
+                Lançar no Projeto
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>

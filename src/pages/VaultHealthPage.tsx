@@ -18,11 +18,16 @@ import {
   Copy,
   MessageCircle,
   Syringe,
+  Pencil,
+  Search,
+  CheckCircle2,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatCurrency, formatDateBR, formatDateTimeBR } from '@/lib/format';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
+import { useConfirm } from '@/components/ConfirmDialog';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -52,14 +57,23 @@ export default function VaultHealthPage({
   embeddedSection?: 'vault' | 'maintenance' | 'health' | 'fever';
 } = {}) {
   const queryClient = useQueryClient();
+  const confirmDialog = useConfirm();
   const [searchParams] = useSearchParams();
   const initialTab = embeddedSection || searchParams.get('tab') || 'vault';
 
   const [vaultOpen, setVaultOpen] = useState(false);
+  const [editingVaultId, setEditingVaultId] = useState<string | null>(null);
+  const [vaultSearch, setVaultSearch] = useState('');
+  const [vaultCatFilter, setVaultCatFilter] = useState('all');
   const [vaultForm, setVaultForm] = useState({ title: '', category: 'Garantia', file_url: '', warranty_expiry: '', notes: '', visibility: 'family' });
   const [uploading, setUploading] = useState(false);
 
   const [maintOpen, setMaintOpen] = useState(false);
+  const [editingMaintId, setEditingMaintId] = useState<string | null>(null);
+  const [maintSearch, setMaintSearch] = useState('');
+  const [maintTypeFilter, setMaintTypeFilter] = useState('all');
+  const [doneMaintItem, setDoneMaintItem] = useState<any | null>(null);
+  const [doneForm, setDoneForm] = useState({ next_months: '6', current_km: '', actual_cost: '', launch_expense: false });
   const [maintForm, setMaintForm] = useState({
     asset_name: '', asset_type: 'vehicle', service_title: '', last_done_date: '', next_due_date: '',
     current_km: '', next_due_km: '', estimated_cost: '', notes: '',
@@ -85,12 +99,25 @@ export default function VaultHealthPage({
     notes: '',
   });
 
-  const { data: vaultData } = useQuery({ queryKey: ['vault'], queryFn: () => api.get<{ documents: any[] }>('/api/vault') });
-  const { data: maintData } = useQuery({ queryKey: ['maintenance'], queryFn: () => api.get<{ items: any[] }>('/api/maintenance') });
-  const { data: healthData } = useQuery({ queryKey: ['health-records'], queryFn: () => api.get<{ records: any[] }>('/api/health-records') });
+  const { data: vaultData } = useQuery({
+    queryKey: ['vault'],
+    queryFn: () => api.get<{ documents: any[] }>('/api/vault'),
+    enabled: !embeddedSection || embeddedSection === 'vault',
+  });
+  const { data: maintData } = useQuery({
+    queryKey: ['maintenance'],
+    queryFn: () => api.get<{ items: any[] }>('/api/maintenance'),
+    enabled: !embeddedSection || embeddedSection === 'maintenance',
+  });
+  const { data: healthData } = useQuery({
+    queryKey: ['health-records'],
+    queryFn: () => api.get<{ records: any[] }>('/api/health-records'),
+    enabled: !embeddedSection || embeddedSection === 'health',
+  });
   const { data: feverData } = useQuery({
     queryKey: ['fever-logs'],
     queryFn: () => api.get<{ logs: any[] }>('/api/fever-logs'),
+    enabled: !embeddedSection || embeddedSection === 'fever',
     refetchInterval: 60_000,
   });
 
@@ -176,38 +203,79 @@ export default function VaultHealthPage({
   };
 
   const createVaultMutation = useMutation({
-    mutationFn: () => api.post('/api/vault', vaultForm),
+    mutationFn: () =>
+      editingVaultId
+        ? api.put(`/api/vault/${editingVaultId}`, vaultForm)
+        : api.post('/api/vault', vaultForm),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['vault'] });
-      toast.success('Salvo no Cofre!');
+      toast.success(editingVaultId ? 'Documento atualizado!' : 'Salvo no Cofre!');
       setVaultOpen(false);
+      setEditingVaultId(null);
       setVaultForm({ title: '', category: 'Garantia', file_url: '', warranty_expiry: '', notes: '', visibility: 'family' });
     },
   });
 
   const deleteVaultMutation = useMutation({
     mutationFn: (id: string) => api.delete(`/api/vault/${id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['vault'] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['vault'] });
+      toast.success('Documento removido do cofre.');
+    },
   });
 
   const createMaintMutation = useMutation({
-    mutationFn: () => api.post('/api/maintenance', {
-      ...maintForm,
-      current_km: maintForm.current_km ? Number(maintForm.current_km) : null,
-      next_due_km: maintForm.next_due_km ? Number(maintForm.next_due_km) : null,
-      estimated_cost: Number(maintForm.estimated_cost || 0),
-    }),
+    mutationFn: () => {
+      const payload = {
+        ...maintForm,
+        current_km: maintForm.current_km ? Number(maintForm.current_km) : null,
+        next_due_km: maintForm.next_due_km ? Number(maintForm.next_due_km) : null,
+        estimated_cost: Number(maintForm.estimated_cost || 0),
+      };
+      return editingMaintId
+        ? api.put(`/api/maintenance/${editingMaintId}`, payload)
+        : api.post('/api/maintenance', payload);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['maintenance'] });
-      toast.success('Manutenção registrada!');
+      toast.success(editingMaintId ? 'Manutenção atualizada!' : 'Manutenção registrada!');
       setMaintOpen(false);
+      setEditingMaintId(null);
       setMaintForm({ asset_name: '', asset_type: 'vehicle', service_title: '', last_done_date: '', next_due_date: '', current_km: '', next_due_km: '', estimated_cost: '', notes: '' });
     },
   });
 
+  const markMaintDoneMutation = useMutation({
+    mutationFn: () => {
+      if (!doneMaintItem) return Promise.resolve();
+      return api.patch(`/api/maintenance/${doneMaintItem.id}/done`, {
+        next_months: Number(doneForm.next_months || 6),
+        current_km: doneForm.current_km || null,
+        actual_cost: Number(String(doneForm.actual_cost || '0').replace(',', '.')),
+        launch_expense: doneForm.launch_expense,
+      });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['maintenance'] });
+      queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      queryClient.invalidateQueries({ queryKey: ['transactions-hub'] });
+      queryClient.invalidateQueries({ queryKey: ['finance-summary'] });
+      toast.success(
+        doneForm.launch_expense && Number(doneForm.actual_cost) > 0
+          ? 'Revisão concluída, próxima agendada e gasto lançado no Financeiro!'
+          : 'Revisão marcada como feita hoje e próxima agendada!'
+      );
+      setDoneMaintItem(null);
+    },
+    onError: (err: any) => toast.error(err.message),
+  });
+
   const deleteMaintMutation = useMutation({
     mutationFn: (id: string) => api.delete(`/api/maintenance/${id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['maintenance'] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['maintenance'] });
+      toast.success('Manutenção removida.');
+    },
   });
 
   const createHealthMutation = useMutation({
@@ -251,30 +319,120 @@ export default function VaultHealthPage({
             </TabsList>
           )}
 
-          {/* ABA 1: COFRE & GARANTIAS */}
+          {/* ABA 1: COFRE & GARANTIAS (BUSCA + FILTRO + COPIAR + EDITAR + CONFIRMAÇÃO) */}
           <TabsContent value="vault" className="space-y-4">
-            <div className="flex justify-end">
-              <Button onClick={() => setVaultOpen(true)} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 flex-1">
+                <div className="relative min-w-[200px] max-w-md flex-1">
+                  <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-2.5" />
+                  <Input
+                    value={vaultSearch}
+                    onChange={(e) => setVaultSearch(e.target.value)}
+                    placeholder="Buscar nota fiscal, seguro, senha Wi-Fi, contrato..."
+                    className="pl-9 h-9 text-xs"
+                  />
+                </div>
+                <Select value={vaultCatFilter} onValueChange={setVaultCatFilter}>
+                  <SelectTrigger className="w-36 h-9 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Todas categorias</SelectItem>
+                    <SelectItem value="Garantia">Garantia</SelectItem>
+                    <SelectItem value="Documento">Documento</SelectItem>
+                    <SelectItem value="Contrato">Contrato</SelectItem>
+                    <SelectItem value="Seguro">Seguro</SelectItem>
+                    <SelectItem value="Casa">Casa / Wi-Fi</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <Button
+                onClick={() => {
+                  setEditingVaultId(null);
+                  setVaultForm({ title: '', category: 'Garantia', file_url: '', warranty_expiry: '', notes: '', visibility: 'family' });
+                  setVaultOpen(true);
+                }}
+                className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5 font-bold"
+              >
                 <Plus className="w-4 h-4" /> Guardar Documento / Garantia
               </Button>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {docs.length === 0 ? (
+              {docs.filter((d) => {
+                if (vaultCatFilter !== 'all' && d.category !== vaultCatFilter) return false;
+                if (!vaultSearch.trim()) return true;
+                const q = vaultSearch.toLowerCase();
+                return d.title.toLowerCase().includes(q) || (d.notes || '').toLowerCase().includes(q);
+              }).length === 0 ? (
                 <Card className="col-span-full"><CardContent className="p-10 text-center text-sm text-muted-foreground">Guarde notas fiscais com garantia, contratos, apólices de seguro ou dados do Wi-Fi/condomínio.</CardContent></Card>
               ) : (
-                docs.map((d) => (
-                  <Card key={d.id}>
+                docs
+                  .filter((d) => {
+                    if (vaultCatFilter !== 'all' && d.category !== vaultCatFilter) return false;
+                    if (!vaultSearch.trim()) return true;
+                    const q = vaultSearch.toLowerCase();
+                    return d.title.toLowerCase().includes(q) || (d.notes || '').toLowerCase().includes(q);
+                  })
+                  .map((d) => (
+                  <Card key={d.id} className="border-b-[3px]">
                     <CardContent className="p-4 space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
-                        <div>
+                        <div className="min-w-0">
                           <Badge variant="outline" className="text-[10px] mb-1">{d.category}</Badge>
-                          <p className="font-semibold text-sm">{d.title}</p>
+                          <p className="font-bold text-sm truncate">{d.title}</p>
                         </div>
-                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => deleteVaultMutation.mutate(d.id)}>
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </Button>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          {d.notes && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 text-muted-foreground hover:text-teal-600"
+                              title="Copiar informações"
+                              onClick={() => {
+                                navigator.clipboard.writeText(d.notes);
+                                toast.success('Informação copiada!');
+                              }}
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </Button>
+                          )}
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-muted-foreground"
+                            title="Editar documento"
+                            onClick={() => {
+                              setEditingVaultId(d.id);
+                              setVaultForm({
+                                title: d.title,
+                                category: d.category || 'Garantia',
+                                file_url: d.file_url || '',
+                                warranty_expiry: d.warranty_expiry ? String(d.warranty_expiry).slice(0, 10) : '',
+                                notes: d.notes || '',
+                                visibility: d.visibility || 'family',
+                              });
+                              setVaultOpen(true);
+                            }}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-destructive"
+                            onClick={async () => {
+                              const ok = await confirmDialog({
+                                title: 'Excluir documento do Cofre?',
+                                description: `Remover "${d.title}" permanentemente?`,
+                                confirmText: 'Excluir',
+                                variant: 'destructive',
+                              });
+                              if (ok) deleteVaultMutation.mutate(d.id);
+                            }}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
                       </div>
-                      {d.notes && <p className="text-xs text-muted-foreground whitespace-pre-wrap">{d.notes}</p>}
+                      {d.notes && <p className="text-xs text-muted-foreground whitespace-pre-wrap bg-muted/35 p-2 rounded-lg">{d.notes}</p>}
                       {d.warranty_expiry && (
                         <div className="flex items-center gap-1.5 text-xs">
                           {isExpiringSoon(d.warranty_expiry) && <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />}
@@ -282,7 +440,7 @@ export default function VaultHealthPage({
                         </div>
                       )}
                       {d.file_url && (
-                        <a href={d.file_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-teal-600 hover:underline font-medium">
+                        <a href={d.file_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-teal-600 hover:underline font-bold">
                           <ExternalLink className="w-3.5 h-3.5" /> Abrir anexo
                         </a>
                       )}
@@ -293,36 +451,135 @@ export default function VaultHealthPage({
             </div>
           </TabsContent>
 
-          {/* ABA 2: GARAGEM & MANUTENÇÃO PREVENTIVA */}
+          {/* ABA 2: GARAGEM & MANUTENÇÃO PREVENTIVA (FILTRO + FIZ HOJE + EDITAR + CONFIRMAÇÃO) */}
           <TabsContent value="maintenance" className="space-y-4">
-            <div className="flex justify-end">
-              <Button onClick={() => setMaintOpen(true)} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 flex-1">
+                <div className="relative min-w-[180px] max-w-md flex-1">
+                  <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-2.5" />
+                  <Input
+                    value={maintSearch}
+                    onChange={(e) => setMaintSearch(e.target.value)}
+                    placeholder="Buscar carro, ar-condicionado, troca de óleo..."
+                    className="pl-9 h-9 text-xs"
+                  />
+                </div>
+                <Select value={maintTypeFilter} onValueChange={setMaintTypeFilter}>
+                  <SelectTrigger className="w-36 h-9 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Todos os bens</SelectItem>
+                    <SelectItem value="vehicle">🚗 Veículos</SelectItem>
+                    <SelectItem value="home">🏠 Casa / Imóvel</SelectItem>
+                    <SelectItem value="appliance">❄️ Eletrodomésticos</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <Button
+                onClick={() => {
+                  setEditingMaintId(null);
+                  setMaintForm({ asset_name: '', asset_type: 'vehicle', service_title: '', last_done_date: '', next_due_date: '', current_km: '', next_due_km: '', estimated_cost: '', notes: '' });
+                  setMaintOpen(true);
+                }}
+                className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5 font-bold"
+              >
                 <Plus className="w-4 h-4" /> Nova Manutenção
               </Button>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {maintItems.length === 0 ? (
+              {maintItems.filter((m) => {
+                if (maintTypeFilter !== 'all' && m.asset_type !== maintTypeFilter) return false;
+                if (!maintSearch.trim()) return true;
+                const q = maintSearch.toLowerCase();
+                return m.asset_name.toLowerCase().includes(q) || m.service_title.toLowerCase().includes(q);
+              }).length === 0 ? (
                 <Card className="col-span-full"><CardContent className="p-10 text-center text-sm text-muted-foreground">Controle troca de óleo, IPVA, seguro do carro, limpeza do ar-condicionado e revisões da casa.</CardContent></Card>
               ) : (
-                maintItems.map((m) => (
-                  <Card key={m.id} className={isExpiringSoon(m.next_due_date) ? 'border-amber-500/50' : ''}>
-                    <CardContent className="p-4 space-y-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <Badge variant="secondary" className="text-[10px] gap-1 mb-1">
-                            {m.asset_type === 'vehicle' ? <Car className="w-3 h-3" /> : <Wrench className="w-3 h-3" />}
-                            {m.asset_name}
-                          </Badge>
-                          <p className="font-semibold text-sm">{m.service_title}</p>
+                maintItems
+                  .filter((m) => {
+                    if (maintTypeFilter !== 'all' && m.asset_type !== maintTypeFilter) return false;
+                    if (!maintSearch.trim()) return true;
+                    const q = maintSearch.toLowerCase();
+                    return m.asset_name.toLowerCase().includes(q) || m.service_title.toLowerCase().includes(q);
+                  })
+                  .map((m) => (
+                  <Card key={m.id} className={`border-b-[3px] flex flex-col justify-between ${isExpiringSoon(m.next_due_date) ? 'border-amber-500/60 bg-amber-500/[0.03]' : ''}`}>
+                    <CardContent className="p-4 space-y-2.5 flex-1 flex flex-col justify-between">
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <Badge variant="secondary" className="text-[10px] gap-1 mb-1">
+                              {m.asset_type === 'vehicle' ? <Car className="w-3 h-3" /> : <Wrench className="w-3 h-3" />}
+                              {m.asset_name}
+                            </Badge>
+                            <p className="font-bold text-sm">{m.service_title}</p>
+                          </div>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 text-muted-foreground"
+                              title="Editar manutenção"
+                              onClick={() => {
+                                setEditingMaintId(m.id);
+                                setMaintForm({
+                                  asset_name: m.asset_name,
+                                  asset_type: m.asset_type || 'vehicle',
+                                  service_title: m.service_title,
+                                  last_done_date: m.last_done_date ? String(m.last_done_date).slice(0, 10) : '',
+                                  next_due_date: m.next_due_date ? String(m.next_due_date).slice(0, 10) : '',
+                                  current_km: m.current_km ? String(m.current_km) : '',
+                                  next_due_km: m.next_due_km ? String(m.next_due_km) : '',
+                                  estimated_cost: m.estimated_cost ? String(m.estimated_cost) : '',
+                                  notes: m.notes || '',
+                                });
+                                setMaintOpen(true);
+                              }}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 text-destructive"
+                              onClick={async () => {
+                                const ok = await confirmDialog({
+                                  title: 'Excluir manutenção?',
+                                  description: `Remover "${m.service_title}" (${m.asset_name})?`,
+                                  confirmText: 'Excluir',
+                                  variant: 'destructive',
+                                });
+                                if (ok) deleteMaintMutation.mutate(m.id);
+                              }}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </Button>
+                          </div>
                         </div>
-                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => deleteMaintMutation.mutate(m.id)}>
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </Button>
+                        <div className="text-xs text-muted-foreground space-y-1">
+                          {m.last_done_date && <p>Última vez: <strong>{formatDateBR(String(m.last_done_date).slice(0, 10))}</strong></p>}
+                          {m.next_due_date && <p>Próxima data: <strong className="text-foreground">{formatDateBR(String(m.next_due_date).slice(0, 10))}</strong></p>}
+                          {m.next_due_km && <p>Próxima revisão KM: <strong className="text-foreground">{Number(m.next_due_km).toLocaleString('pt-BR')} km</strong></p>}
+                          {m.estimated_cost > 0 && <p>Custo estimado: <strong>{formatCurrency(m.estimated_cost)}</strong></p>}
+                        </div>
                       </div>
-                      <div className="text-xs text-muted-foreground space-y-1">
-                        {m.next_due_date && <p>Próxima data: <strong className="text-foreground">{formatDateBR(m.next_due_date)}</strong></p>}
-                        {m.next_due_km && <p>Próxima revisão KM: <strong className="text-foreground">{m.next_due_km.toLocaleString('pt-BR')} km</strong></p>}
-                        {m.estimated_cost > 0 && <p>Custo estimado: <strong>{formatCurrency(m.estimated_cost)}</strong></p>}
+
+                      <div className="pt-2.5 border-t flex items-center justify-between">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs gap-1 font-bold border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                          onClick={() => {
+                            setDoneMaintItem(m);
+                            setDoneForm({
+                              next_months: '6',
+                              current_km: m.current_km ? String(m.current_km) : '',
+                              actual_cost: m.estimated_cost ? String(m.estimated_cost) : '',
+                              launch_expense: false,
+                            });
+                          }}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Fiz hoje ✓
+                        </Button>
                       </div>
                     </CardContent>
                   </Card>
@@ -540,7 +797,7 @@ export default function VaultHealthPage({
       {/* Modal Cofre */}
       <Dialog open={vaultOpen} onOpenChange={setVaultOpen}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Guardar no Cofre Familiar</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>{editingVaultId ? 'Editar Documento do Cofre' : 'Guardar no Cofre Familiar'}</DialogTitle></DialogHeader>
           <form onSubmit={(e) => { e.preventDefault(); createVaultMutation.mutate(); }} className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
@@ -589,7 +846,7 @@ export default function VaultHealthPage({
       {/* Modal Manutenção */}
       <Dialog open={maintOpen} onOpenChange={setMaintOpen}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Nova Manutenção Preventiva</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>{editingMaintId ? 'Editar Manutenção Preventiva' : 'Nova Manutenção Preventiva'}</DialogTitle></DialogHeader>
           <form onSubmit={(e) => { e.preventDefault(); createMaintMutation.mutate(); }} className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
@@ -631,6 +888,66 @@ export default function VaultHealthPage({
               <Button type="submit" className="bg-teal-600 hover:bg-teal-700 text-white">Salvar</Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Fiz Hoje ✓ (Manutenção) */}
+      <Dialog open={Boolean(doneMaintItem)} onOpenChange={(o) => !o && setDoneMaintItem(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Concluir Revisão — {doneMaintItem?.service_title}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3.5">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label>Agendar próxima em (meses)</Label>
+                <Input
+                  type="number"
+                  min="1"
+                  value={doneForm.next_months}
+                  onChange={(e) => setDoneForm({ ...doneForm, next_months: e.target.value })}
+                />
+              </div>
+              {doneMaintItem?.asset_type === 'vehicle' && (
+                <div className="space-y-1">
+                  <Label>KM atual do veículo</Label>
+                  <Input
+                    type="number"
+                    placeholder="Ex: 52000"
+                    value={doneForm.current_km}
+                    onChange={(e) => setDoneForm({ ...doneForm, current_km: e.target.value })}
+                  />
+                </div>
+              )}
+            </div>
+            <div className="space-y-1">
+              <Label>Valor pago (R$, opcional)</Label>
+              <Input
+                type="number"
+                step="0.01"
+                placeholder="Ex: 380,00"
+                value={doneForm.actual_cost}
+                onChange={(e) => setDoneForm({ ...doneForm, actual_cost: e.target.value })}
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer p-2.5 rounded-xl border bg-muted/30">
+              <Checkbox
+                checked={doneForm.launch_expense}
+                onCheckedChange={(v) => setDoneForm({ ...doneForm, launch_expense: Boolean(v) })}
+              />
+              <span>Lançar este valor automaticamente no Financeiro (conta compartilhada)</span>
+            </label>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDoneMaintItem(null)}>Cancelar</Button>
+            <Button
+              disabled={markMaintDoneMutation.isPending}
+              onClick={() => markMaintDoneMutation.mutate()}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1.5"
+            >
+              <CheckCircle2 className="w-4 h-4" /> Confirmar Revisão
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

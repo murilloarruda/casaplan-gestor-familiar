@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { api, Category, CreditCard, Member, Project, Transaction } from '@/lib/api';
 import { formatCurrency, formatDateBR, formatMonthLabel, getCurrentMonth, shiftMonth } from '@/lib/format';
+import { getMemberEffectiveAmount, type FinanceLens } from '@/lib/family-finance';
 import { useAuth } from '@/hooks/useAuth';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
@@ -31,11 +32,22 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 
 const CARD_COLORS = ['#1e293b', '#4c1d95', '#0f766e', '#991b1b', '#1d4ed8', '#b45309'];
 
-export default function CardsPage({ embedded = false }: { embedded?: boolean } = {}) {
+export default function CardsPage({
+  embedded = false,
+  controlledMonth,
+  lens = 'family',
+  defaultSplitMode = 'proportional',
+}: {
+  embedded?: boolean;
+  controlledMonth?: string;
+  lens?: FinanceLens;
+  defaultSplitMode?: 'proportional' | 'equal';
+} = {}) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
-  const [month, setMonth] = useState(getCurrentMonth());
+  const [internalMonth, setInternalMonth] = useState(getCurrentMonth());
+  const month = controlledMonth || internalMonth;
 
   // Modal Novo Cartão
   const [createOpen, setCreateOpen] = useState(false);
@@ -67,7 +79,7 @@ export default function CardsPage({ embedded = false }: { embedded?: boolean } =
     project_id: '',
     owner_id: user?.id || '',
     installment_total: '1',
-    split_type: 'proportional' as 'none' | 'equal' | 'proportional',
+    split_type: defaultSplitMode as 'none' | 'equal' | 'proportional',
     visibility: 'family' as 'family' | 'private',
     description: '',
   });
@@ -93,7 +105,15 @@ export default function CardsPage({ embedded = false }: { embedded?: boolean } =
     queryFn: () => api.get<{ projects: Project[] }>('/api/projects'),
   });
 
-  const cards = data?.cards || [];
+  const allCards = data?.cards || [];
+  const isMemberLens = lens !== 'family' && lens !== 'shared';
+  const cards = isMemberLens
+    ? allCards.filter(
+        (c) =>
+          c.owner_id === lens ||
+          c.items.some((i) => getMemberEffectiveAmount(i, lens) > 0)
+      )
+    : allCards;
   const members = membersData?.members || [];
   const expenseCategories = (catData?.categories || []).filter((c) => c.type === 'expense');
   const projects = projectsData?.projects || [];
@@ -121,6 +141,7 @@ export default function CardsPage({ embedded = false }: { embedded?: boolean } =
       queryClient.invalidateQueries({ queryKey: ['credit-cards'] }),
       queryClient.invalidateQueries({ queryKey: ['credit-cards-select'] }),
       queryClient.invalidateQueries({ queryKey: ['transactions'] }),
+      queryClient.invalidateQueries({ queryKey: ['transactions-hub'] }),
       queryClient.invalidateQueries({ queryKey: ['transactions-splits'] }),
       queryClient.invalidateQueries({ queryKey: ['finance-summary'] }),
       queryClient.invalidateQueries({ queryKey: ['projects'] }),
@@ -254,17 +275,19 @@ export default function CardsPage({ embedded = false }: { embedded?: boolean } =
 
   const headerActions = (
     <div className="flex flex-wrap items-center gap-2">
-      <div className="flex items-center gap-1 bg-muted/60 rounded-lg p-1">
-        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setMonth(shiftMonth(month, -1))}>
-          <ChevronLeft className="w-4 h-4" />
-        </Button>
-        <span className="text-xs font-medium px-2 capitalize min-w-[115px] text-center">
-          {formatMonthLabel(month)}
-        </span>
-        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setMonth(shiftMonth(month, 1))}>
-          <ChevronRight className="w-4 h-4" />
-        </Button>
-      </div>
+      {!controlledMonth && (
+        <div className="flex items-center gap-1 bg-muted/60 rounded-lg p-1">
+          <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setInternalMonth(shiftMonth(month, -1))}>
+            <ChevronLeft className="w-4 h-4" />
+          </Button>
+          <span className="text-xs font-medium px-2 capitalize min-w-[115px] text-center">
+            {formatMonthLabel(month)}
+          </span>
+          <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setInternalMonth(shiftMonth(month, 1))}>
+            <ChevronRight className="w-4 h-4" />
+          </Button>
+        </div>
+      )}
       <Button
         size="sm"
         onClick={() => {

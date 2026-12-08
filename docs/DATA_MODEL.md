@@ -112,3 +112,10 @@ Schema consolidado mantido em [supabase/schema.sql](../supabase/schema.sql).
 | `health_body_goals` | Metas corporais e de treinos por perfil adulto (`height_cm`, `goal_type`: `lose`/`gain`/`maintain`, `start_weight_kg`, `target_weight_kg`, `target_date`, `weekly_workout_goal`, `weekly_minutes_goal`, `notes`). |
 | `health_workouts` | Diário de Atividade Física por perfil (`workout_date`, `activity_type`, `duration_minutes`, `intensity`, `distance_km`, `calories_kcal`, `notes`) com totalizadores semanais e mensais. |
 | `child_growth_logs` (extensão) | Novas colunas opcionais `waist_cm` (cintura) e `body_fat_pct` (% gordura) compartilhadas com pesagens de adultos para cálculo de IMC e atualização automática do último peso no cartão clínico. |
+
+## Configurações Fase 12 — Centro de Equilíbrio Financeiro Familiar
+
+| Chave / Estrutura | Finalidade |
+| :--- | :--- |
+| `family_settings.finance_default_split` | Regra padrão da casa para despesas compartilhadas (`proportional` ou `equal`), aplicada automaticamente ao criar novas contas compartilhadas ou compras no cartão. |
+| `transactions` + `transaction_splits` | Motor de equilíbrio familiar em `/api/finance/summary` e `/api/splits/settle-month`: separa despesas coletivas vs. individuais, calcula sobra livre por membro e compensação líquida Pix somente sobre despesas rateadas já pagas e não quitadas (`is_settled = 0`). |
