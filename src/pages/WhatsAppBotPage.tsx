@@ -36,7 +36,7 @@ const QUICK_EXAMPLES = [
   'Cardápio',
 ];
 
-export default function WhatsAppBotPage() {
+export default function WhatsAppBotPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { isAdmin } = useAuth();
   const queryClient = useQueryClient();
 
@@ -142,13 +142,15 @@ export default function WhatsAppBotPage() {
   const logs = logsData?.logs || [];
 
   return (
-    <div className="min-h-screen">
-      <PageHeader
-        title="Bot de WhatsApp da Casa"
-        subtitle="Um contato inteligente da família para consultar informações e lançar contas, compras, tarefas e recados pelo WhatsApp"
-      />
+    <div className={embedded ? '' : 'min-h-screen'}>
+      {!embedded && (
+        <PageHeader
+          title="Bot de WhatsApp da Casa"
+          subtitle="Um contato inteligente da família para consultar informações e lançar contas, compras, tarefas e recados pelo WhatsApp"
+        />
+      )}
 
-      <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
+      <div className={embedded ? 'space-y-6' : 'max-w-7xl mx-auto p-4 sm:p-6 space-y-6'}>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* COLUNA 1: CONEXÃO QR CODE + CONFIGURAÇÃO IA */}
           <div className="space-y-6">

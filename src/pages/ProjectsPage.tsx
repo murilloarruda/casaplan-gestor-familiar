@@ -25,7 +25,7 @@ const STATUS_LABELS: Record<string, string> = {
   cancelled: 'Cancelado',
 };
 
-export default function ProjectsPage() {
+export default function ProjectsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
   const [open, setOpen] = useState(false);
@@ -89,18 +89,26 @@ export default function ProjectsPage() {
   });
 
   return (
-    <div className="min-h-screen">
-      <PageHeader
-        title="Projetos da Família"
-        subtitle="Planeje reformas, viagens e objetivos com checklist de etapas e orçamento integrado às finanças"
-        actions={
+    <div className={embedded ? '' : 'min-h-screen'}>
+      {!embedded ? (
+        <PageHeader
+          title="Projetos da Família"
+          subtitle="Planeje reformas, viagens e objetivos com checklist de etapas e orçamento integrado às finanças"
+          actions={
+            <Button size="sm" onClick={() => setOpen(true)} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
+              <Plus className="w-4 h-4" /> Novo Projeto
+            </Button>
+          }
+        />
+      ) : (
+        <div className="flex justify-end mb-4">
           <Button size="sm" onClick={() => setOpen(true)} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
             <Plus className="w-4 h-4" /> Novo Projeto
           </Button>
-        }
-      />
+        </div>
+      )}
 
-      <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
+      <div className={embedded ? 'space-y-6' : 'max-w-7xl mx-auto p-4 sm:p-6 space-y-6'}>
         {isLoading ? (
           <CardsGridSkeleton count={2} />
         ) : projects.length === 0 ? (

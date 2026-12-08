@@ -1,6 +1,5 @@
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Home, Wallet, Plus, ShoppingCart, Menu } from 'lucide-react';
-import { useAppSidebar } from '@/contexts/SidebarContext';
+import { Home, ShoppingCart, Plus, HeartPulse, Wallet } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 interface MobileBottomNavProps {
@@ -8,25 +7,26 @@ interface MobileBottomNavProps {
 }
 
 /**
- * Barra de Navegação Inferior Fixa para Mobile (Thumb-Zone Ergonomics — Padrão Enf+).
- * Pilares: Início, Finanças, + Lançar (central), Casa e Menu.
+ * Barra de Navegação Inferior Fixa para Mobile (Thumb-Zone Ergonomics).
+ * 5 Pilares reais da família: Painel, Casa, + Lançar (central), Saúde e Finanças.
  */
 export const MobileBottomNav = ({ onOpenQuickAction }: MobileBottomNavProps) => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { isOpenMobile, toggleSidebar } = useAppSidebar();
 
   const pathname = location.pathname;
-  const isHomeActive = pathname === '/';
-  const isFinanceActive =
-    pathname.startsWith('/financas') ||
-    pathname.startsWith('/cartoes') ||
-    pathname.startsWith('/rateio') ||
-    pathname.startsWith('/planejamento');
+  const isHomeActive = pathname === '/' || pathname.startsWith('/calendario');
   const isCasaActive =
     pathname.startsWith('/casa') ||
     pathname.startsWith('/tarefas') ||
-    pathname.startsWith('/escola');
+    pathname.startsWith('/patrimonio-casa');
+  const isSaudeActive =
+    pathname.startsWith('/saude') ||
+    pathname.startsWith('/escola') ||
+    pathname.startsWith('/viagens-datas');
+  const isFinanceActive =
+    pathname.startsWith('/financas') ||
+    pathname.startsWith('/planejamento');
 
   return (
     <nav
@@ -56,36 +56,6 @@ export const MobileBottomNav = ({ onOpenQuickAction }: MobileBottomNavProps) => 
 
         <button
           type="button"
-          onClick={() => navigate('/financas')}
-          className={cn(
-            'flex flex-col items-center justify-center gap-1 h-12 rounded-xl transition-all active:scale-95 cursor-pointer relative',
-            isFinanceActive
-              ? 'text-teal-700 dark:text-teal-400 font-extrabold'
-              : 'text-muted-foreground hover:text-foreground font-semibold'
-          )}
-        >
-          {isFinanceActive && (
-            <span className="absolute top-0.5 w-6 h-1 rounded-full bg-teal-600 dark:bg-teal-400" />
-          )}
-          <Wallet className={cn('w-5 h-5', isFinanceActive && 'stroke-[2.5px]')} />
-          <span className="text-[10px] leading-none tracking-tight">Finanças</span>
-        </button>
-
-        {/* Botão Central Sólido Estilo Enf+ */}
-        <div className="flex items-center justify-center">
-          <button
-            type="button"
-            onClick={onOpenQuickAction}
-            aria-label="Lançamento rápido"
-            className="flex flex-col items-center justify-center gap-0.5 w-14 h-11 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white shadow-sm shadow-teal-900/20 active:scale-95 transition-all cursor-pointer"
-          >
-            <Plus className="w-4 h-4 stroke-[2.75px]" />
-            <span className="text-[9.5px] font-bold leading-none tracking-tight">Lançar</span>
-          </button>
-        </div>
-
-        <button
-          type="button"
           onClick={() => navigate('/casa')}
           className={cn(
             'flex flex-col items-center justify-center gap-1 h-12 rounded-xl transition-all active:scale-95 cursor-pointer relative',
@@ -101,18 +71,51 @@ export const MobileBottomNav = ({ onOpenQuickAction }: MobileBottomNavProps) => 
           <span className="text-[10px] leading-none tracking-tight">Casa</span>
         </button>
 
+        {/* Botão Central Sólido */}
+        <div className="flex items-center justify-center">
+          <button
+            type="button"
+            onClick={onOpenQuickAction}
+            aria-label="Lançamento rápido"
+            className="flex flex-col items-center justify-center gap-0.5 w-14 h-11 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white shadow-sm shadow-teal-900/20 active:scale-95 transition-all cursor-pointer"
+          >
+            <Plus className="w-4 h-4 stroke-[2.75px]" />
+            <span className="text-[9.5px] font-bold leading-none tracking-tight">Lançar</span>
+          </button>
+        </div>
+
         <button
           type="button"
-          onClick={toggleSidebar}
+          onClick={() => navigate('/saude')}
           className={cn(
             'flex flex-col items-center justify-center gap-1 h-12 rounded-xl transition-all active:scale-95 cursor-pointer relative',
-            isOpenMobile
+            isSaudeActive
+              ? 'text-rose-600 dark:text-rose-400 font-extrabold'
+              : 'text-muted-foreground hover:text-foreground font-semibold'
+          )}
+        >
+          {isSaudeActive && (
+            <span className="absolute top-0.5 w-6 h-1 rounded-full bg-rose-600 dark:bg-rose-400" />
+          )}
+          <HeartPulse className={cn('w-5 h-5', isSaudeActive && 'stroke-[2.5px]')} />
+          <span className="text-[10px] leading-none tracking-tight">Saúde</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigate('/financas')}
+          className={cn(
+            'flex flex-col items-center justify-center gap-1 h-12 rounded-xl transition-all active:scale-95 cursor-pointer relative',
+            isFinanceActive
               ? 'text-teal-700 dark:text-teal-400 font-extrabold'
               : 'text-muted-foreground hover:text-foreground font-semibold'
           )}
         >
-          <Menu className={cn('w-5 h-5', isOpenMobile && 'stroke-[2.5px]')} />
-          <span className="text-[10px] leading-none tracking-tight">Menu</span>
+          {isFinanceActive && (
+            <span className="absolute top-0.5 w-6 h-1 rounded-full bg-teal-600 dark:bg-teal-400" />
+          )}
+          <Wallet className={cn('w-5 h-5', isFinanceActive && 'stroke-[2.5px]')} />
+          <span className="text-[10px] leading-none tracking-tight">Finanças</span>
         </button>
       </div>
     </nav>

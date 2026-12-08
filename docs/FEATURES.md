@@ -52,8 +52,44 @@
     - Cabeçalho contextual com ícone e pílula de categoria, atalho `S.O.S.` e barra inferior mobile de 5 pilares.
     - Hero de Comando Digital no Painel (relógio ao vivo, clima em pod translúcido e telemetria da casa) + cards e botões táteis com relevo 3D (`border-b-[3px]` / `border-b-[4px]`).
 
-24. **Gestor de Carteira de Vacinação (`/vacinas` — Vida & Saúde)**:
-    - Baseado oficialmente no **Calendário Nacional de Vacinação da Criança (PNI — Ministério da Saúde)**, cobrindo todos os marcos etários (`Ao nascer`, `2m`, `3m`, `4m`, `5m`, `6m`, `7m`, `9m`, `12m`, `15m`, `4 anos` e transição `9 a 14 anos` com HPV dose única, Dengue e Meningo ACWY).
-    - **Cálculo e Recálculo Automático de Próximas Datas**: calcula a data prevista de cada vacina a partir da data de nascimento e recalcula dinamicamente as doses subsequentes/reforços quando uma dose anterior atrasa, respeitando os intervalos do PNI e agrupando automaticamente as próximas idas à UBS.
-    - **Registro Completo & Visita em Lote**: cadastro individual ou em lote (múltiplas vacinas da mesma visita) com data, lote, fabricante/laboratório, rede (`SUS` / `Rede Privada`), UBS/clínica, profissional, local de aplicação, reações pós-vacinais e anexo de foto do carimbo/etiqueta, além de suporte a vacinas extras/particulares (Meningo B, Hexavalente, Gripe anual, etc.).
-    - **Visual de Caderneta Digital & Integrações**: progresso circular de cobertura por idade, 4 visões (Próximas & Agenda, Caderneta PNI, Esquemas por Vacina e Histórico & Extras), agendamento em 1 clique na Agenda do CasaPlan e Google Calendar, cópia de resumo para WhatsApp/pediatra, impressão da caderneta e indexação na Busca Global (`Ctrl+K`) e Backup/Restore.
+24. **Gestor de Carteira de Vacinação (`/saude?tab=vacinas` — Filhos & Saúde)**:
+    - Baseado oficialmente no **Calendário Nacional de Vacinação da Criança (PNI — Ministério da Saúde)** e alinhado às diretrizes da **Rede Privada (SBIm / SBP)**, cobrindo todos os marcos etários (`Ao nascer`, `2m`, `3m`, `4m`, `5m`, `6m`, `7m`, `9m`, `12m`, `15m`, `4 anos` e `9 a 14 anos`) com suporte às diferenças reais entre SUS e clínicas particulares (Hexavalente Acelular, Pentavalente Acelular, DTPa-VIP, Pneumocócica 15/20 em esquema 3+1, Rotavírus Pentavalente RV5 em 3 doses, Meningocócica ACWY/B, Hepatite A 2 doses, Influenza 4V, HPV9 e Nirsevimabe) e reconhecimento automático de equivalências clínicas.
+    - **Modal Inteligente "Registrar Vacina"**: seletor de **Rede** (`SUS` / `Rede Privada`), seletor inteligente de **Vacina** que habilita o segundo seletor dinâmico de **Dose** conforme o esquema oficial, atalhos rápidos de **Fabricante** e card inteligente de **Próxima dose / reforço** que calcula automaticamente a data futura e a inclui na agenda de `/saude?tab=vacinas`.
+    - **Impressão em 1 Folha A4 (Modelo Caderneta do Posto)**: tabela matricial compacta (`Vacina × 1ª/Única | 2ª | 3ª | 1º Reforço | 2º Reforço`) com bloco de vacinas adicionais e próximas datas previstas otimizada via `@media print` para caber em 1 única folha.
+    - **Integrações**: agendamento em 1 clique na Agenda do CasaPlan e Google Calendar, cópia de resumo para WhatsApp/pediatra, anexo de foto do carimbo/etiqueta, Busca Global (`Ctrl+K`) e Backup/Restore.
+
+25. **Reorganização UX & Hubs Unificados (Menu Enxuto de 10 Itens + Barra Mobile 5 Pilares)**:
+    - Menu lateral simplificado em **4 seções claras** (*Dia a Dia*, *Casa*, *Filhos & Saúde* e *Financeiro*) com atalho discreto de **Configurações (Membros • Bot)** no rodapé e atalhos diretos na busca rápida para qualquer sub-aba.
+    - **Saúde (`/saude`, sem PIN)**: reúne Vacinas, Febre & Remédios, Exames/Medicações/Pets e Cartão S.O.S. em abas rápidas — sem bloqueio de PIN em emergências ou madrugada.
+    - **Casa (`/casa`, `/tarefas`, `/patrimonio-casa`)**: separa *Mercado & Cozinha* (Compras, Cardápio e Receitas), *Tarefas & Família* (Tarefas, Mural, Pontos/Enquetes e Contatos) e *Casa, Carro & Cofre* (Projetos, Garagem e Cofre com PIN isolado na aba Cofre).
+    - **Financeiro (`/financas`, `/planejamento`)**: consolida Contas & Salários, Cartões & Faturas e Rateio no mesmo hub mensal.
+    - **Barra Mobile (`MobileBottomNav`)**: 5 pilares diretos (`Painel` · `Casa` · `+ Lançar` · `Saúde` · `Finanças`) + botão `Menu` fixo no cabeçalho.
+
+26. **Fase 10 — Ecossistema Proativo & Completo**:
+    - **Agendador Proativo no WhatsApp**: envia automaticamente o **Bom Dia** no horário configurado (mochila escolar, contas do dia, tarefas), **lembrete exato da próxima dose de remédio** do Diário de Febre e **alertas diários** de vacinas e validade da Farmacinha.
+    - **Novos Comandos no Bot WhatsApp**: `"febre Laura 38.2 dipirona 10 gotas 6h"`, `"vacinas"`, `"farmacinha"` e `"semana"` (Semáforo Semanal).
+    - **Briefing Falado & Pulso de Saúde no Painel (`/`)**: botão **Ouvir Briefing** (`SpeechSynthesis` pt-BR) no Painel/Tablet e banner ao vivo de febre ativa, vacinas e farmacinha.
+    - **Curva de Crescimento, Sincronização de Perfil & Farmacinha (`/saude?tab=crescimento`)**: gráfico de Peso/Altura + IMC, sincronização 1-clique da criança para o Cartão S.O.S. e controle de validade/estoque de remédios integrado à Lista de Compras.
+    - **Itens Fixos da Casa (`/casa`)**: chips de reposição em 1 toque na Lista de Mercado.
+    - **Radar de Insights, Provisão de Contas Anuais, Reembolsos de Convênio e Relatório IRPF (`/planejamento` e `/financas`)**: comparativo mês vs. mês anterior por categoria, parcelas terminando no próximo mês, cálculo mensal para IPVA/IPTU/Seguro/Escola, pipeline de reembolsos médicos com lançamento automático em receitas e relatório anual IRPF com exportação CSV.
+    - **Backup Automático Semanal no Servidor & Modo Offline PWA**: retenção automática das últimas 8 cópias `.json` em `/backups` com download em `/configuracoes` + cache local de leitura offline para Compras, Vacinas, Farmacinha e S.O.S.
+
+27. **Fase 11 — Hub Pessoal de Saúde por Membro (`/saude`)**:
+    - **Prontuário Centrado na Pessoa**: seletor de membro no topo (**Criança**, **Adulto** ou **Pet**) com **Cartão Clínico Fixo** exibindo idade/tipo, sangue, alerta de alergias, convênio + carteirinha, CNS/SUS, médico/pediatra, último peso, sincronização com o Cartão S.O.S. e botão **Dossiê p/ Consulta** (resumo pronto para WhatsApp e impressão).
+    - **Acesso Coletivo da Casa**: atalhos em 1 clique no topo para a **Farmacinha de Casa** (`?tab=farmacinha`) e **Cartão S.O.S.** (`?tab=sos`).
+    - **Linha do Tempo da Saúde**: unifica automaticamente episódios médicos (doenças, consultas, pronto-socorro, internações, cirurgias, alergias/reações e marcos) com exames e vacinas daquele membro, com filtros, busca e anexo de receitas/atestados/sumários de alta.
+    - **Exames & Laudos com Evolução de Marcadores**: upload de PDFs/fotos de laudos (laboratoriais, imagem, cardiológicos, oftalmológicos etc.) + registro de marcadores numéricos (Glicemia, HbA1c, Colesterol LDL/HDL, TSH, Vitamina D, Ferritina etc.) que geram automaticamente gráficos de evolução ao longo dos anos.
+    - **Abas Adaptadas para Criança**:
+        - **Vacinas**: Carteira PNI/SBIm integrada ao perfil selecionado com impressão em 1 folha A4.
+        - **Doses & Febre**: Tabela de Doses Prescritas pelo pediatra (com alerta automático quando o peso da criança muda ≥15%), Checklist de Tratamentos Ativos (antibióticos/xaropes por dias) e Diário de Febre integrado.
+        - **Crescimento OMS**: gráfico de Peso e Altura sobreposto às faixas de referência P3/P50/P97 da OMS (0–60 meses) + rotina de Puericultura e Dentista.
+    - **Abas Adaptadas para Adulto**:
+        - **Corpo & Treinos (`?tab=corpo`)**: registro de peso, altura, cintura e % de gordura com cálculo automático de **IMC + régua visual OMS + faixa de peso saudável**, definição de **Metas de Controle de Peso** (perder, ganhar massa ou manter) com gráfico de evolução + linha tracejada da meta, e **Diário de Atividade Física** com atalhos por modalidade, estimativa automática de calorias (ACSM/MET) e acompanhamento semanal (treinos/semana e meta OMS de 150 min/semana).
+        - **Medicações & Vitais**: Medicações Contínuas com estimativa de dias restantes na caixa, Tratamentos Temporários e Monitor de Sinais Vitais (Pressão Arterial com gráfico sistólica/diastólica, Glicemia, Peso e Enxaquecas/Sintomas).
+        - **Check-ups & Vacinas**: checklist de Check-ups Preventivos com sugestões prontas em 1 clique, cálculo automático do próximo vencimento ("Fiz hoje ✓") e controle do Calendário Vacinal do Adulto (dT/dTpa, Gripe anual, Hepatite B, Febre Amarela, Tríplice Viral, Covid-19).
+    - **Integração Completa**: todos os registros cobertos pela Busca Global (`Ctrl+K`) e Backup/Restore JSON completo.
+    - **Lapidação UX, Edição & Pontes Inteligentes com o Ecossistema**:
+        - **Edição (`Editar`) + Proteção contra Exclusão Acidental (`useConfirm`)** em exames/laudos, episódios da linha do tempo, medicações, check-ups, pesagens e treinos.
+        - **Diário de Febre Contextualizado por Membro (`HealthFeverTracker`)**: filtra automaticamente a criança/adulto selecionado, exibe janela ativa da última dose nas últimas 24h e permite administrar em **1 clique** a dose exata da *Tabela de Doses Prescritas*.
+        - **Pontes Automáticas**: datas de **Retorno Médico** e **Check-ups Preventivos** sincronizadas na Agenda (`/calendario`) e no *Pulso de Saúde* do Painel; botão **Repor / Enviar p/ Lista de Compras (Farmácia)** em medicações de uso contínuo; e botão **Solicitar Reembolso ao Convênio** em 1 clique direto em consultas e exames.
+        - **Perfil `Pet` Sob Medida**: formulário limpo sem campos humanos (SUS/Tipo Sanguíneo), **Controle de Peso Veterinário** (para faixa de antipulgas/vermífugo) e **Carteira de Vacinas Veterinárias** (Polivalente V8/V10/V4/V5, Antirrábica, Giárdia, Gripe, Leishmaniose).

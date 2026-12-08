@@ -46,10 +46,14 @@ function getLocalDateTimeValue() {
   return `${y}-${m}-${d}T${h}:${mi}`;
 }
 
-export default function VaultHealthPage() {
+export default function VaultHealthPage({
+  embeddedSection,
+}: {
+  embeddedSection?: 'vault' | 'maintenance' | 'health' | 'fever';
+} = {}) {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
-  const initialTab = searchParams.get('tab') || 'vault';
+  const initialTab = embeddedSection || searchParams.get('tab') || 'vault';
 
   const [vaultOpen, setVaultOpen] = useState(false);
   const [vaultForm, setVaultForm] = useState({ title: '', category: 'Garantia', file_url: '', warranty_expiry: '', notes: '', visibility: 'family' });
@@ -228,20 +232,24 @@ export default function VaultHealthPage() {
   };
 
   return (
-    <div className="min-h-screen">
-      <PageHeader
-        title="Cofre, Garagem & Saúde"
-        subtitle="Documentos e garantias da casa, manutenção preventiva de veículos/imóveis e saúde da família & pets"
-      />
+    <div className={embeddedSection ? '' : 'min-h-screen'}>
+      {!embeddedSection && (
+        <PageHeader
+          title="Cofre, Garagem & Saúde"
+          subtitle="Documentos e garantias da casa, manutenção preventiva de veículos/imóveis e saúde da família & pets"
+        />
+      )}
 
-      <div className="max-w-7xl mx-auto p-4 sm:p-6">
-        <Tabs defaultValue={initialTab} className="space-y-5">
-          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-4 w-full h-auto gap-1 p-1">
-            <TabsTrigger value="vault" className="gap-1.5 py-2"><ShieldCheck className="w-4 h-4" /> Cofre & Garantias</TabsTrigger>
-            <TabsTrigger value="maintenance" className="gap-1.5 py-2"><Car className="w-4 h-4" /> Garagem & Casa</TabsTrigger>
-            <TabsTrigger value="health" className="gap-1.5 py-2"><HeartPulse className="w-4 h-4" /> Saúde & Pets</TabsTrigger>
-            <TabsTrigger value="fever" className="gap-1.5 py-2"><Thermometer className="w-4 h-4" /> Febre & Remédios</TabsTrigger>
-          </TabsList>
+      <div className={embeddedSection ? '' : 'max-w-7xl mx-auto p-4 sm:p-6'}>
+        <Tabs value={embeddedSection || undefined} defaultValue={initialTab} className="space-y-5">
+          {!embeddedSection && (
+            <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-4 w-full h-auto gap-1 p-1">
+              <TabsTrigger value="vault" className="gap-1.5 py-2"><ShieldCheck className="w-4 h-4" /> Cofre & Garantias</TabsTrigger>
+              <TabsTrigger value="maintenance" className="gap-1.5 py-2"><Car className="w-4 h-4" /> Garagem & Casa</TabsTrigger>
+              <TabsTrigger value="health" className="gap-1.5 py-2"><HeartPulse className="w-4 h-4" /> Saúde & Pets</TabsTrigger>
+              <TabsTrigger value="fever" className="gap-1.5 py-2"><Thermometer className="w-4 h-4" /> Febre & Remédios</TabsTrigger>
+            </TabsList>
+          )}
 
           {/* ABA 1: COFRE & GARANTIAS */}
           <TabsContent value="vault" className="space-y-4">
@@ -325,26 +333,28 @@ export default function VaultHealthPage() {
 
           {/* ABA 3: SAÚDE & PETS */}
           <TabsContent value="health" className="space-y-4">
-            <Card className="border-cyan-500/30 bg-cyan-500/[0.04]">
-              <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 flex items-center justify-center shrink-0">
-                    <Syringe className="w-5 h-5" />
+            {!embeddedSection && (
+              <Card className="border-cyan-500/30 bg-cyan-500/[0.04]">
+                <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 flex items-center justify-center shrink-0">
+                      <Syringe className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold">Gestor Completo da Carteira de Vacinação Infantil (PNI)</p>
+                      <p className="text-xs text-muted-foreground">
+                        Controle oficial do Ministério da Saúde com cálculo automático das próximas doses, lotes e alertas.
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-sm font-bold">Gestor Completo da Carteira de Vacinação Infantil (PNI)</p>
-                    <p className="text-xs text-muted-foreground">
-                      Controle oficial do Ministério da Saúde com cálculo automático das próximas doses, lotes e alertas.
-                    </p>
-                  </div>
-                </div>
-                <Link to="/vacinas">
-                  <Button size="sm" className="bg-cyan-600 hover:bg-cyan-700 text-white gap-1.5 font-bold">
-                    <Syringe className="w-4 h-4" /> Abrir Carteira de Vacinação
-                  </Button>
-                </Link>
-              </CardContent>
-            </Card>
+                  <Link to="/saude?tab=vacinas">
+                    <Button size="sm" className="bg-cyan-600 hover:bg-cyan-700 text-white gap-1.5 font-bold">
+                      <Syringe className="w-4 h-4" /> Abrir Carteira de Vacinação
+                    </Button>
+                  </Link>
+                </CardContent>
+              </Card>
+            )}
             <div className="flex justify-end">
               <Button onClick={() => setHealthOpen(true)} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
                 <Plus className="w-4 h-4" /> Novo Registro de Saúde / Pet

@@ -18,7 +18,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 
 const COLORS = ['#0f766e', '#2563eb', '#7c3aed', '#db2777', '#ea580c', '#16a34a', '#ca8a04', '#dc2626'];
 
-export default function MembersPage() {
+export default function MembersPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user, isAdmin } = useAuth();
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
@@ -106,21 +106,32 @@ export default function MembersPage() {
   };
 
   return (
-    <div className="min-h-screen">
-      <PageHeader
-        title="Membros da Família"
-        subtitle="Gerencie acessos, cores de identificação e renda base para o rateio proporcional"
-        actions={
-          isAdmin && (
-            <Button onClick={openNew} className="bg-teal-600 hover:bg-teal-700 text-white gap-2">
+    <div className={embedded ? '' : 'min-h-screen'}>
+      {!embedded ? (
+        <PageHeader
+          title="Membros da Família"
+          subtitle="Gerencie acessos, cores de identificação e renda base para o rateio proporcional"
+          actions={
+            isAdmin && (
+              <Button onClick={openNew} className="bg-teal-600 hover:bg-teal-700 text-white gap-2">
+                <UserPlus className="w-4 h-4" />
+                <span className="hidden sm:inline">Novo Membro</span>
+              </Button>
+            )
+          }
+        />
+      ) : (
+        isAdmin && (
+          <div className="flex justify-end mb-4">
+            <Button size="sm" onClick={openNew} className="bg-teal-600 hover:bg-teal-700 text-white gap-2">
               <UserPlus className="w-4 h-4" />
-              <span className="hidden sm:inline">Novo Membro</span>
+              <span>Novo Membro</span>
             </Button>
-          )
-        }
-      />
+          </div>
+        )
+      )}
 
-      <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
+      <div className={embedded ? 'space-y-6' : 'max-w-7xl mx-auto p-4 sm:p-6 space-y-6'}>
         {/* Resumo de Renda Base */}
         <Card className="bg-teal-600/5 border-teal-600/20">
           <CardContent className="p-4 flex flex-wrap items-center justify-between gap-4">

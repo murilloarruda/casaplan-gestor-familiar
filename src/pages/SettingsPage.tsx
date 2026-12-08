@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Save, Tag, Trash2, Plus, Copy, RefreshCw, CalendarCheck2, Download, Upload, Lock } from 'lucide-react';
+import { Save, Tag, Trash2, Plus, Copy, RefreshCw, CalendarCheck2, Download, Upload, Lock, BellRing, HardDrive } from 'lucide-react';
+import { Switch } from '@/components/ui/switch';
 import { api, Category, getAuthToken } from '@/lib/api';
 import { lockParentalPin } from '@/components/PinGuard';
 import { useAuth } from '@/hooks/useAuth';
@@ -14,7 +15,7 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
-export default function SettingsPage() {
+export default function SettingsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user, isAdmin, refreshUser } = useAuth();
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
@@ -34,6 +35,10 @@ export default function SettingsPage() {
     home_reference: '',
     parental_pin: '',
     weekly_spending_limit: '600',
+    proactive_morning_enabled: '1',
+    proactive_morning_time: '07:30',
+    proactive_alerts_enabled: '1',
+    auto_backup_enabled: '1',
   });
 
   const [newCat, setNewCat] = useState({ name: '', type: 'expense' as 'expense' | 'income', color: '#0f766e' });
@@ -53,6 +58,40 @@ export default function SettingsPage() {
     queryFn: () => api.get<{ categories: Category[] }>('/api/categories'),
   });
 
+  const { data: autoBackupsData } = useQuery({
+    queryKey: ['auto-backups'],
+    queryFn: () => api.get<{ files: Array<{ name: string; size_kb: number; updated_at: string }> }>('/api/admin/auto-backups'),
+    enabled: isAdmin,
+  });
+
+  const runAutoBackupMutation = useMutation({
+    mutationFn: () => api.post<{ fileName: string }>('/api/admin/auto-backups/run', {}),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['auto-backups'] });
+      toast.success(`Backup automático gerado: ${res.fileName}`);
+    },
+    onError: (err: any) => toast.error(err.message),
+  });
+
+  const downloadServerBackup = async (filename: string) => {
+    try {
+      const token = getAuthToken();
+      const res = await fetch(`/api/admin/auto-backups/download/${encodeURIComponent(filename)}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) throw new Error('Erro ao baixar backup.');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      toast.error(err.message);
+    }
+  };
+
   useEffect(() => {
     if (settingsData?.settings) {
       setFamilyForm({
@@ -63,6 +102,10 @@ export default function SettingsPage() {
         home_reference: settingsData.settings.home_reference || '',
         parental_pin: settingsData.settings.parental_pin || '',
         weekly_spending_limit: settingsData.settings.weekly_spending_limit || '600',
+        proactive_morning_enabled: settingsData.settings.proactive_morning_enabled ?? '1',
+        proactive_morning_time: settingsData.settings.proactive_morning_time || '07:30',
+        proactive_alerts_enabled: settingsData.settings.proactive_alerts_enabled ?? '1',
+        auto_backup_enabled: settingsData.settings.auto_backup_enabled ?? '1',
       });
     }
   }, [settingsData]);
@@ -158,10 +201,12 @@ export default function SettingsPage() {
   });
 
   return (
-    <div className="min-h-screen">
-      <PageHeader title="Configurações" subtitle="Seu perfil, preferências da família, categorias e integração com Google Calendar" />
+    <div className={embedded ? '' : 'min-h-screen'}>
+      {!embedded && (
+        <PageHeader title="Configurações" subtitle="Seu perfil, preferências da família, categorias e integração com Google Calendar" />
+      )}
 
-      <div className="max-w-5xl mx-auto p-4 sm:p-6 space-y-6">
+      <div className={embedded ? 'space-y-6' : 'max-w-5xl mx-auto p-4 sm:p-6 space-y-6'}>
         {/* Meu Perfil */}
         <Card>
           <CardHeader>
@@ -278,6 +323,100 @@ export default function SettingsPage() {
                   <input type="file" accept=".json" onChange={handleRestoreBackup} className="hidden" />
                 </label>
               </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Agendador Proativo (WhatsApp) & Backup Automático Semanal */}
+        {isAdmin && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base flex items-center gap-2">
+                <BellRing className="w-4 h-4 text-teal-600" />
+                Agendador Proativo (WhatsApp) &amp; Backup Automático
+              </CardTitle>
+              <CardDescription>
+                O CasaPlan avisa automaticamente no WhatsApp da família e mantém backups semanais no servidor (últimas 8 cópias)
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="p-3.5 rounded-xl border bg-muted/20 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-bold">Bom Dia Automático (WhatsApp)</p>
+                      <p className="text-xs text-muted-foreground">Mochila escolar, contas do dia e tarefas</p>
+                    </div>
+                    <Switch
+                      checked={familyForm.proactive_morning_enabled === '1'}
+                      onCheckedChange={(v) => setFamilyForm((p) => ({ ...p, proactive_morning_enabled: v ? '1' : '0' }))}
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Label className="text-xs">Horário:</Label>
+                    <Input
+                      type="time"
+                      value={familyForm.proactive_morning_time}
+                      onChange={(e) => setFamilyForm((p) => ({ ...p, proactive_morning_time: e.target.value }))}
+                      className="w-32 h-8 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl border bg-muted/20 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-bold">Alertas Cirúrgicos de Saúde</p>
+                      <p className="text-xs text-muted-foreground">Hora da próxima dose de febre, vacinas e validade de remédios</p>
+                    </div>
+                    <Switch
+                      checked={familyForm.proactive_alerts_enabled === '1'}
+                      onCheckedChange={(v) => setFamilyForm((p) => ({ ...p, proactive_alerts_enabled: v ? '1' : '0' }))}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/60">
+                    <div>
+                      <p className="text-xs font-bold">Backup Automático Semanal no Servidor</p>
+                      <p className="text-[11px] text-muted-foreground">Pasta <code>/backups</code> (mantém 8 cópias)</p>
+                    </div>
+                    <Switch
+                      checked={familyForm.auto_backup_enabled === '1'}
+                      onCheckedChange={(v) => setFamilyForm((p) => ({ ...p, auto_backup_enabled: v ? '1' : '0' }))}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button onClick={() => updateFamilyMutation.mutate({})} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5 text-xs">
+                  <Save className="w-3.5 h-3.5" /> Salvar Automação
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => runAutoBackupMutation.mutate()}
+                  disabled={runAutoBackupMutation.isPending}
+                  className="gap-1.5 text-xs"
+                >
+                  <HardDrive className="w-3.5 h-3.5 text-teal-600" />
+                  {runAutoBackupMutation.isPending ? 'Gerando...' : 'Gerar Backup no Servidor Agora'}
+                </Button>
+              </div>
+
+              {(autoBackupsData?.files || []).length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  <p className="text-xs font-bold text-muted-foreground">Backups salvos automaticamente no servidor:</p>
+                  <div className="divide-y rounded-xl border overflow-hidden">
+                    {autoBackupsData!.files.slice(0, 5).map((f) => (
+                      <div key={f.name} className="px-3 py-2 flex items-center justify-between text-xs bg-card">
+                        <span className="font-mono">{f.name} <span className="text-muted-foreground">({f.size_kb} KB)</span></span>
+                        <Button size="sm" variant="ghost" className="h-7 text-xs gap-1" onClick={() => downloadServerBackup(f.name)}>
+                          <Download className="w-3.5 h-3.5" /> Baixar
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </CardContent>
           </Card>
         )}

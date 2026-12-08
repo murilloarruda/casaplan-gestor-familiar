@@ -515,13 +515,38 @@ app.delete('/api/categories/:id', authenticate, async (req, res) => {
 // ==============================================================================
 async function computeSplits(amount, splitType, splitMemberIds, customSplits) {
   if (!splitType || splitType === 'none') return [];
+  const cleanAmount = Number(amount || 0);
 
   if (splitType === 'custom' && Array.isArray(customSplits) && customSplits.length > 0) {
-    return customSplits.map((s) => ({
-      member_id: s.member_id,
-      share_percentage: Number(s.share_percentage ?? ((Number(s.share_amount || 0) / (amount || 1)) * 100)).toFixed(2),
-      share_amount: Number(s.share_amount ?? ((amount * Number(s.share_percentage || 0)) / 100)).toFixed(2),
-    }));
+    const valid = customSplits.filter(
+      (s) => s && s.member_id && (Number(s.share_percentage || 0) > 0 || Number(s.share_amount || 0) > 0)
+    );
+    if (valid.length === 0) return [];
+
+    const sumCustomAmounts = valid.reduce((acc, s) => acc + Number(s.share_amount || 0), 0);
+    const sumCustomPcts = valid.reduce((acc, s) => acc + Number(s.share_percentage || 0), 0);
+
+    let remaining = cleanAmount;
+    return valid.map((s, idx) => {
+      let ratio = 0;
+      if (sumCustomPcts > 0 && s.share_percentage !== undefined && s.share_percentage !== null && s.share_percentage !== '') {
+        ratio = Number(s.share_percentage) / sumCustomPcts;
+      } else if (sumCustomAmounts > 0) {
+        ratio = Number(s.share_amount || 0) / sumCustomAmounts;
+      } else {
+        ratio = 1 / valid.length;
+      }
+      const pct = Number((ratio * 100).toFixed(2));
+      const val = idx === valid.length - 1
+        ? Number(Math.max(0, remaining).toFixed(2))
+        : Number((cleanAmount * ratio).toFixed(2));
+      remaining -= val;
+      return {
+        member_id: s.member_id,
+        share_percentage: pct,
+        share_amount: val,
+      };
+    });
   }
 
   let members = [];
@@ -666,7 +691,7 @@ app.post('/api/transactions', authenticate, async (req, res) => {
       recurrence_count = 1, installment_total = 1, project_id = null,
       owner_id, paid_by_id = null, visibility = 'family', shared_with = [],
       split_type = 'none', split_member_ids = [], custom_splits = [],
-      attachment_url = null,
+      attachment_url = null, is_irpf_deductible = false, irpf_category = null,
     } = req.body;
 
     if (!title || !['expense', 'income'].includes(type) || !amount || !due_date) {
@@ -720,8 +745,9 @@ app.post('/api/transactions', authenticate, async (req, res) => {
           id, title, description, type, amount, category_id, due_date, paid_date, status,
           payment_method, credit_card_id, invoice_month, is_recurring, recurrence_interval,
           recurrence_group_id, installment_number, installment_total, installment_group_id,
-          project_id, owner_id, paid_by_id, visibility, shared_with, split_type, attachment_url
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          project_id, owner_id, paid_by_id, visibility, shared_with, split_type, attachment_url,
+          is_irpf_deductible, irpf_category
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           totalInstallments > 1 ? `${title.trim()} (${i + 1}/${totalInstallments})` : title.trim(),
@@ -748,6 +774,8 @@ app.post('/api/transactions', authenticate, async (req, res) => {
           JSON.stringify(Array.isArray(shared_with) ? shared_with : []),
           type === 'expense' ? split_type : 'none',
           attachment_url || null,
+          is_irpf_deductible ? 1 : 0,
+          is_irpf_deductible ? (irpf_category?.trim() || 'Saúde') : null,
         ]
       );
 
@@ -778,6 +806,7 @@ app.put('/api/transactions/:id', authenticate, async (req, res) => {
       status, payment_method, credit_card_id, invoice_month, project_id,
       owner_id, paid_by_id, visibility, shared_with, split_type,
       split_member_ids, custom_splits, attachment_url,
+      is_irpf_deductible, irpf_category,
     } = req.body;
 
     await pool.query(
@@ -799,7 +828,9 @@ app.put('/api/transactions/:id', authenticate, async (req, res) => {
         visibility = COALESCE(?, visibility),
         shared_with = COALESCE(?, shared_with),
         split_type = COALESCE(?, split_type),
-        attachment_url = COALESCE(?, attachment_url)
+        attachment_url = COALESCE(?, attachment_url),
+        is_irpf_deductible = COALESCE(?, is_irpf_deductible),
+        irpf_category = ?
        WHERE id = ?`,
       [
         title?.trim() || null,
@@ -820,6 +851,8 @@ app.put('/api/transactions/:id', authenticate, async (req, res) => {
         shared_with !== undefined ? JSON.stringify(shared_with) : null,
         split_type || null,
         attachment_url || null,
+        is_irpf_deductible !== undefined ? (is_irpf_deductible ? 1 : 0) : null,
+        is_irpf_deductible ? (irpf_category?.trim() || 'Saúde') : null,
         req.params.id,
       ]
     );
@@ -863,6 +896,12 @@ app.patch('/api/transactions/:id/pay', authenticate, async (req, res) => {
          WHERE transaction_id = ? AND member_id = ?`,
         [req.params.id, nextPaidBy]
       );
+    } else if (nextStatus !== 'paid') {
+      await pool.query(
+        `UPDATE transaction_splits SET is_settled = 0, settled_at = NULL
+         WHERE transaction_id = ?`,
+        [req.params.id]
+      );
     }
 
     res.json({ ok: true });
@@ -879,6 +918,71 @@ app.patch('/api/splits/:splitId/settle', authenticate, async (req, res) => {
       [is_settled ? 1 : 0, is_settled ? new Date() : null, req.params.splitId]
     );
     res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Quitar acertos abertos do mês (todos ou entre um par específico de membros)
+app.post('/api/splits/settle-month', authenticate, async (req, res) => {
+  try {
+    const { month, from_member_id = null, to_member_id = null } = req.body;
+    const targetMonth = month || formatDateOnly(new Date()).slice(0, 7);
+
+    if (from_member_id && to_member_id) {
+      const [result] = await pool.query(
+        `UPDATE transaction_splits s
+         JOIN transactions t ON t.id = s.transaction_id
+         SET s.is_settled = 1, s.settled_at = NOW()
+         WHERE s.is_settled = 0
+           AND t.type = 'expense' AND t.status = 'paid'
+           AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?)
+           AND (
+             (s.member_id = ? AND COALESCE(t.paid_by_id, t.owner_id) = ?)
+             OR
+             (s.member_id = ? AND COALESCE(t.paid_by_id, t.owner_id) = ?)
+           )`,
+        [targetMonth, targetMonth, from_member_id, to_member_id, to_member_id, from_member_id]
+      );
+      return res.json({ ok: true, settledCount: result.affectedRows || 0 });
+    }
+
+    const [result] = await pool.query(
+      `UPDATE transaction_splits s
+       JOIN transactions t ON t.id = s.transaction_id
+       SET s.is_settled = 1, s.settled_at = NOW()
+       WHERE s.is_settled = 0
+         AND t.type = 'expense' AND t.status = 'paid'
+         AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?)`,
+      [targetMonth, targetMonth]
+    );
+    res.json({ ok: true, settledCount: result.affectedRows || 0 });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Regra padrão de divisão das contas compartilhadas da família
+app.get('/api/finance/family-rule', authenticate, async (_req, res) => {
+  try {
+    const [[row]] = await pool.query(
+      `SELECT setting_value FROM family_settings WHERE setting_key = 'finance_default_split' LIMIT 1`
+    );
+    res.json({ default_split_mode: row?.setting_value === 'equal' ? 'equal' : 'proportional' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/finance/family-rule', authenticate, async (req, res) => {
+  try {
+    const mode = req.body?.default_split_mode === 'equal' ? 'equal' : 'proportional';
+    await pool.query(
+      `INSERT INTO family_settings (setting_key, setting_value) VALUES ('finance_default_split', ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+      [mode]
+    );
+    res.json({ ok: true, default_split_mode: mode });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -925,12 +1029,19 @@ app.get('/api/finance/summary', authenticate, async (req, res) => {
     );
 
     const [members] = await pool.query(`SELECT id, name, color, monthly_income, relationship FROM users WHERE is_active = 1`);
+    const [[ruleRow]] = await pool.query(
+      `SELECT setting_value FROM family_settings WHERE setting_key = 'finance_default_split' LIMIT 1`
+    ).catch(() => [[null]]);
+    const defaultSplitMode = ruleRow?.setting_value === 'equal' ? 'equal' : 'proportional';
 
     let totalIncome = 0;
     let receivedIncome = 0;
     let totalExpenses = 0;
     let paidExpenses = 0;
     let overdueExpenses = 0;
+    let sharedExpenses = 0;
+    let sharedPaidExpenses = 0;
+    let personalExpenses = 0;
     const byCategoryMap = new Map();
     const memberStatsMap = new Map();
 
@@ -941,10 +1052,19 @@ app.get('/api/finance/summary', authenticate, async (req, res) => {
         color: m.color,
         relationship: m.relationship,
         monthly_income: Number(m.monthly_income || 0),
+        income_launched: 0,
         income_received: 0,
         paid_out_of_pocket: 0,
+        paid_shared_out_of_pocket: 0,
+        shared_fair_share: 0,
+        shared_paid_share: 0,
+        shared_pending_share: 0,
+        personal_expenses: 0,
+        personal_pending: 0,
         fair_share: 0,
         unsettled_share: 0,
+        reimbursement_to_receive: 0,
+        reimbursement_to_pay: 0,
       });
     }
 
@@ -959,13 +1079,29 @@ app.get('/api/finance/summary', authenticate, async (req, res) => {
         totalIncome += tx.amount;
         if (tx.status === 'paid') receivedIncome += tx.amount;
         const ms = memberStatsMap.get(tx.owner_id);
-        if (ms) ms.income_received += tx.amount;
+        if (ms) {
+          ms.income_launched += tx.amount;
+          if (tx.status === 'paid') ms.income_received += tx.amount;
+        }
       } else {
         totalExpenses += tx.amount;
+        const isShared = Boolean(tx.split_type && tx.split_type !== 'none' && tx.splits && tx.splits.length > 0);
+        const payerId = tx.paid_by_id || tx.owner_id;
+
+        if (isShared) {
+          sharedExpenses += tx.amount;
+          if (tx.status === 'paid') sharedPaidExpenses += tx.amount;
+        } else {
+          personalExpenses += tx.amount;
+        }
+
         if (tx.status === 'paid') {
           paidExpenses += tx.amount;
-          const payer = memberStatsMap.get(tx.paid_by_id || tx.owner_id);
-          if (payer) payer.paid_out_of_pocket += tx.amount;
+          const payer = memberStatsMap.get(payerId);
+          if (payer) {
+            payer.paid_out_of_pocket += tx.amount;
+            if (isShared) payer.paid_shared_out_of_pocket += tx.amount;
+          }
         } else if (tx.computed_status === 'overdue') {
           overdueExpenses += tx.amount;
         }
@@ -975,22 +1111,39 @@ app.get('/api/finance/summary', authenticate, async (req, res) => {
         }
 
         const catKey = tx.category_name || 'Sem categoria';
-        const prev = byCategoryMap.get(catKey) || { name: catKey, color: tx.category_color || '#64748b', total: 0 };
+        const prev = byCategoryMap.get(catKey) || { name: catKey, color: tx.category_color || '#64748b', total: 0, shared_total: 0, personal_total: 0 };
         prev.total += tx.amount;
+        if (isShared) prev.shared_total += tx.amount;
+        else prev.personal_total += tx.amount;
         byCategoryMap.set(catKey, prev);
 
-        // Rateio entre membros
-        if (tx.splits && tx.splits.length > 0) {
+        if (isShared) {
           for (const s of tx.splits) {
             const ms = memberStatsMap.get(s.member_id);
             if (ms) {
+              ms.shared_fair_share += s.share_amount;
               ms.fair_share += s.share_amount;
-              if (!s.is_settled) ms.unsettled_share += s.share_amount;
+              if (tx.status === 'paid') {
+                ms.shared_paid_share += s.share_amount;
+                if (s.member_id !== payerId && !s.is_settled) {
+                  ms.reimbursement_to_pay += s.share_amount;
+                  ms.unsettled_share += s.share_amount;
+                  const payerStats = memberStatsMap.get(payerId);
+                  if (payerStats) {
+                    payerStats.reimbursement_to_receive += s.share_amount;
+                  }
+                }
+              } else {
+                ms.shared_pending_share += s.share_amount;
+              }
             }
           }
         } else {
           const ms = memberStatsMap.get(tx.owner_id);
-          if (ms) ms.fair_share += tx.amount;
+          if (ms) {
+            ms.personal_expenses += tx.amount;
+            if (tx.status !== 'paid') ms.personal_pending += tx.amount;
+          }
         }
       }
     }
@@ -1012,25 +1165,101 @@ app.get('/api/finance/summary', authenticate, async (req, res) => {
       history.push({ month: targetMonth, income: inc, expense: exp, balance: inc - exp });
     }
 
-    const memberBalances = Array.from(memberStatsMap.values()).map((m) => ({
-      ...m,
-      balance: Number((m.paid_out_of_pocket - m.fair_share).toFixed(2)),
-    }));
+    const rawMembers = Array.from(memberStatsMap.values());
+    const effectiveFamilyIncome = rawMembers.reduce(
+      (s, m) => s + (m.income_launched > 0 ? m.income_launched : m.monthly_income),
+      0
+    );
+
+    const memberBalances = rawMembers.map((m) => {
+      const effectiveIncome = m.income_launched > 0 ? m.income_launched : m.monthly_income;
+      const totalResponsibility = Number((m.shared_fair_share + m.personal_expenses).toFixed(2));
+      const freeBalance = Number((effectiveIncome - totalResponsibility).toFixed(2));
+      const netSettlement = Number((m.reimbursement_to_receive - m.reimbursement_to_pay).toFixed(2));
+      const incomeSharePct = effectiveFamilyIncome > 0
+        ? Number(((effectiveIncome / effectiveFamilyIncome) * 100).toFixed(1))
+        : Number((100 / Math.max(1, rawMembers.length)).toFixed(1));
+
+      return {
+        ...m,
+        income_launched: Number(m.income_launched.toFixed(2)),
+        income_received: Number(m.income_received.toFixed(2)),
+        effective_income: Number(effectiveIncome.toFixed(2)),
+        using_base_income: m.income_launched === 0 && m.monthly_income > 0,
+        income_share_pct: incomeSharePct,
+        paid_out_of_pocket: Number(m.paid_out_of_pocket.toFixed(2)),
+        paid_shared_out_of_pocket: Number(m.paid_shared_out_of_pocket.toFixed(2)),
+        shared_fair_share: Number(m.shared_fair_share.toFixed(2)),
+        shared_paid_share: Number(m.shared_paid_share.toFixed(2)),
+        shared_pending_share: Number(m.shared_pending_share.toFixed(2)),
+        personal_expenses: Number(m.personal_expenses.toFixed(2)),
+        personal_pending: Number(m.personal_pending.toFixed(2)),
+        total_responsibility: totalResponsibility,
+        free_balance: freeBalance,
+        fair_share: Number(m.shared_fair_share.toFixed(2)),
+        unsettled_share: Number(m.unsettled_share.toFixed(2)),
+        reimbursement_to_receive: Number(m.reimbursement_to_receive.toFixed(2)),
+        reimbursement_to_pay: Number(m.reimbursement_to_pay.toFixed(2)),
+        net_settlement: netSettlement,
+        balance: netSettlement,
+      };
+    });
+
+    const debtors = memberBalances
+      .filter((m) => m.net_settlement < -0.01)
+      .map((m) => ({ id: m.member_id, name: m.name, color: m.color, amount: Math.abs(m.net_settlement) }))
+      .sort((a, b) => b.amount - a.amount);
+    const creditors = memberBalances
+      .filter((m) => m.net_settlement > 0.01)
+      .map((m) => ({ id: m.member_id, name: m.name, color: m.color, amount: m.net_settlement }))
+      .sort((a, b) => b.amount - a.amount);
+
+    const settlementTransfers = [];
+    let di = 0;
+    let ci = 0;
+    while (di < debtors.length && ci < creditors.length) {
+      const transferAmt = Number(Math.min(debtors[di].amount, creditors[ci].amount).toFixed(2));
+      if (transferAmt >= 0.01) {
+        settlementTransfers.push({
+          from_member_id: debtors[di].id,
+          from_member_name: debtors[di].name,
+          from_member_color: debtors[di].color,
+          to_member_id: creditors[ci].id,
+          to_member_name: creditors[ci].name,
+          to_member_color: creditors[ci].color,
+          amount: transferAmt,
+        });
+      }
+      debtors[di].amount = Number((debtors[di].amount - transferAmt).toFixed(2));
+      creditors[ci].amount = Number((creditors[ci].amount - transferAmt).toFixed(2));
+      if (debtors[di].amount < 0.01) di++;
+      if (creditors[ci].amount < 0.01) ci++;
+    }
+
+    const effectiveTotalIncome = totalIncome > 0 ? totalIncome : effectiveFamilyIncome;
 
     res.json({
       month,
+      defaultSplitMode,
       totals: {
         totalIncome: Number(totalIncome.toFixed(2)),
+        effectiveFamilyIncome: Number(effectiveFamilyIncome.toFixed(2)),
+        usingBaseIncomeFallback: totalIncome === 0 && effectiveFamilyIncome > 0,
         receivedIncome: Number(receivedIncome.toFixed(2)),
         totalExpenses: Number(totalExpenses.toFixed(2)),
         paidExpenses: Number(paidExpenses.toFixed(2)),
         pendingExpenses: Number((totalExpenses - paidExpenses).toFixed(2)),
         overdueExpenses: Number(overdueExpenses.toFixed(2)),
-        projectedBalance: Number((totalIncome - totalExpenses).toFixed(2)),
+        sharedExpenses: Number(sharedExpenses.toFixed(2)),
+        sharedPaidExpenses: Number(sharedPaidExpenses.toFixed(2)),
+        sharedPendingExpenses: Number((sharedExpenses - sharedPaidExpenses).toFixed(2)),
+        personalExpenses: Number(personalExpenses.toFixed(2)),
+        projectedBalance: Number((effectiveTotalIncome - totalExpenses).toFixed(2)),
         realizedBalance: Number((receivedIncome - paidExpenses).toFixed(2)),
       },
       byCategory: Array.from(byCategoryMap.values()).sort((a, b) => b.total - a.total),
       memberBalances,
+      settlementTransfers,
       upcomingBills,
       history,
     });
@@ -1165,11 +1394,19 @@ app.post('/api/credit-cards/:id/pay-invoice', authenticate, async (req, res) => 
     const { month, paid_by_id } = req.body;
     if (!month) return res.status(400).json({ error: 'Informe o mês da fatura (YYYY-MM).' });
     const today = formatDateOnly(new Date());
+    const payerId = paid_by_id || req.userId;
     await pool.query(
       `UPDATE transactions
        SET status = 'paid', paid_date = ?, paid_by_id = ?
        WHERE credit_card_id = ? AND invoice_month = ? AND status = 'pending'`,
-      [today, paid_by_id || req.userId, req.params.id, month]
+      [today, payerId, req.params.id, month]
+    );
+    await pool.query(
+      `UPDATE transaction_splits s
+       JOIN transactions t ON t.id = s.transaction_id
+       SET s.is_settled = 1, s.settled_at = NOW()
+       WHERE t.credit_card_id = ? AND t.invoice_month = ? AND s.member_id = ?`,
+      [req.params.id, month, payerId]
     );
     res.json({ ok: true });
   } catch (err) {
@@ -1697,6 +1934,55 @@ app.get('/api/calendar/unified', authenticate, async (req, res) => {
       });
     }
 
+    // 5. Retornos Médicos (Linha do Tempo) e Check-ups Preventivos do Hub /saude
+    const [followRows] = await pool.query(
+      `SELECT t.id, t.title, t.follow_up_date, t.doctor_name, t.specialty_or_place, p.name AS profile_name, p.avatar_color
+       FROM health_timeline_events t
+       JOIN vaccine_profiles p ON p.id = t.profile_id
+       WHERE t.follow_up_date BETWEEN ? AND ?`,
+      [start, end]
+    ).catch(() => [[]]);
+
+    for (const f of followRows || []) {
+      const dStr = String(f.follow_up_date).slice(0, 10);
+      events.push({
+        id: `health-followup-${f.id}`,
+        ref_id: f.id,
+        title: `🩺 Retorno [${f.profile_name}]: ${f.title}`,
+        description: [f.doctor_name, f.specialty_or_place].filter(Boolean).join(' • '),
+        start_at: `${dStr} 09:00:00`,
+        end_at: `${dStr} 10:00:00`,
+        all_day: true,
+        category: 'Saúde',
+        color: f.avatar_color || '#0d9488',
+        source: 'health',
+      });
+    }
+
+    const [ckRows] = await pool.query(
+      `SELECT c.id, c.title, c.next_due_date, c.doctor_or_clinic, p.name AS profile_name, p.avatar_color
+       FROM health_checkups c
+       JOIN vaccine_profiles p ON p.id = c.profile_id
+       WHERE c.next_due_date BETWEEN ? AND ?`,
+      [start, end]
+    ).catch(() => [[]]);
+
+    for (const c of ckRows || []) {
+      const dStr = String(c.next_due_date).slice(0, 10);
+      events.push({
+        id: `health-checkup-${c.id}`,
+        ref_id: c.id,
+        title: `📅 Check-up [${c.profile_name}]: ${c.title}`,
+        description: c.doctor_or_clinic || 'Check-up preventivo agendado no Hub de Saúde',
+        start_at: `${dStr} 09:00:00`,
+        end_at: `${dStr} 10:00:00`,
+        all_day: true,
+        category: 'Saúde',
+        color: c.avatar_color || '#0891b2',
+        source: 'health',
+      });
+    }
+
     res.json({ events, billEvents, taskEvents });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -2038,6 +2324,7 @@ app.put('/api/settings', authenticate, requireAdmin, async (req, res) => {
     const {
       family_name, default_split_mode, regenerate_ics_token,
       weather_city, weather_lat, weather_lon, home_address, home_reference, parental_pin, weekly_spending_limit,
+      proactive_morning_enabled, proactive_morning_time, proactive_alerts_enabled, auto_backup_enabled,
     } = req.body;
     const upsertSetting = async (key, val) => {
       if (val === undefined) return;
@@ -2056,6 +2343,10 @@ app.put('/api/settings', authenticate, requireAdmin, async (req, res) => {
     await upsertSetting('home_reference', home_reference);
     await upsertSetting('parental_pin', parental_pin);
     await upsertSetting('weekly_spending_limit', weekly_spending_limit);
+    await upsertSetting('proactive_morning_enabled', proactive_morning_enabled);
+    await upsertSetting('proactive_morning_time', proactive_morning_time);
+    await upsertSetting('proactive_alerts_enabled', proactive_alerts_enabled);
+    await upsertSetting('auto_backup_enabled', auto_backup_enabled);
     if (regenerate_ics_token) {
       await upsertSetting('ics_feed_token', crypto.randomBytes(24).toString('hex'));
     }
@@ -3421,6 +3712,9 @@ app.get('/api/admin/backup', authenticate, requireAdmin, async (_req, res) => {
       'students', 'school_schedule', 'school_assignments', 'school_grades', 'school_supplies',
       'emergency_profiles', 'special_dates', 'wishlist_items', 'trips', 'trip_packing_items',
       'bank_accounts', 'recipes', 'family_polls', 'fever_logs', 'vaccine_profiles', 'vaccine_doses',
+      'child_growth_logs', 'medicine_cabinet', 'health_reimbursements', 'annual_provisions', 'pantry_staples',
+      'health_timeline_events', 'health_exams', 'health_medications', 'health_vitals', 'health_checkups',
+      'health_body_goals', 'health_workouts',
     ];
     const backup = {
       app: 'CasaPlan — Gestor Familiar',
@@ -3548,13 +3842,13 @@ app.get('/api/search', authenticate, async (req, res) => {
       `SELECT id, title, category FROM vault_documents WHERE (title LIKE ? OR notes LIKE ?) AND (visibility = 'family' OR owner_id = ?) LIMIT 5`,
       [like, like, req.userId]
     );
-    docs.forEach((r) => results.push({ id: r.id, type: 'Cofre', title: r.title, subtitle: r.category, path: '/cofre' }));
+    docs.forEach((r) => results.push({ id: r.id, type: 'Cofre', title: r.title, subtitle: r.category, path: '/patrimonio-casa?tab=cofre' }));
 
     const [contacts] = await pool.query(
       `SELECT id, name, phone, category FROM useful_contacts WHERE name LIKE ? OR category LIKE ? LIMIT 5`,
       [like, like]
     );
-    contacts.forEach((r) => results.push({ id: r.id, type: 'Contato', title: r.name, subtitle: `${r.category} • ${r.phone}`, path: '/casa' }));
+    contacts.forEach((r) => results.push({ id: r.id, type: 'Contato', title: r.name, subtitle: `${r.category} • ${r.phone}`, path: '/tarefas?tab=contatos' }));
 
     const [school] = await pool.query(
       `SELECT a.id, a.title, a.subject, a.due_date, s.name AS student_name FROM school_assignments a JOIN students s ON s.id = a.student_id WHERE a.title LIKE ? OR a.subject LIKE ? LIMIT 5`,
@@ -3581,7 +3875,41 @@ app.get('/api/search', authenticate, async (req, res) => {
         type: 'Vacina',
         title: `${r.vaccine_name} — ${r.dose_label} (${r.profile_name})`,
         subtitle: `Aplicada em ${String(r.applied_date).slice(0, 10).split('-').reverse().join('/')}`,
-        path: '/vacinas',
+        path: '/saude?tab=vacinas',
+      })
+    );
+
+    const [exams] = await pool.query(
+      `SELECT e.id, e.exam_name, e.category, e.exam_date, p.name AS profile_name
+       FROM health_exams e JOIN vaccine_profiles p ON p.id = e.profile_id
+       WHERE e.exam_name LIKE ? OR e.result_summary LIKE ? OR p.name LIKE ?
+       ORDER BY e.exam_date DESC LIMIT 5`,
+      [like, like, like]
+    ).catch(() => [[]]);
+    (exams || []).forEach((r) =>
+      results.push({
+        id: r.id,
+        type: 'Exame',
+        title: `${r.exam_name} (${r.profile_name})`,
+        subtitle: `${r.category} • ${String(r.exam_date).slice(0, 10).split('-').reverse().join('/')}`,
+        path: '/saude?tab=exames',
+      })
+    );
+
+    const [tlEvents] = await pool.query(
+      `SELECT t.id, t.title, t.event_date, t.specialty_or_place, p.name AS profile_name
+       FROM health_timeline_events t JOIN vaccine_profiles p ON p.id = t.profile_id
+       WHERE t.title LIKE ? OR t.symptoms LIKE ? OR t.diagnosis_or_outcome LIKE ?
+       ORDER BY t.event_date DESC LIMIT 5`,
+      [like, like, like]
+    ).catch(() => [[]]);
+    (tlEvents || []).forEach((r) =>
+      results.push({
+        id: r.id,
+        type: 'Saúde',
+        title: `${r.title} (${r.profile_name})`,
+        subtitle: `${String(r.event_date).slice(0, 10).split('-').reverse().join('/')}${r.specialty_or_place ? ` • ${r.specialty_or_place}` : ''}`,
+        path: '/saude?tab=timeline',
       })
     );
 
@@ -3704,6 +4032,9 @@ app.post('/api/admin/restore', authenticate, requireAdmin, async (req, res) => {
       'students', 'school_schedule', 'school_assignments', 'school_grades', 'school_supplies',
       'emergency_profiles', 'special_dates', 'wishlist_items', 'trips', 'trip_packing_items',
       'bank_accounts', 'recipes', 'family_polls', 'fever_logs', 'vaccine_profiles', 'vaccine_doses',
+      'child_growth_logs', 'medicine_cabinet', 'health_reimbursements', 'annual_provisions', 'pantry_staples',
+      'health_timeline_events', 'health_exams', 'health_medications', 'health_vitals', 'health_checkups',
+      'health_body_goals', 'health_workouts',
     ];
 
     await conn.query('SET FOREIGN_KEY_CHECKS = 0');
@@ -4202,16 +4533,23 @@ app.get('/api/vaccines/profiles', authenticate, async (_req, res) => {
     const [profiles] = await pool.query(
       `SELECT p.*,
               (SELECT COUNT(*) FROM vaccine_doses d WHERE d.profile_id = p.id) AS doses_count,
-              (SELECT MAX(d.applied_date) FROM vaccine_doses d WHERE d.profile_id = p.id) AS last_vaccine_date
+              (SELECT MAX(d.applied_date) FROM vaccine_doses d WHERE d.profile_id = p.id) AS last_vaccine_date,
+              (SELECT g.weight_kg FROM child_growth_logs g WHERE (g.profile_id = p.id OR LOWER(g.child_name) = LOWER(p.name)) AND g.weight_kg IS NOT NULL ORDER BY g.measured_date DESC LIMIT 1) AS latest_weight_kg,
+              (SELECT COUNT(*) FROM health_exams e WHERE e.profile_id = p.id) AS exams_count,
+              (SELECT COUNT(*) FROM health_timeline_events te WHERE te.profile_id = p.id) AS timeline_count
        FROM vaccine_profiles p
-       ORDER BY p.birth_date DESC, p.created_at ASC`
+       ORDER BY FIELD(COALESCE(p.profile_type, 'child'), 'child', 'adult', 'pet'), p.birth_date DESC, p.created_at ASC`
     );
     res.json({
       profiles: profiles.map((p) => ({
         ...p,
+        profile_type: p.profile_type || 'child',
         birth_date: p.birth_date ? String(p.birth_date).slice(0, 10) : null,
         last_vaccine_date: p.last_vaccine_date ? String(p.last_vaccine_date).slice(0, 10) : null,
         doses_count: Number(p.doses_count || 0),
+        exams_count: Number(p.exams_count || 0),
+        timeline_count: Number(p.timeline_count || 0),
+        latest_weight_kg: p.latest_weight_kg !== null && p.latest_weight_kg !== undefined ? Number(p.latest_weight_kg) : null,
       })),
     });
   } catch (err) {
@@ -4225,16 +4563,20 @@ app.post('/api/vaccines/profiles', authenticate, async (req, res) => {
       name,
       birth_date,
       sex = null,
+      profile_type = 'child',
       cns_sus = null,
       blood_type = null,
       pediatrician_name = null,
       allergies = null,
+      health_plan = null,
+      health_plan_card = null,
+      emergency_contact = null,
       avatar_color = '#0d9488',
       notes = null,
     } = req.body;
 
     if (!name?.trim()) {
-      return res.status(400).json({ error: 'Informe o nome da criança ou membro.' });
+      return res.status(400).json({ error: 'Informe o nome da pessoa ou pet.' });
     }
     const cleanBirth = normDateOnly(birth_date);
     if (!cleanBirth) {
@@ -4243,19 +4585,25 @@ app.post('/api/vaccines/profiles', authenticate, async (req, res) => {
 
     const id = uuid();
     const validSex = ['F', 'M', 'O'].includes(sex) ? sex : null;
+    const validType = ['child', 'adult', 'pet'].includes(profile_type) ? profile_type : 'child';
     await pool.query(
       `INSERT INTO vaccine_profiles (
-        id, name, birth_date, sex, cns_sus, blood_type, pediatrician_name, allergies, avatar_color, notes, created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, name, birth_date, sex, profile_type, cns_sus, blood_type, pediatrician_name, allergies,
+        health_plan, health_plan_card, emergency_contact, avatar_color, notes, created_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         name.trim(),
         cleanBirth,
         validSex,
+        validType,
         cns_sus?.trim() || null,
         blood_type?.trim() || null,
         pediatrician_name?.trim() || null,
         allergies?.trim() || null,
+        health_plan?.trim() || null,
+        health_plan_card?.trim() || null,
+        emergency_contact?.trim() || null,
         avatar_color || '#0d9488',
         notes?.trim() || null,
         req.userId,
@@ -4273,16 +4621,20 @@ app.put('/api/vaccines/profiles/:id', authenticate, async (req, res) => {
       name,
       birth_date,
       sex = null,
+      profile_type = 'child',
       cns_sus = null,
       blood_type = null,
       pediatrician_name = null,
       allergies = null,
+      health_plan = null,
+      health_plan_card = null,
+      emergency_contact = null,
       avatar_color = '#0d9488',
       notes = null,
     } = req.body;
 
     if (!name?.trim()) {
-      return res.status(400).json({ error: 'Informe o nome da criança ou membro.' });
+      return res.status(400).json({ error: 'Informe o nome da pessoa ou pet.' });
     }
     const cleanBirth = normDateOnly(birth_date);
     if (!cleanBirth) {
@@ -4290,24 +4642,30 @@ app.put('/api/vaccines/profiles/:id', authenticate, async (req, res) => {
     }
 
     const validSex = ['F', 'M', 'O'].includes(sex) ? sex : null;
+    const validType = ['child', 'adult', 'pet'].includes(profile_type) ? profile_type : 'child';
     await pool.query(
       `UPDATE vaccine_profiles
-       SET name = ?, birth_date = ?, sex = ?, cns_sus = ?, blood_type = ?, pediatrician_name = ?,
-           allergies = ?, avatar_color = ?, notes = ?
+       SET name = ?, birth_date = ?, sex = ?, profile_type = ?, cns_sus = ?, blood_type = ?, pediatrician_name = ?,
+           allergies = ?, health_plan = ?, health_plan_card = ?, emergency_contact = ?, avatar_color = ?, notes = ?
        WHERE id = ?`,
       [
         name.trim(),
         cleanBirth,
         validSex,
+        validType,
         cns_sus?.trim() || null,
         blood_type?.trim() || null,
         pediatrician_name?.trim() || null,
         allergies?.trim() || null,
+        health_plan?.trim() || null,
+        health_plan_card?.trim() || null,
+        emergency_contact?.trim() || null,
         avatar_color || '#0d9488',
         notes?.trim() || null,
         req.params.id,
       ]
     );
+    await pool.query(`UPDATE child_growth_logs SET child_name = ? WHERE profile_id = ?`, [name.trim(), req.params.id]).catch(() => {});
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -4588,6 +4946,7 @@ app.put('/api/vaccines/doses/:id', authenticate, async (req, res) => {
         req.params.id,
       ]
     );
+    await pool.query(`UPDATE child_growth_logs SET child_name = ? WHERE profile_id = ?`, [name.trim(), req.params.id]).catch(() => {});
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -4617,6 +4976,1616 @@ app.post('/api/vaccines/schedule-calendar', authenticate, async (req, res) => {
       [id, title.trim(), description, location, `${cleanDate} 09:00:00`, `${cleanDate} 10:00:00`, req.userId]
     );
     res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 23. FASE 10 — ECOSSISTEMA PROATIVO (CRESCIMENTO, FARMACINHA, REEMBOLSOS,
+//     IRPF, PROVISÃO ANUAL, ITENS FIXOS, INSIGHTS, BACKUP AUTO & AGENDADOR)
+// ==============================================================================
+const BACKUPS_DIR = path.join(__dirname, 'backups');
+
+const PNI_CORE_CHECKS = [
+  { code: 'bcg_du', name: 'BCG', dose: 'Dose única', months: 0 },
+  { code: 'hepb_d0', name: 'Hepatite B', dose: 'Ao nascer', months: 0 },
+  { code: 'penta_d1', name: 'Penta', dose: '1ª dose', months: 2 },
+  { code: 'vip_d1', name: 'VIP (Pólio)', dose: '1ª dose', months: 2 },
+  { code: 'pneumo10_d1', name: 'Pneumocócica', dose: '1ª dose', months: 2 },
+  { code: 'rotavirus_d1', name: 'Rotavírus', dose: '1ª dose', months: 2, maxMonths: 8 },
+  { code: 'meningo_d1', name: 'Meningocócica', dose: '1ª dose', months: 3 },
+  { code: 'penta_d2', name: 'Penta', dose: '2ª dose', months: 4 },
+  { code: 'vip_d2', name: 'VIP (Pólio)', dose: '2ª dose', months: 4 },
+  { code: 'pneumo10_d2', name: 'Pneumocócica', dose: '2ª dose', months: 4 },
+  { code: 'rotavirus_d2', name: 'Rotavírus', dose: '2ª dose', months: 4, maxMonths: 24 },
+  { code: 'meningo_d2', name: 'Meningocócica', dose: '2ª dose', months: 5 },
+  { code: 'penta_d3', name: 'Penta', dose: '3ª dose', months: 6 },
+  { code: 'vip_d3', name: 'VIP (Pólio)', dose: '3ª dose', months: 6 },
+  { code: 'febre_amarela_d1', name: 'Febre Amarela', dose: '1ª dose', months: 9 },
+  { code: 'triplice_viral_d1', name: 'Tríplice Viral', dose: '1ª dose', months: 12 },
+  { code: 'pneumo10_ref', name: 'Pneumocócica', dose: 'Reforço', months: 12 },
+  { code: 'meningo_ref', name: 'Meningo C/ACWY', dose: 'Reforço', months: 12 },
+  { code: 'dtp_ref1', name: 'DTP', dose: '1º reforço', months: 15 },
+  { code: 'vip_ref', name: 'VIP (Pólio)', dose: 'Reforço', months: 15 },
+  { code: 'hepa_du', name: 'Hepatite A', dose: 'Dose única', months: 15 },
+  { code: 'tetra_viral_du', name: 'Tetra Viral', dose: 'Dose única', months: 15 },
+  { code: 'dtp_ref2', name: 'DTP', dose: '2º reforço', months: 48 },
+  { code: 'febre_amarela_ref', name: 'Febre Amarela', dose: 'Reforço', months: 48 },
+  { code: 'varicela_d2', name: 'Varicela', dose: '2ª dose', months: 48 },
+  { code: 'hpv_du', name: 'HPV', dose: 'Dose única', months: 108 },
+];
+
+async function computeQuickVaccineAlerts() {
+  const [profiles] = await pool.query(`SELECT id, name, birth_date, COALESCE(profile_type, 'child') AS profile_type FROM vaccine_profiles ORDER BY birth_date DESC`).catch(() => [[]]);
+  const [doses] = await pool.query(`SELECT profile_id, schedule_code, vaccine_name, dose_label, applied_date, next_due_date FROM vaccine_doses`).catch(() => [[]]);
+  const today = formatDateOnly(new Date());
+  const in30Days = addDays(today, 30);
+  const summary = [];
+
+  for (const p of profiles) {
+    const birth = String(p.birth_date).slice(0, 10);
+    const [by, bm, bd] = birth.split('-').map(Number);
+    const [ty, tm, td] = today.split('-').map(Number);
+    let ageMonths = (ty - by) * 12 + (tm - bm);
+    if (td < bd) ageMonths--;
+
+    const pDoses = doses.filter((d) => d.profile_id === p.id);
+    const overdue = [];
+    const dueSoon = [];
+
+    if (p.profile_type === 'child') {
+      const takenCodes = new Set(pDoses.map((d) => d.schedule_code).filter(Boolean));
+      for (const d of pDoses) {
+        const n = String(d.vaccine_name || '').toLowerCase();
+        const dl = String(d.dose_label || '').toLowerCase();
+        if (n.includes('hexavalente')) {
+          if (dl.includes('1')) { takenCodes.add('penta_d1'); takenCodes.add('vip_d1'); }
+          if (dl.includes('2')) { takenCodes.add('penta_d2'); takenCodes.add('vip_d2'); }
+          if (dl.includes('3')) { takenCodes.add('penta_d3'); takenCodes.add('vip_d3'); }
+        }
+        if (n.includes('pneumo')) {
+          if (dl.includes('1')) takenCodes.add('pneumo10_d1');
+          if (dl.includes('2')) takenCodes.add('pneumo10_d2');
+          if (dl.includes('refor')) takenCodes.add('pneumo10_ref');
+        }
+        if (n.includes('acwy')) {
+          if (dl.includes('1')) takenCodes.add('meningo_d1');
+          if (dl.includes('2')) takenCodes.add('meningo_d2');
+          if (dl.includes('12') || dl.includes('1º')) takenCodes.add('meningo_ref');
+        }
+      }
+
+      for (const item of PNI_CORE_CHECKS) {
+        if (takenCodes.has(item.code)) continue;
+        if (item.maxMonths && ageMonths >= item.maxMonths) continue;
+        const target = addMonths(birth, item.months);
+        if (target < today) overdue.push({ name: `${item.name} (${item.dose})`, date: target });
+        else if (target <= in30Days) dueSoon.push({ name: `${item.name} (${item.dose})`, date: target });
+      }
+    }
+
+    for (const d of pDoses) {
+      if (!d.next_due_date) continue;
+      if (p.profile_type === 'child' && d.schedule_code) continue;
+      const nd = String(d.next_due_date).slice(0, 10);
+      const alreadyFollowed = pDoses.some(
+        (o) => o.vaccine_name.toLowerCase() === d.vaccine_name.toLowerCase() && String(o.applied_date).slice(0, 10) > String(d.applied_date).slice(0, 10)
+      );
+      if (alreadyFollowed) continue;
+      if (nd < today) overdue.push({ name: `${d.vaccine_name} (próx.)`, date: nd });
+      else if (nd <= in30Days) dueSoon.push({ name: `${d.vaccine_name} (próx.)`, date: nd });
+    }
+
+    summary.push({
+      profile_id: p.id,
+      name: p.name,
+      birth_date: birth,
+      overdue_count: overdue.length,
+      due_soon_count: dueSoon.length,
+      overdue: overdue.slice(0, 5),
+      due_soon: dueSoon.slice(0, 5),
+    });
+  }
+  return summary;
+}
+
+// 23.1 Curva de Crescimento Infantil & Pesagens/Medidas Corporais
+app.get('/api/health/growth', authenticate, async (req, res) => {
+  try {
+    const { child, profile_id } = req.query;
+    let where = '';
+    let params = [];
+    if (profile_id && child && child !== 'all') {
+      where = `WHERE profile_id = ? OR (profile_id IS NULL AND LOWER(child_name) = LOWER(?))`;
+      params = [profile_id, child];
+    } else if (profile_id) {
+      where = `WHERE profile_id = ?`;
+      params = [profile_id];
+    } else if (child && child !== 'all') {
+      where = `WHERE child_name = ?`;
+      params = [child];
+    }
+    const [logs] = await pool.query(
+      `SELECT * FROM child_growth_logs ${where} ORDER BY measured_date ASC, created_at ASC`,
+      params
+    );
+    res.json({
+      logs: logs.map((l) => {
+        const w = l.weight_kg !== null ? Number(l.weight_kg) : null;
+        const h = l.height_cm !== null ? Number(l.height_cm) : null;
+        const bmi = w && h && h > 0 ? Number((w / ((h / 100) * (h / 100))).toFixed(1)) : null;
+        return {
+          ...l,
+          measured_date: String(l.measured_date).slice(0, 10),
+          weight_kg: w,
+          height_cm: h,
+          head_cm: l.head_cm !== null ? Number(l.head_cm) : null,
+          waist_cm: l.waist_cm !== undefined && l.waist_cm !== null ? Number(l.waist_cm) : null,
+          body_fat_pct: l.body_fat_pct !== undefined && l.body_fat_pct !== null ? Number(l.body_fat_pct) : null,
+          bmi,
+        };
+      }),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/health/growth', authenticate, async (req, res) => {
+  try {
+    const {
+      profile_id = null, child_name, measured_date, weight_kg = null, height_cm = null,
+      head_cm = null, waist_cm = null, body_fat_pct = null, notes = null,
+    } = req.body;
+    if (!child_name?.trim()) return res.status(400).json({ error: 'Informe o nome do membro.' });
+    const cleanDate = normDateOnly(measured_date) || formatDateOnly(new Date());
+    const parsedWeight = weight_kg !== '' && weight_kg !== null ? Number(String(weight_kg).replace(',', '.')) : null;
+    const parsedHeight = height_cm !== '' && height_cm !== null ? Number(String(height_cm).replace(',', '.')) : null;
+    const parsedHead = head_cm !== '' && head_cm !== null ? Number(String(head_cm).replace(',', '.')) : null;
+    const parsedWaist = waist_cm !== '' && waist_cm !== null ? Number(String(waist_cm).replace(',', '.')) : null;
+    const parsedBf = body_fat_pct !== '' && body_fat_pct !== null ? Number(String(body_fat_pct).replace(',', '.')) : null;
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO child_growth_logs (id, profile_id, child_name, measured_date, weight_kg, height_cm, head_cm, waist_cm, body_fat_pct, notes, recorded_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        profile_id || null,
+        child_name.trim(),
+        cleanDate,
+        parsedWeight,
+        parsedHeight,
+        parsedHead,
+        parsedWaist,
+        parsedBf,
+        notes?.trim() || null,
+        req.userId,
+      ]
+    );
+    // Se tiver altura informada e perfil vinculado, sincroniza altura padrão na meta corporal (se existir ou criar)
+    if (profile_id && parsedHeight && parsedHeight > 0) {
+      await pool.query(
+        `UPDATE health_body_goals SET height_cm = ? WHERE profile_id = ? AND height_cm IS NULL`,
+        [parsedHeight, profile_id]
+      ).catch(() => {});
+    }
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/health/growth/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM child_growth_logs WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Sincronizar Perfil Unificado da Criança (cria em S.O.S. ou Escola a partir de Vacinas se ainda não existir)
+app.post('/api/health/sync-child-profile', authenticate, async (req, res) => {
+  try {
+    const { profile_id } = req.body;
+    const [[vp]] = await pool.query(`SELECT * FROM vaccine_profiles WHERE id = ?`, [profile_id]);
+    if (!vp) return res.status(404).json({ error: 'Perfil não encontrado.' });
+
+    let syncedSos = false;
+    const [existingSos] = await pool.query(`SELECT id FROM emergency_profiles WHERE LOWER(member_name) = LOWER(?) LIMIT 1`, [vp.name]);
+    if (existingSos.length === 0) {
+      await pool.query(
+        `INSERT INTO emergency_profiles (id, member_name, blood_type, allergies, doctor_name, notes)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [uuid(), vp.name, vp.blood_type || null, vp.allergies || null, vp.pediatrician_name || null, vp.cns_sus ? `Cartão SUS: ${vp.cns_sus}` : null]
+      );
+      syncedSos = true;
+    } else {
+      await pool.query(
+        `UPDATE emergency_profiles SET blood_type = COALESCE(?, blood_type), allergies = COALESCE(?, allergies), doctor_name = COALESCE(?, doctor_name) WHERE id = ?`,
+        [vp.blood_type || null, vp.allergies || null, vp.pediatrician_name || null, existingSos[0].id]
+      );
+      syncedSos = true;
+    }
+    res.json({ ok: true, syncedSos });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 23.2 Farmacinha de Casa (Estoque & Validade de Remédios)
+app.get('/api/health/cabinet', authenticate, async (_req, res) => {
+  try {
+    const [items] = await pool.query(
+      `SELECT * FROM medicine_cabinet ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, name ASC`
+    );
+    res.json({
+      items: items.map((i) => ({
+        ...i,
+        expiry_date: i.expiry_date ? String(i.expiry_date).slice(0, 10) : null,
+        is_low_stock: Boolean(i.is_low_stock),
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/health/cabinet', authenticate, async (req, res) => {
+  try {
+    const {
+      name, active_ingredient = null, form_type = 'Gotas / Líquido', quantity_label = null,
+      expiry_date = null, location_hint = null, for_who = 'Família', is_low_stock = false, notes = null,
+    } = req.body;
+    if (!name?.trim()) return res.status(400).json({ error: 'Informe o nome do medicamento.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO medicine_cabinet (id, name, active_ingredient, form_type, quantity_label, expiry_date, location_hint, for_who, is_low_stock, notes, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, name.trim(), active_ingredient?.trim() || null, form_type, quantity_label?.trim() || null, normDateOnly(expiry_date), location_hint?.trim() || null, for_who, is_low_stock ? 1 : 0, notes?.trim() || null, req.userId]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/health/cabinet/:id', authenticate, async (req, res) => {
+  try {
+    const { is_low_stock, expiry_date, quantity_label } = req.body;
+    await pool.query(
+      `UPDATE medicine_cabinet
+       SET is_low_stock = COALESCE(?, is_low_stock),
+           expiry_date = COALESCE(?, expiry_date),
+           quantity_label = COALESCE(?, quantity_label)
+       WHERE id = ?`,
+      [
+        is_low_stock !== undefined ? (is_low_stock ? 1 : 0) : null,
+        expiry_date !== undefined ? normDateOnly(expiry_date) : null,
+        quantity_label !== undefined ? quantity_label : null,
+        req.params.id,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/health/cabinet/:id/to-shopping', authenticate, async (req, res) => {
+  try {
+    const [[med]] = await pool.query(`SELECT * FROM medicine_cabinet WHERE id = ?`, [req.params.id]);
+    if (!med) return res.status(404).json({ error: 'Medicamento não encontrado.' });
+    await pool.query(
+      `INSERT INTO shopping_items (id, name, quantity, category, added_by) VALUES (?, ?, '1 un', 'Farmácia', ?)`,
+      [uuid(), `${med.name}${med.form_type ? ` (${med.form_type})` : ''}`, req.userId]
+    );
+    await pool.query(`UPDATE medicine_cabinet SET is_low_stock = 1 WHERE id = ?`, [med.id]);
+    res.status(201).json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/health/cabinet/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM medicine_cabinet WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 23.3 Itens Fixos da Casa (Reposição em 1 Toque na Lista de Compras)
+app.get('/api/pantry/staples', authenticate, async (_req, res) => {
+  try {
+    const [items] = await pool.query(`SELECT * FROM pantry_staples ORDER BY category ASC, name ASC`);
+    res.json({ items });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/pantry/staples', authenticate, async (req, res) => {
+  try {
+    const { name, quantity = '1 un', category = 'Mercado' } = req.body;
+    if (!name?.trim()) return res.status(400).json({ error: 'Informe o nome do item fixo.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO pantry_staples (id, name, quantity, category) VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE quantity = VALUES(quantity), category = VALUES(category)`,
+      [id, name.trim(), quantity.trim() || '1 un', category]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/pantry/staples/:id/to-shopping', authenticate, async (req, res) => {
+  try {
+    const [[st]] = await pool.query(`SELECT * FROM pantry_staples WHERE id = ?`, [req.params.id]);
+    if (!st) return res.status(404).json({ error: 'Item não encontrado.' });
+    await pool.query(
+      `INSERT INTO shopping_items (id, name, quantity, category, added_by) VALUES (?, ?, ?, ?, ?)`,
+      [uuid(), st.name, st.quantity || '1 un', st.category || 'Mercado', req.userId]
+    );
+    res.status(201).json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/pantry/staples/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM pantry_staples WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 23.4 Reembolsos de Plano de Saúde / Convênio
+app.get('/api/finance/reimbursements', authenticate, async (_req, res) => {
+  try {
+    const [items] = await pool.query(`SELECT * FROM health_reimbursements ORDER BY service_date DESC, created_at DESC`);
+    res.json({
+      items: items.map((r) => ({
+        ...r,
+        service_date: String(r.service_date).slice(0, 10),
+        amount_paid: Number(r.amount_paid || 0),
+        expected_refund: Number(r.expected_refund || 0),
+        received_amount: Number(r.received_amount || 0),
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/finance/reimbursements', authenticate, async (req, res) => {
+  try {
+    const {
+      patient_name, provider_name, procedure_title, service_date,
+      amount_paid = 0, expected_refund = 0, protocol_number = null, notes = null,
+    } = req.body;
+    if (!patient_name?.trim() || !procedure_title?.trim()) {
+      return res.status(400).json({ error: 'Informe paciente e procedimento.' });
+    }
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO health_reimbursements (id, patient_name, provider_name, procedure_title, service_date, amount_paid, expected_refund, protocol_number, notes, owner_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id, patient_name.trim(), provider_name?.trim() || 'Plano de Saúde', procedure_title.trim(),
+        normDateOnly(service_date) || formatDateOnly(new Date()),
+        Number(amount_paid || 0), Number(expected_refund || 0),
+        protocol_number?.trim() || null, notes?.trim() || null, req.userId,
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/finance/reimbursements/:id', authenticate, async (req, res) => {
+  try {
+    const { status, received_amount, create_income = false } = req.body;
+    const [[existing]] = await pool.query(`SELECT * FROM health_reimbursements WHERE id = ?`, [req.params.id]);
+    if (!existing) return res.status(404).json({ error: 'Reembolso não encontrado.' });
+
+    const finalReceived = received_amount !== undefined ? Number(received_amount) : Number(existing.received_amount || existing.expected_refund || 0);
+    let txId = existing.transaction_id;
+
+    if (status === 'paid' && create_income && !txId && finalReceived > 0) {
+      txId = uuid();
+      const today = formatDateOnly(new Date());
+      await pool.query(
+        `INSERT INTO transactions (id, title, description, type, amount, due_date, paid_date, status, payment_method, owner_id, paid_by_id, visibility, shared_with, split_type)
+         VALUES (?, ?, ?, 'income', ?, ?, ?, 'paid', 'transferencia', ?, ?, 'family', '[]', 'none')`,
+        [
+          txId,
+          `Reembolso Convênio: ${existing.procedure_title} (${existing.patient_name})`,
+          `Convênio: ${existing.provider_name}${existing.protocol_number ? ` • Protocolo: ${existing.protocol_number}` : ''}`,
+          finalReceived,
+          today,
+          today,
+          req.userId,
+          req.userId,
+        ]
+      );
+    }
+
+    await pool.query(
+      `UPDATE health_reimbursements SET status = COALESCE(?, status), received_amount = ?, transaction_id = ? WHERE id = ?`,
+      [status || null, finalReceived, txId, req.params.id]
+    );
+    res.json({ ok: true, transaction_id: txId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/finance/reimbursements/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM health_reimbursements WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 23.5 Relatório Anual de Despesas Dedutíveis IRPF
+app.get('/api/finance/irpf', authenticate, async (req, res) => {
+  try {
+    const year = parseInt(String(req.query.year || new Date().getFullYear()), 10);
+    const [items] = await pool.query(
+      `SELECT t.id, t.title, t.description, t.amount, t.due_date, t.paid_date, t.status, t.irpf_category,
+              c.name AS category_name, u.name AS owner_name
+       FROM transactions t
+       LEFT JOIN categories c ON c.id = t.category_id
+       LEFT JOIN users u ON u.id = t.owner_id
+       WHERE t.type = 'expense' AND t.status != 'cancelled'
+         AND t.is_irpf_deductible = 1
+         AND YEAR(COALESCE(t.paid_date, t.due_date)) = ?
+         AND (t.visibility = 'family' OR t.owner_id = ?)
+       ORDER BY COALESCE(t.paid_date, t.due_date) ASC`,
+      [year, req.userId]
+    );
+
+    const byCategory = {};
+    let total = 0;
+    for (const r of items) {
+      const val = Number(r.amount || 0);
+      total += val;
+      const cat = r.irpf_category || r.category_name || 'Saúde';
+      byCategory[cat] = Number(((byCategory[cat] || 0) + val).toFixed(2));
+    }
+    res.json({
+      year,
+      total: Number(total.toFixed(2)),
+      byCategory,
+      items: items.map((r) => ({
+        ...r,
+        amount: Number(r.amount || 0),
+        due_date: String(r.due_date).slice(0, 10),
+        paid_date: r.paid_date ? String(r.paid_date).slice(0, 10) : null,
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 23.6 Provisão de Contas Anuais (IPVA, IPTU, Seguro, Material Escolar)
+app.get('/api/finance/annual-provisions', authenticate, async (_req, res) => {
+  try {
+    const [items] = await pool.query(`SELECT * FROM annual_provisions ORDER BY due_month ASC, title ASC`);
+    const totalAnnual = items.reduce((s, i) => s + Number(i.estimated_amount || 0), 0);
+    const totalSaved = items.reduce((s, i) => s + Number(i.saved_amount || 0), 0);
+    const monthlyReserve = Number((totalAnnual / 12).toFixed(2));
+    res.json({
+      items: items.map((i) => ({
+        ...i,
+        estimated_amount: Number(i.estimated_amount || 0),
+        saved_amount: Number(i.saved_amount || 0),
+        due_month: Number(i.due_month || 1),
+        monthly_slice: Number((Number(i.estimated_amount || 0) / 12).toFixed(2)),
+      })),
+      summary: {
+        totalAnnual: Number(totalAnnual.toFixed(2)),
+        totalSaved: Number(totalSaved.toFixed(2)),
+        monthlyReserve,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/finance/annual-provisions', authenticate, async (req, res) => {
+  try {
+    const { title, category = 'Imposto / Taxa', estimated_amount = 0, due_month = 1, saved_amount = 0, notes = null } = req.body;
+    if (!title?.trim()) return res.status(400).json({ error: 'Informe o nome da conta anual.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO annual_provisions (id, title, category, estimated_amount, due_month, saved_amount, notes, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, title.trim(), category, Number(estimated_amount || 0), Math.max(1, Math.min(12, Number(due_month || 1))), Number(saved_amount || 0), notes?.trim() || null, req.userId]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/finance/annual-provisions/:id', authenticate, async (req, res) => {
+  try {
+    const { saved_amount, estimated_amount } = req.body;
+    await pool.query(
+      `UPDATE annual_provisions
+       SET saved_amount = COALESCE(?, saved_amount),
+           estimated_amount = COALESCE(?, estimated_amount)
+       WHERE id = ?`,
+      [saved_amount !== undefined ? Number(saved_amount) : null, estimated_amount !== undefined ? Number(estimated_amount) : null, req.params.id]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/finance/annual-provisions/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM annual_provisions WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 23.7 Radar de Insights Financeiros Automáticos (mês atual vs anterior + parcelas acabando)
+app.get('/api/finance/insights', authenticate, async (req, res) => {
+  try {
+    const month = String(req.query.month || formatDateOnly(new Date()).slice(0, 7));
+    const prevMonth = addMonths(`${month}-01`, -1).slice(0, 7);
+
+    const [curCats] = await pool.query(
+      `SELECT COALESCE(c.name, 'Outros') AS category, COALESCE(c.color, '#64748b') AS color, SUM(t.amount) AS total
+       FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+       WHERE t.type = 'expense' AND t.status != 'cancelled'
+         AND DATE_FORMAT(t.due_date, '%Y-%m') = ?
+         AND (t.visibility = 'family' OR t.owner_id = ?)
+       GROUP BY category, color`,
+      [month, req.userId]
+    );
+
+    const [prevCats] = await pool.query(
+      `SELECT COALESCE(c.name, 'Outros') AS category, SUM(t.amount) AS total
+       FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+       WHERE t.type = 'expense' AND t.status != 'cancelled'
+         AND DATE_FORMAT(t.due_date, '%Y-%m') = ?
+         AND (t.visibility = 'family' OR t.owner_id = ?)
+       GROUP BY category`,
+      [prevMonth, req.userId]
+    );
+
+    const prevMap = new Map(prevCats.map((r) => [r.category, Number(r.total || 0)]));
+    const comparisons = curCats
+      .map((r) => {
+        const cur = Number(r.total || 0);
+        const prev = prevMap.get(r.category) || 0;
+        const diff = Number((cur - prev).toFixed(2));
+        const pct = prev > 0 ? Math.round(((cur - prev) / prev) * 100) : null;
+        return { category: r.category, color: r.color, current: cur, previous: prev, diff, pct };
+      })
+      .sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
+
+    // Parcelas que terminam neste mês (liberando caixa no próximo mês!)
+    const [endingInstallments] = await pool.query(
+      `SELECT id, title, amount, due_date, installment_number, installment_total
+       FROM transactions
+       WHERE type = 'expense' AND status != 'cancelled'
+         AND installment_total > 1 AND installment_number = installment_total
+         AND DATE_FORMAT(due_date, '%Y-%m') = ?
+         AND (visibility = 'family' OR owner_id = ?)`,
+      [month, req.userId]
+    );
+
+    const freedNextMonth = Number(
+      endingInstallments.reduce((s, r) => s + Number(r.amount || 0), 0).toFixed(2)
+    );
+    const curTotal = Number(curCats.reduce((s, r) => s + Number(r.total || 0), 0).toFixed(2));
+    const prevTotal = Number(prevCats.reduce((s, r) => s + Number(r.total || 0), 0).toFixed(2));
+
+    res.json({
+      month,
+      prevMonth,
+      curTotal,
+      prevTotal,
+      totalDiffPct: prevTotal > 0 ? Math.round(((curTotal - prevTotal) / prevTotal) * 100) : null,
+      comparisons: comparisons.slice(0, 8),
+      endingInstallments: endingInstallments.map((i) => ({ ...i, amount: Number(i.amount || 0), due_date: String(i.due_date).slice(0, 10) })),
+      freedNextMonth,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 23.8 Resumo Vivo de Saúde para o Painel (Vacinas + Febre Ativa + Farmacinha)
+app.get('/api/health/dashboard-pulse', authenticate, async (_req, res) => {
+  try {
+    const vaccines = await computeQuickVaccineAlerts();
+    const today = formatDateOnly(new Date());
+    const in30Days = addDays(today, 30);
+
+    // Doses de febre/remédio das últimas 24h com next_dose_at
+    const [recentFever] = await pool.query(
+      `SELECT * FROM fever_logs
+       WHERE measured_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)
+       ORDER BY measured_at DESC LIMIT 20`
+    ).catch(() => [[]]);
+
+    const activeFeverByPatient = [];
+    const seenPatients = new Set();
+    for (const f of recentFever) {
+      if (seenPatients.has(f.patient_name)) continue;
+      seenPatients.add(f.patient_name);
+      activeFeverByPatient.push({
+        id: f.id,
+        patient_name: f.patient_name,
+        temperature: f.temperature !== null ? Number(f.temperature) : null,
+        medication_name: f.medication_name,
+        medication_dose: f.medication_dose,
+        measured_at: f.measured_at,
+        next_dose_at: f.next_dose_at,
+      });
+    }
+
+    const [expiringMeds] = await pool.query(
+      `SELECT id, name, expiry_date, is_low_stock FROM medicine_cabinet
+       WHERE (expiry_date IS NOT NULL AND expiry_date <= ?) OR is_low_stock = 1
+       ORDER BY expiry_date ASC LIMIT 10`,
+      [in30Days]
+    ).catch(() => [[]]);
+
+    const [dueCheckups] = await pool.query(
+      `SELECT c.id, c.title, c.next_due_date, p.name AS profile_name
+       FROM health_checkups c JOIN vaccine_profiles p ON p.id = c.profile_id
+       WHERE c.next_due_date IS NOT NULL AND c.next_due_date <= ?
+       ORDER BY c.next_due_date ASC LIMIT 8`,
+      [addDays(today, 15)]
+    ).catch(() => [[]]);
+
+    const [lowCont] = await pool.query(
+      `SELECT m.id, m.name, m.stock_units, m.daily_units, p.name AS profile_name
+       FROM health_medications m JOIN vaccine_profiles p ON p.id = m.profile_id
+       WHERE m.med_mode = 'continuous' AND m.is_active = 1
+         AND m.stock_units IS NOT NULL AND m.daily_units IS NOT NULL AND m.daily_units > 0
+         AND (m.stock_units / m.daily_units) <= 7`
+    ).catch(() => [[]]);
+
+    res.json({
+      vaccines,
+      activeFever: activeFeverByPatient,
+      cabinetAlerts: expiringMeds.map((m) => ({
+        ...m,
+        expiry_date: m.expiry_date ? String(m.expiry_date).slice(0, 10) : null,
+        is_low_stock: Boolean(m.is_low_stock),
+      })),
+      checkupAlerts: dueCheckups.map((c) => ({
+        ...c,
+        next_due_date: String(c.next_due_date).slice(0, 10),
+      })),
+      lowContinuousMeds: lowCont,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 23.9 Backup Automático Agendado no Disco (backups/ — retenção das últimas 8 cópias)
+async function performAutoBackupFile() {
+  await fs.mkdir(BACKUPS_DIR, { recursive: true });
+  const tables = [
+    'categories', 'credit_cards', 'projects', 'project_milestones', 'transactions', 'transaction_splits',
+    'tasks', 'calendar_events', 'family_settings', 'shopping_items', 'meal_plans', 'family_notes',
+    'useful_contacts', 'savings_goals', 'goal_contributions', 'category_budgets', 'vault_documents',
+    'maintenance_items', 'health_records', 'family_rewards', 'member_points_log',
+    'students', 'school_schedule', 'school_assignments', 'school_grades', 'school_supplies',
+    'emergency_profiles', 'special_dates', 'wishlist_items', 'trips', 'trip_packing_items',
+    'bank_accounts', 'recipes', 'family_polls', 'fever_logs', 'vaccine_profiles', 'vaccine_doses',
+    'child_growth_logs', 'medicine_cabinet', 'health_reimbursements', 'annual_provisions', 'pantry_staples',
+    'health_timeline_events', 'health_exams', 'health_medications', 'health_vitals', 'health_checkups',
+    'health_body_goals', 'health_workouts',
+  ];
+  const backup = { app: 'CasaPlan — Backup Automático', exported_at: new Date().toISOString(), tables: {} };
+  const [safeUsers] = await pool.query(`SELECT id, name, email, role, relationship, monthly_income, color, is_active, created_at FROM users`);
+  backup.tables.users = safeUsers;
+  for (const tbl of tables) {
+    const [rows] = await pool.query(`SELECT * FROM \`${tbl}\``).catch(() => [[]]);
+    backup.tables[tbl] = rows;
+  }
+
+  const today = formatDateOnly(new Date());
+  const fileName = `casaplan-auto-${today}.json`;
+  const filePath = path.join(BACKUPS_DIR, fileName);
+  await fs.writeFile(filePath, JSON.stringify(backup, null, 2), 'utf8');
+
+  // Retenção das últimas 8 cópias
+  const files = (await fs.readdir(BACKUPS_DIR)).filter((f) => f.startsWith('casaplan-auto-') && f.endsWith('.json')).sort();
+  while (files.length > 8) {
+    const oldest = files.shift();
+    await fs.unlink(path.join(BACKUPS_DIR, oldest)).catch(() => {});
+  }
+
+  await pool.query(
+    `INSERT INTO family_settings (setting_key, setting_value) VALUES ('auto_backup_last_date', ?)
+     ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+    [today]
+  );
+  return { fileName, date: today };
+}
+
+app.get('/api/admin/auto-backups', authenticate, requireAdmin, async (_req, res) => {
+  try {
+    await fs.mkdir(BACKUPS_DIR, { recursive: true });
+    const names = (await fs.readdir(BACKUPS_DIR)).filter((f) => f.endsWith('.json')).sort().reverse();
+    const files = [];
+    for (const name of names) {
+      const st = await fs.stat(path.join(BACKUPS_DIR, name)).catch(() => null);
+      if (st) files.push({ name, size_kb: Math.round(st.size / 1024), updated_at: st.mtime.toISOString() });
+    }
+    res.json({ files });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/auto-backups/run', authenticate, requireAdmin, async (_req, res) => {
+  try {
+    const result = await performAutoBackupFile();
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/admin/auto-backups/download/:filename', authenticate, requireAdmin, async (req, res) => {
+  try {
+    const safeName = path.basename(req.params.filename);
+    if (!safeName.endsWith('.json')) return res.status(400).json({ error: 'Arquivo inválido.' });
+    const filePath = path.join(BACKUPS_DIR, safeName);
+    res.download(filePath, safeName);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 23.10 Agendador Proativo Global (60s): Remédios/Febre + Bom Dia + Alertas Saúde/Casa + Backup Semanal
+setInterval(async () => {
+  if (!pool) return;
+  try {
+    const now = new Date();
+    const today = formatDateOnly(now);
+    const nowStr = toMysqlLocalDateTime(now);
+    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+    const [settingsRows] = await pool.query(`SELECT setting_key, setting_value FROM family_settings`).catch(() => [[]]);
+    const cfg = {};
+    for (const r of settingsRows) cfg[r.setting_key] = r.setting_value;
+
+    // A) Lembrete imediato de próxima dose de remédio no Diário de Febre
+    if (cfg.proactive_alerts_enabled !== '0') {
+      const [dueMeds] = await pool.query(
+        `SELECT id, patient_name, medication_name, medication_dose, next_dose_at
+         FROM fever_logs
+         WHERE medication_name IS NOT NULL AND next_dose_at IS NOT NULL
+           AND whatsapp_notified = 0
+           AND next_dose_at <= ?
+           AND measured_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)`,
+        [nowStr]
+      ).catch(() => [[]]);
+
+      for (const m of dueMeds) {
+        await pool.query(`UPDATE fever_logs SET whatsapp_notified = 1 WHERE id = ?`, [m.id]);
+        await whatsappBot.broadcastToFamily(
+          `🌡️ *Hora do Remédio (${m.patient_name}):*\n` +
+          `Já deu o horário da próxima dose de *${m.medication_name}*${m.medication_dose ? ` (${m.medication_dose})` : ''}.\n` +
+          `_Se quiser registrar a nova temperatura por aqui, envie: "febre ${m.patient_name} 37.5 ${m.medication_name}"_`
+        );
+      }
+    }
+
+    // B) Bom Dia Automático (horário configurável, 1x por dia)
+    const morningTime = cfg.proactive_morning_time || '07:30';
+    if (cfg.proactive_morning_enabled === '1' && cfg.proactive_last_morning_date !== today && hhmm >= morningTime && hhmm <= '11:30') {
+      await pool.query(
+        `INSERT INTO family_settings (setting_key, setting_value) VALUES ('proactive_last_morning_date', ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+        [today]
+      );
+      const dow = now.getDay();
+      const [backpack] = await pool.query(
+        `SELECT s.name AS student_name, sc.subject, sc.bring_items FROM school_schedule sc JOIN students s ON s.id = sc.student_id WHERE sc.day_of_week = ?`,
+        [dow]
+      ).catch(() => [[]]);
+      const [billsToday] = await pool.query(
+        `SELECT title, amount FROM transactions WHERE type = 'expense' AND status = 'pending' AND due_date = ? LIMIT 5`,
+        [today]
+      ).catch(() => [[]]);
+      const [tasksOpen] = await pool.query(
+        `SELECT title FROM tasks WHERE status != 'done' AND (due_date IS NULL OR due_date <= ?) LIMIT 5`,
+        [today]
+      ).catch(() => [[]]);
+
+      const lines = [`☀️ *Bom dia, ${cfg.family_name || 'Família'}!* (${today.split('-').reverse().join('/')})`, ''];
+      if (backpack.length > 0) {
+        lines.push('🎒 *Escola / Mochila hoje:*');
+        backpack.forEach((b) => lines.push(`• ${b.student_name}: ${b.subject}${b.bring_items ? ` _(levar: ${b.bring_items})_` : ''}`));
+        lines.push('');
+      }
+      if (billsToday.length > 0) {
+        lines.push('💸 *Contas vencendo hoje:*');
+        billsToday.forEach((b) => lines.push(`• ${b.title} — R$ ${Number(b.amount).toFixed(2)}`));
+        lines.push('');
+      }
+      if (tasksOpen.length > 0) {
+        lines.push('✅ *Tarefas do dia:*');
+        tasksOpen.forEach((t) => lines.push(`• ${t.title}`));
+      }
+      if (lines.length > 2) {
+        await whatsappBot.broadcastToFamily(lines.join('\n'));
+      }
+    }
+
+    // C) Alertas Cirúrgicos Diários (09:00, 1x por dia: Vacinas, Farmacinha, Aniversários)
+    if (cfg.proactive_alerts_enabled === '1' && cfg.proactive_last_alerts_date !== today && hhmm >= '09:00' && hhmm <= '12:00') {
+      await pool.query(
+        `INSERT INTO family_settings (setting_key, setting_value) VALUES ('proactive_last_alerts_date', ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+        [today]
+      );
+      const alertLines = [];
+      const vacSummary = await computeQuickVaccineAlerts();
+      for (const v of vacSummary) {
+        if (v.overdue_count > 0) {
+          alertLines.push(`💉 *Vacinas em atraso (${v.name}):* ${v.overdue.map((x) => x.name).join(', ')}`);
+        } else if (v.due_soon_count > 0) {
+          alertLines.push(`💉 *Vacina próxima (${v.name}):* ${v.due_soon[0].name} em ${v.due_soon[0].date.split('-').reverse().join('/')}`);
+        }
+      }
+      const in15 = addDays(today, 15);
+      const [expMeds] = await pool.query(
+        `SELECT name, expiry_date FROM medicine_cabinet WHERE expiry_date IS NOT NULL AND expiry_date <= ? LIMIT 4`,
+        [in15]
+      ).catch(() => [[]]);
+      if (expMeds.length > 0) {
+        alertLines.push(`💊 *Farmacinha vencendo/vencida:* ${expMeds.map((m) => `${m.name} (${String(m.expiry_date).slice(0, 10).split('-').reverse().join('/')})`).join(', ')}`);
+      }
+      if (alertLines.length > 0) {
+        await whatsappBot.broadcastToFamily(`🔔 *Alertas CasaPlan:*\n\n${alertLines.join('\n')}`);
+      }
+    }
+
+    // D) Backup Automático Semanal (a cada 7 dias, às 03:00+ ou quando pendente)
+    if (cfg.auto_backup_enabled !== '0') {
+      const lastBkp = cfg.auto_backup_last_date || '';
+      const shouldRun = !lastBkp || addDays(lastBkp, 7) <= today;
+      if (shouldRun) {
+        await performAutoBackupFile().catch(() => {});
+      }
+    }
+  } catch {
+    // ignore
+  }
+}, 60_000);
+
+// ==============================================================================
+// 24. FASE 11 — HUB PESSOAL DE SAÚDE POR MEMBRO (TIMELINE, EXAMES/LAUDOS,
+//     MEDICAÇÕES/DOSES/TRATAMENTOS, SINAIS VITAIS & CHECK-UPS PREVENTIVOS)
+// ==============================================================================
+
+// 24.1 Linha do Tempo Clínica
+app.get('/api/health/timeline', authenticate, async (req, res) => {
+  try {
+    const { profile_id } = req.query;
+    if (!profile_id) return res.json({ events: [] });
+    const [events] = await pool.query(
+      `SELECT * FROM health_timeline_events WHERE profile_id = ? ORDER BY event_date DESC, created_at DESC`,
+      [profile_id]
+    );
+    res.json({
+      events: events.map((e) => ({
+        ...e,
+        event_date: e.event_date ? String(e.event_date).slice(0, 10) : null,
+        end_date: e.end_date ? String(e.end_date).slice(0, 10) : null,
+        follow_up_date: e.follow_up_date ? String(e.follow_up_date).slice(0, 10) : null,
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/health/timeline', authenticate, async (req, res) => {
+  try {
+    const {
+      profile_id, event_type = 'illness', title, event_date, end_date = null,
+      specialty_or_place = null, doctor_name = null, symptoms = null,
+      diagnosis_or_outcome = null, medications_used = null, follow_up_date = null,
+      attachment_url = null, notes = null,
+    } = req.body;
+    if (!profile_id || !title?.trim()) return res.status(400).json({ error: 'Informe perfil e título do episódio.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO health_timeline_events (
+        id, profile_id, event_type, title, event_date, end_date, specialty_or_place, doctor_name,
+        symptoms, diagnosis_or_outcome, medications_used, follow_up_date, attachment_url, notes, recorded_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id, profile_id, event_type, title.trim(),
+        normDateOnly(event_date) || formatDateOnly(new Date()),
+        normDateOnly(end_date),
+        specialty_or_place?.trim() || null,
+        doctor_name?.trim() || null,
+        symptoms?.trim() || null,
+        diagnosis_or_outcome?.trim() || null,
+        medications_used?.trim() || null,
+        normDateOnly(follow_up_date),
+        attachment_url?.trim() || null,
+        notes?.trim() || null,
+        req.userId,
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/health/timeline/:id', authenticate, async (req, res) => {
+  try {
+    const {
+      event_type = 'illness', title, event_date, end_date = null,
+      specialty_or_place = null, doctor_name = null, symptoms = null,
+      diagnosis_or_outcome = null, medications_used = null, follow_up_date = null,
+      attachment_url = null, notes = null,
+    } = req.body;
+    if (!title?.trim()) return res.status(400).json({ error: 'Informe o título do episódio.' });
+    await pool.query(
+      `UPDATE health_timeline_events
+       SET event_type = ?, title = ?, event_date = ?, end_date = ?, specialty_or_place = ?, doctor_name = ?,
+           symptoms = ?, diagnosis_or_outcome = ?, medications_used = ?, follow_up_date = ?, attachment_url = ?, notes = ?
+       WHERE id = ?`,
+      [
+        event_type, title.trim(),
+        normDateOnly(event_date) || formatDateOnly(new Date()),
+        normDateOnly(end_date),
+        specialty_or_place?.trim() || null,
+        doctor_name?.trim() || null,
+        symptoms?.trim() || null,
+        diagnosis_or_outcome?.trim() || null,
+        medications_used?.trim() || null,
+        normDateOnly(follow_up_date),
+        attachment_url?.trim() || null,
+        notes?.trim() || null,
+        req.params.id,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/health/timeline/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM health_timeline_events WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 24.2 Central de Exames, Laudos (PDF/Foto) & Marcadores
+app.get('/api/health/exams', authenticate, async (req, res) => {
+  try {
+    const { profile_id } = req.query;
+    if (!profile_id) return res.json({ exams: [] });
+    const [exams] = await pool.query(
+      `SELECT * FROM health_exams WHERE profile_id = ? ORDER BY exam_date DESC, created_at DESC`,
+      [profile_id]
+    );
+    res.json({
+      exams: exams.map((e) => {
+        let markers = [];
+        try {
+          markers = typeof e.markers_json === 'string' ? JSON.parse(e.markers_json) : (e.markers_json || []);
+        } catch {
+          markers = [];
+        }
+        return {
+          ...e,
+          exam_date: e.exam_date ? String(e.exam_date).slice(0, 10) : null,
+          markers: Array.isArray(markers) ? markers : [],
+        };
+      }),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/health/exams', authenticate, async (req, res) => {
+  try {
+    const {
+      profile_id, exam_name, category = 'Laboratorial', exam_date,
+      lab_or_clinic = null, doctor_name = null, result_summary = null,
+      status = 'normal', markers = [], attachment_url = null,
+    } = req.body;
+    if (!profile_id || !exam_name?.trim()) return res.status(400).json({ error: 'Informe perfil e nome do exame.' });
+    const id = uuid();
+    const cleanMarkers = Array.isArray(markers)
+      ? markers
+          .filter((m) => m?.name?.trim() && m.value !== '' && m.value !== null && !isNaN(Number(String(m.value).replace(',', '.'))))
+          .map((m) => ({ name: m.name.trim(), value: Number(String(m.value).replace(',', '.')), unit: (m.unit || '').trim() }))
+      : [];
+
+    await pool.query(
+      `INSERT INTO health_exams (
+        id, profile_id, exam_name, category, exam_date, lab_or_clinic, doctor_name,
+        result_summary, status, markers_json, attachment_url, recorded_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id, profile_id, exam_name.trim(), category,
+        normDateOnly(exam_date) || formatDateOnly(new Date()),
+        lab_or_clinic?.trim() || null,
+        doctor_name?.trim() || null,
+        result_summary?.trim() || null,
+        ['normal', 'attention', 'altered', 'pending'].includes(status) ? status : 'normal',
+        cleanMarkers.length > 0 ? JSON.stringify(cleanMarkers) : null,
+        attachment_url?.trim() || null,
+        req.userId,
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/health/exams/:id', authenticate, async (req, res) => {
+  try {
+    const {
+      exam_name, category = 'Laboratorial', exam_date,
+      lab_or_clinic = null, doctor_name = null, result_summary = null,
+      status = 'normal', markers = [], attachment_url = null,
+    } = req.body;
+    if (!exam_name?.trim()) return res.status(400).json({ error: 'Informe o nome do exame.' });
+    const cleanMarkers = Array.isArray(markers)
+      ? markers
+          .filter((m) => m?.name?.trim() && m.value !== '' && m.value !== null && !isNaN(Number(String(m.value).replace(',', '.'))))
+          .map((m) => ({ name: m.name.trim(), value: Number(String(m.value).replace(',', '.')), unit: (m.unit || '').trim() }))
+      : [];
+
+    await pool.query(
+      `UPDATE health_exams
+       SET exam_name = ?, category = ?, exam_date = ?, lab_or_clinic = ?, doctor_name = ?,
+           result_summary = ?, status = ?, markers_json = ?, attachment_url = ?
+       WHERE id = ?`,
+      [
+        exam_name.trim(), category,
+        normDateOnly(exam_date) || formatDateOnly(new Date()),
+        lab_or_clinic?.trim() || null,
+        doctor_name?.trim() || null,
+        result_summary?.trim() || null,
+        ['normal', 'attention', 'altered', 'pending'].includes(status) ? status : 'normal',
+        cleanMarkers.length > 0 ? JSON.stringify(cleanMarkers) : null,
+        attachment_url?.trim() || null,
+        req.params.id,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/health/exams/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM health_exams WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 24.3 Tabela de Medicações, Doses Prescritas, Uso Contínuo & Tratamentos Ativos
+app.get('/api/health/medications', authenticate, async (req, res) => {
+  try {
+    const { profile_id } = req.query;
+    if (!profile_id) return res.json({ medications: [] });
+    const [rows] = await pool.query(
+      `SELECT * FROM health_medications WHERE profile_id = ? ORDER BY is_active DESC, med_mode ASC, created_at DESC`,
+      [profile_id]
+    );
+    res.json({
+      medications: rows.map((m) => ({
+        ...m,
+        is_active: Boolean(m.is_active),
+        weight_ref_kg: m.weight_ref_kg !== null ? Number(m.weight_ref_kg) : null,
+        daily_units: m.daily_units !== null ? Number(m.daily_units) : null,
+        start_date: m.start_date ? String(m.start_date).slice(0, 10) : null,
+        end_date: m.end_date ? String(m.end_date).slice(0, 10) : null,
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/health/medications', authenticate, async (req, res) => {
+  try {
+    const {
+      profile_id, med_mode = 'pediatric_guide', name, dose_instruction,
+      frequency_label = null, indication = null, prescribed_by = null,
+      weight_ref_kg = null, total_doses = null, taken_doses = 0,
+      stock_units = null, daily_units = null, start_date = null, end_date = null, notes = null,
+    } = req.body;
+    if (!profile_id || !name?.trim() || !dose_instruction?.trim()) {
+      return res.status(400).json({ error: 'Informe nome do medicamento e dose.' });
+    }
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO health_medications (
+        id, profile_id, med_mode, name, dose_instruction, frequency_label, indication, prescribed_by,
+        weight_ref_kg, total_doses, taken_doses, stock_units, daily_units, start_date, end_date, notes, created_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id, profile_id, ['pediatric_guide', 'continuous', 'course'].includes(med_mode) ? med_mode : 'pediatric_guide',
+        name.trim(), dose_instruction.trim(), frequency_label?.trim() || null, indication?.trim() || null,
+        prescribed_by?.trim() || null,
+        weight_ref_kg !== '' && weight_ref_kg !== null ? Number(String(weight_ref_kg).replace(',', '.')) : null,
+        total_doses ? parseInt(total_doses, 10) : null,
+        parseInt(taken_doses || 0, 10),
+        stock_units !== '' && stock_units !== null ? parseInt(stock_units, 10) : null,
+        daily_units !== '' && daily_units !== null ? Number(String(daily_units).replace(',', '.')) : null,
+        normDateOnly(start_date),
+        normDateOnly(end_date),
+        notes?.trim() || null,
+        req.userId,
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/health/medications/:id', authenticate, async (req, res) => {
+  try {
+    const { taken_doses, stock_units, is_active, dose_instruction, weight_ref_kg } = req.body;
+    await pool.query(
+      `UPDATE health_medications
+       SET taken_doses = COALESCE(?, taken_doses),
+           stock_units = COALESCE(?, stock_units),
+           is_active = COALESCE(?, is_active),
+           dose_instruction = COALESCE(?, dose_instruction),
+           weight_ref_kg = COALESCE(?, weight_ref_kg)
+       WHERE id = ?`,
+      [
+        taken_doses !== undefined ? parseInt(taken_doses, 10) : null,
+        stock_units !== undefined ? parseInt(stock_units, 10) : null,
+        is_active !== undefined ? (is_active ? 1 : 0) : null,
+        dose_instruction || null,
+        weight_ref_kg !== undefined && weight_ref_kg !== '' ? Number(String(weight_ref_kg).replace(',', '.')) : null,
+        req.params.id,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/health/medications/:id', authenticate, async (req, res) => {
+  try {
+    const {
+      med_mode = 'pediatric_guide', name, dose_instruction,
+      frequency_label = null, indication = null, prescribed_by = null,
+      weight_ref_kg = null, total_doses = null, stock_units = null,
+      daily_units = null, start_date = null, notes = null,
+    } = req.body;
+    if (!name?.trim() || !dose_instruction?.trim()) {
+      return res.status(400).json({ error: 'Informe medicamento e dose.' });
+    }
+    const numOrNull = (v) => (v !== '' && v !== null && v !== undefined ? Number(String(v).replace(',', '.')) : null);
+    await pool.query(
+      `UPDATE health_medications
+       SET med_mode = ?, name = ?, dose_instruction = ?, frequency_label = ?, indication = ?, prescribed_by = ?,
+           weight_ref_kg = ?, total_doses = ?, stock_units = ?, daily_units = ?, start_date = ?, notes = ?
+       WHERE id = ?`,
+      [
+        ['pediatric_guide', 'continuous', 'course'].includes(med_mode) ? med_mode : 'pediatric_guide',
+        name.trim(),
+        dose_instruction.trim(),
+        frequency_label?.trim() || null,
+        indication?.trim() || null,
+        prescribed_by?.trim() || null,
+        numOrNull(weight_ref_kg),
+        total_doses !== '' && total_doses !== null && total_doses !== undefined ? parseInt(total_doses, 10) : null,
+        stock_units !== '' && stock_units !== null && stock_units !== undefined ? parseInt(stock_units, 10) : null,
+        numOrNull(daily_units),
+        normDateOnly(start_date),
+        notes?.trim() || null,
+        req.params.id,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/health/medications/:id/to-shopping', authenticate, async (req, res) => {
+  try {
+    const [[med]] = await pool.query(
+      `SELECT m.*, p.name AS profile_name FROM health_medications m JOIN vaccine_profiles p ON p.id = m.profile_id WHERE m.id = ?`,
+      [req.params.id]
+    );
+    if (!med) return res.status(404).json({ error: 'Medicação não encontrada.' });
+    const itemName = `${med.name} (${med.dose_instruction} — ${med.profile_name})`;
+    await pool.query(
+      `INSERT INTO shopping_items (id, name, quantity, category, added_by) VALUES (?, ?, '1 cx', 'Farmácia', ?)`,
+      [uuid(), itemName.slice(0, 150), req.userId]
+    );
+    res.status(201).json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/health/medications/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM health_medications WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 24.4 Sinais Vitais & Sintomas (Adulto: Pressão Arterial, Glicemia, Peso, Enxaqueca)
+app.get('/api/health/vitals', authenticate, async (req, res) => {
+  try {
+    const { profile_id } = req.query;
+    if (!profile_id) return res.json({ vitals: [] });
+    const [rows] = await pool.query(
+      `SELECT * FROM health_vitals WHERE profile_id = ? ORDER BY measured_at DESC LIMIT 80`,
+      [profile_id]
+    );
+    res.json({
+      vitals: rows.map((v) => ({
+        ...v,
+        weight_kg: v.weight_kg !== null ? Number(v.weight_kg) : null,
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/health/vitals', authenticate, async (req, res) => {
+  try {
+    const {
+      profile_id, measured_at, systolic = null, diastolic = null, heart_rate = null,
+      glucose_mgdl = null, weight_kg = null, pain_or_symptom = null, notes = null,
+    } = req.body;
+    if (!profile_id) return res.status(400).json({ error: 'Selecione o perfil.' });
+    const nowStr = toMysqlLocalDateTime(new Date());
+    const normAt = measured_at ? String(measured_at).replace('T', ' ').slice(0, 19) : nowStr;
+    const cleanAt = normAt.length === 16 ? `${normAt}:00` : normAt;
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO health_vitals (id, profile_id, measured_at, systolic, diastolic, heart_rate, glucose_mgdl, weight_kg, pain_or_symptom, notes, recorded_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id, profile_id, cleanAt,
+        systolic ? parseInt(systolic, 10) : null,
+        diastolic ? parseInt(diastolic, 10) : null,
+        heart_rate ? parseInt(heart_rate, 10) : null,
+        glucose_mgdl ? parseInt(glucose_mgdl, 10) : null,
+        weight_kg !== '' && weight_kg !== null ? Number(String(weight_kg).replace(',', '.')) : null,
+        pain_or_symptom?.trim() || null,
+        notes?.trim() || null,
+        req.userId,
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/health/vitals/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM health_vitals WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 24.5 Agenda de Check-ups Preventivos & Puericultura
+app.get('/api/health/checkups', authenticate, async (req, res) => {
+  try {
+    const { profile_id } = req.query;
+    if (!profile_id) return res.json({ checkups: [] });
+    const [rows] = await pool.query(
+      `SELECT * FROM health_checkups WHERE profile_id = ? ORDER BY CASE WHEN next_due_date IS NULL THEN 1 ELSE 0 END, next_due_date ASC`,
+      [profile_id]
+    );
+    res.json({
+      checkups: rows.map((c) => ({
+        ...c,
+        last_done_date: c.last_done_date ? String(c.last_done_date).slice(0, 10) : null,
+        next_due_date: c.next_due_date ? String(c.next_due_date).slice(0, 10) : null,
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/health/checkups', authenticate, async (req, res) => {
+  try {
+    const { profile_id, title, frequency_months = 12, last_done_date = null, doctor_or_clinic = null, notes = null } = req.body;
+    if (!profile_id || !title?.trim()) return res.status(400).json({ error: 'Informe perfil e check-up.' });
+    const cleanLast = normDateOnly(last_done_date);
+    const freq = Math.max(1, parseInt(frequency_months || 12, 10));
+    const nextDue = cleanLast ? addMonths(cleanLast, freq) : formatDateOnly(new Date());
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO health_checkups (id, profile_id, title, frequency_months, last_done_date, next_due_date, doctor_or_clinic, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, profile_id, title.trim(), freq, cleanLast, nextDue, doctor_or_clinic?.trim() || null, notes?.trim() || null]
+    );
+    res.status(201).json({ id, next_due_date: nextDue });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/health/checkups/:id/done', authenticate, async (req, res) => {
+  try {
+    const [[ck]] = await pool.query(`SELECT * FROM health_checkups WHERE id = ?`, [req.params.id]);
+    if (!ck) return res.status(404).json({ error: 'Check-up não encontrado.' });
+    const doneDate = normDateOnly(req.body?.done_date) || formatDateOnly(new Date());
+    const nextDue = addMonths(doneDate, Number(ck.frequency_months || 12));
+    await pool.query(
+      `UPDATE health_checkups SET last_done_date = ?, next_due_date = ? WHERE id = ?`,
+      [doneDate, nextDue, req.params.id]
+    );
+    res.json({ ok: true, last_done_date: doneDate, next_due_date: nextDue });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/health/checkups/seed', authenticate, async (req, res) => {
+  try {
+    const { profile_id, profile_type = 'adult' } = req.body;
+    if (!profile_id) return res.status(400).json({ error: 'Informe o perfil.' });
+    const presets =
+      profile_type === 'child'
+        ? [
+            { title: 'Consulta de Puericultura (Pediatra)', freq: 3 },
+            { title: 'Odontopediatra', freq: 6 },
+            { title: 'Oftalmologista Infantil', freq: 12 },
+          ]
+        : profile_type === 'pet'
+          ? [
+              { title: 'Consulta Veterinária Anual', freq: 12 },
+              { title: 'Antipulgas / Carrapatos', freq: 3 },
+              { title: 'Vermífugo', freq: 6 },
+            ]
+          : [
+              { title: 'Exame de Sangue (Check-up Anual)', freq: 12 },
+              { title: 'Dentista (Limpeza / Avaliação)', freq: 6 },
+              { title: 'Oftalmologista', freq: 12 },
+              { title: 'Cardiologista / Eletrocardiograma', freq: 12 },
+              { title: 'Ginecologista / Urologista', freq: 12 },
+              { title: 'Dermatologista', freq: 12 },
+            ];
+
+    let added = 0;
+    const today = formatDateOnly(new Date());
+    for (const p of presets) {
+      const [exists] = await pool.query(
+        `SELECT id FROM health_checkups WHERE profile_id = ? AND LOWER(title) = LOWER(?) LIMIT 1`,
+        [profile_id, p.title]
+      );
+      if (exists.length === 0) {
+        await pool.query(
+          `INSERT INTO health_checkups (id, profile_id, title, frequency_months, next_due_date) VALUES (?, ?, ?, ?, ?)`,
+          [uuid(), profile_id, p.title, p.freq, today]
+        );
+        added++;
+      }
+    }
+    res.status(201).json({ ok: true, added });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/health/checkups/:id', authenticate, async (req, res) => {
+  try {
+    const { title, frequency_months = 12, last_done_date = null, next_due_date = null, doctor_or_clinic = null, notes = null } = req.body;
+    if (!title?.trim()) return res.status(400).json({ error: 'Informe o nome do check-up.' });
+    const cleanLast = normDateOnly(last_done_date);
+    const freq = Math.max(1, parseInt(frequency_months || 12, 10));
+    const computedNext = normDateOnly(next_due_date) || (cleanLast ? addMonths(cleanLast, freq) : formatDateOnly(new Date()));
+    await pool.query(
+      `UPDATE health_checkups
+       SET title = ?, frequency_months = ?, last_done_date = ?, next_due_date = ?, doctor_or_clinic = ?, notes = ?
+       WHERE id = ?`,
+      [title.trim(), freq, cleanLast, computedNext, doctor_or_clinic?.trim() || null, notes?.trim() || null, req.params.id]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/health/checkups/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM health_checkups WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 24.6 Corpo, IMC, Metas de Peso & Atividade Física (Adultos)
+app.get('/api/health/body-goal', authenticate, async (req, res) => {
+  try {
+    const { profile_id } = req.query;
+    if (!profile_id) return res.json({ goal: null });
+    const [[row]] = await pool.query(`SELECT * FROM health_body_goals WHERE profile_id = ? LIMIT 1`, [profile_id]);
+    if (!row) return res.json({ goal: null });
+    res.json({
+      goal: {
+        ...row,
+        height_cm: row.height_cm !== null ? Number(row.height_cm) : null,
+        start_weight_kg: row.start_weight_kg !== null ? Number(row.start_weight_kg) : null,
+        target_weight_kg: row.target_weight_kg !== null ? Number(row.target_weight_kg) : null,
+        target_date: row.target_date ? String(row.target_date).slice(0, 10) : null,
+        weekly_workout_goal: Number(row.weekly_workout_goal || 3),
+        weekly_minutes_goal: Number(row.weekly_minutes_goal || 150),
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/health/body-goal', authenticate, async (req, res) => {
+  try {
+    const {
+      profile_id, height_cm = null, goal_type = 'maintain', start_weight_kg = null,
+      target_weight_kg = null, target_date = null, weekly_workout_goal = 3,
+      weekly_minutes_goal = 150, notes = null,
+    } = req.body;
+    if (!profile_id) return res.status(400).json({ error: 'Selecione o perfil.' });
+    const safeGoal = ['lose', 'gain', 'maintain'].includes(goal_type) ? goal_type : 'maintain';
+    const numOrNull = (v) => (v !== '' && v !== null && v !== undefined ? Number(String(v).replace(',', '.')) : null);
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO health_body_goals (id, profile_id, height_cm, goal_type, start_weight_kg, target_weight_kg, target_date, weekly_workout_goal, weekly_minutes_goal, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         height_cm = VALUES(height_cm),
+         goal_type = VALUES(goal_type),
+         start_weight_kg = VALUES(start_weight_kg),
+         target_weight_kg = VALUES(target_weight_kg),
+         target_date = VALUES(target_date),
+         weekly_workout_goal = VALUES(weekly_workout_goal),
+         weekly_minutes_goal = VALUES(weekly_minutes_goal),
+         notes = VALUES(notes)`,
+      [
+        id,
+        profile_id,
+        numOrNull(height_cm),
+        safeGoal,
+        numOrNull(start_weight_kg),
+        numOrNull(target_weight_kg),
+        normDateOnly(target_date),
+        Math.max(1, Math.min(14, parseInt(weekly_workout_goal || 3, 10))),
+        Math.max(30, Math.min(1500, parseInt(weekly_minutes_goal || 150, 10))),
+        notes?.trim() || null,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/health/workouts', authenticate, async (req, res) => {
+  try {
+    const { profile_id } = req.query;
+    if (!profile_id) return res.json({ workouts: [], summary: { weekSessions: 0, weekMinutes: 0, weekCalories: 0, monthSessions: 0, monthMinutes: 0 } });
+    const [rows] = await pool.query(
+      `SELECT * FROM health_workouts WHERE profile_id = ? ORDER BY workout_date DESC, created_at DESC LIMIT 120`,
+      [profile_id]
+    );
+    const workouts = rows.map((w) => ({
+      ...w,
+      workout_date: String(w.workout_date).slice(0, 10),
+      duration_minutes: Number(w.duration_minutes || 0),
+      distance_km: w.distance_km !== null ? Number(w.distance_km) : null,
+      calories_kcal: w.calories_kcal !== null ? Number(w.calories_kcal) : null,
+    }));
+
+    // Início da semana atual (Segunda-feira) e início do mês atual
+    const now = new Date();
+    const dow = (now.getDay() + 6) % 7; // 0=Seg .. 6=Dom
+    const weekStart = formatDateOnly(new Date(now.getFullYear(), now.getMonth(), now.getDate() - dow));
+    const monthPrefix = formatDateOnly(now).slice(0, 7);
+
+    const weekList = workouts.filter((w) => w.workout_date >= weekStart);
+    const monthList = workouts.filter((w) => w.workout_date.startsWith(monthPrefix));
+
+    res.json({
+      workouts,
+      summary: {
+        weekStart,
+        weekSessions: weekList.length,
+        weekMinutes: weekList.reduce((s, w) => s + w.duration_minutes, 0),
+        weekCalories: weekList.reduce((s, w) => s + (w.calories_kcal || 0), 0),
+        monthSessions: monthList.length,
+        monthMinutes: monthList.reduce((s, w) => s + w.duration_minutes, 0),
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/health/workouts', authenticate, async (req, res) => {
+  try {
+    const {
+      profile_id, workout_date, activity_type, duration_minutes = 30,
+      intensity = 'moderate', distance_km = null, calories_kcal = null, notes = null,
+    } = req.body;
+    if (!profile_id || !activity_type?.trim()) {
+      return res.status(400).json({ error: 'Informe o perfil e a atividade física.' });
+    }
+    const cleanDate = normDateOnly(workout_date) || formatDateOnly(new Date());
+    const safeIntensity = ['light', 'moderate', 'vigorous'].includes(intensity) ? intensity : 'moderate';
+    const dur = Math.max(1, parseInt(duration_minutes || 30, 10));
+    const dist = distance_km !== '' && distance_km !== null ? Number(String(distance_km).replace(',', '.')) : null;
+    const kcal = calories_kcal !== '' && calories_kcal !== null ? parseInt(calories_kcal, 10) : null;
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO health_workouts (id, profile_id, workout_date, activity_type, duration_minutes, intensity, distance_km, calories_kcal, notes, recorded_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, profile_id, cleanDate, activity_type.trim(), dur, safeIntensity, dist, kcal, notes?.trim() || null, req.userId]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/health/workouts/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM health_workouts WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

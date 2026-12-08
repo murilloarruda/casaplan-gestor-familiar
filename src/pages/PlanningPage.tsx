@@ -13,7 +13,10 @@ import {
   ChevronRight,
   TrendingUp,
   Landmark,
+  Sparkles,
+  Receipt,
 } from 'lucide-react';
+import { InsightsAndAnnualPanel, IrpfAndReimbursementsPanel } from '@/components/finance/FinancialIntelligenceExtras';
 import {
   ResponsiveContainer,
   BarChart,
@@ -236,15 +239,27 @@ export default function PlanningPage() {
       />
 
       <div className="max-w-7xl mx-auto p-4 sm:p-6">
-        <Tabs defaultValue="goals" className="space-y-5">
-          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-6 w-full h-auto gap-1 p-1">
-            <TabsTrigger value="networth" className="gap-1.5 py-2"><Landmark className="w-4 h-4" /> Patrimônio</TabsTrigger>
-            <TabsTrigger value="forecast" className="gap-1.5 py-2"><TrendingUp className="w-4 h-4" /> Previsão 12M</TabsTrigger>
-            <TabsTrigger value="goals" className="gap-1.5 py-2"><PiggyBank className="w-4 h-4" /> Cofrinhos</TabsTrigger>
-            <TabsTrigger value="budgets" className="gap-1.5 py-2"><Gauge className="w-4 h-4" /> Teto</TabsTrigger>
-            <TabsTrigger value="radar" className="gap-1.5 py-2"><Repeat className="w-4 h-4" /> Radar</TabsTrigger>
-            <TabsTrigger value="csv" className="gap-1.5 py-2"><Upload className="w-4 h-4" /> CSV</TabsTrigger>
+        <Tabs defaultValue="insights" className="space-y-5">
+          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-8 w-full h-auto gap-1 p-1">
+            <TabsTrigger value="insights" className="gap-1 py-2 text-xs"><Sparkles className="w-3.5 h-3.5" /> Insights &amp; Anuais</TabsTrigger>
+            <TabsTrigger value="irpf" className="gap-1 py-2 text-xs"><Receipt className="w-3.5 h-3.5" /> IRPF &amp; Convênio</TabsTrigger>
+            <TabsTrigger value="networth" className="gap-1 py-2 text-xs"><Landmark className="w-3.5 h-3.5" /> Patrimônio</TabsTrigger>
+            <TabsTrigger value="forecast" className="gap-1 py-2 text-xs"><TrendingUp className="w-3.5 h-3.5" /> Previsão 12M</TabsTrigger>
+            <TabsTrigger value="goals" className="gap-1 py-2 text-xs"><PiggyBank className="w-3.5 h-3.5" /> Cofrinhos</TabsTrigger>
+            <TabsTrigger value="budgets" className="gap-1 py-2 text-xs"><Gauge className="w-3.5 h-3.5" /> Teto</TabsTrigger>
+            <TabsTrigger value="radar" className="gap-1 py-2 text-xs"><Repeat className="w-3.5 h-3.5" /> Assinaturas</TabsTrigger>
+            <TabsTrigger value="csv" className="gap-1 py-2 text-xs"><Upload className="w-3.5 h-3.5" /> CSV</TabsTrigger>
           </TabsList>
+
+          {/* ABA INSIGHTS & CONTAS ANUAIS */}
+          <TabsContent value="insights" className="space-y-4">
+            <InsightsAndAnnualPanel month={month} />
+          </TabsContent>
+
+          {/* ABA IRPF & REEMBOLSOS */}
+          <TabsContent value="irpf" className="space-y-4">
+            <IrpfAndReimbursementsPanel />
+          </TabsContent>
 
           {/* ABA PATRIMÔNIO & CONTAS BANCÁRIAS */}
           <TabsContent value="networth" className="space-y-4">

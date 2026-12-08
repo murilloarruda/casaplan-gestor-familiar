@@ -115,6 +115,8 @@ CREATE TABLE IF NOT EXISTS transactions (
   shared_with JSON NULL,
   split_type ENUM('none', 'equal', 'proportional', 'custom') NOT NULL DEFAULT 'none',
   attachment_url VARCHAR(500) NULL,
+  is_irpf_deductible TINYINT(1) NOT NULL DEFAULT 0,
+  irpf_category VARCHAR(60) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_tx_due_date (due_date),
@@ -601,6 +603,7 @@ CREATE TABLE IF NOT EXISTS fever_logs (
   next_dose_at DATETIME NULL,
   symptoms VARCHAR(255) NULL,
   notes TEXT NULL,
+  whatsapp_notified TINYINT(1) NOT NULL DEFAULT 0,
   recorded_by CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_fever_patient_time (patient_name, measured_at),
@@ -640,6 +643,10 @@ CREATE TABLE IF NOT EXISTS vaccine_profiles (
   pediatrician_name VARCHAR(120) NULL,
   allergies VARCHAR(255) NULL,
   avatar_color VARCHAR(20) NOT NULL DEFAULT '#0d9488',
+  profile_type ENUM('child', 'adult', 'pet') NOT NULL DEFAULT 'child',
+  health_plan VARCHAR(120) NULL,
+  health_plan_card VARCHAR(80) NULL,
+  emergency_contact VARCHAR(160) NULL,
   notes TEXT NULL,
   created_by CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -672,4 +679,246 @@ CREATE TABLE IF NOT EXISTS vaccine_doses (
   INDEX idx_vaccine_doses_profile_code (profile_id, schedule_code),
   CONSTRAINT fk_vaccine_doses_profile FOREIGN KEY (profile_id) REFERENCES vaccine_profiles(id) ON DELETE CASCADE,
   CONSTRAINT fk_vaccine_doses_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ==============================================================================
+-- FASE 10: ECOSSISTEMA PROATIVO (CRESCIMENTO, FARMACINHA, REEMBOLSOS, IRPF,
+--          PROVISÃO ANUAL, ITENS FIXOS DA CASA & AGENDADOR PROATIVO)
+-- ==============================================================================
+
+CREATE TABLE IF NOT EXISTS child_growth_logs (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  profile_id CHAR(36) NULL,
+  child_name VARCHAR(120) NOT NULL,
+  measured_date DATE NOT NULL,
+  weight_kg DECIMAL(5,2) NULL,
+  height_cm DECIMAL(5,1) NULL,
+  head_cm DECIMAL(4,1) NULL,
+  waist_cm DECIMAL(5,1) NULL,
+  body_fat_pct DECIMAL(4,1) NULL,
+  notes TEXT NULL,
+  recorded_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_growth_child_date (child_name, measured_date),
+  CONSTRAINT fk_growth_profile FOREIGN KEY (profile_id) REFERENCES vaccine_profiles(id) ON DELETE SET NULL,
+  CONSTRAINT fk_growth_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS medicine_cabinet (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  name VARCHAR(150) NOT NULL,
+  active_ingredient VARCHAR(150) NULL,
+  form_type VARCHAR(60) NOT NULL DEFAULT 'Gotas / Líquido',
+  quantity_label VARCHAR(80) NULL,
+  expiry_date DATE NULL,
+  location_hint VARCHAR(120) NULL,
+  for_who VARCHAR(80) NOT NULL DEFAULT 'Família',
+  is_low_stock TINYINT(1) NOT NULL DEFAULT 0,
+  notes TEXT NULL,
+  created_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_cabinet_expiry (expiry_date),
+  CONSTRAINT fk_cabinet_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS health_reimbursements (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  patient_name VARCHAR(120) NOT NULL,
+  provider_name VARCHAR(150) NOT NULL,
+  procedure_title VARCHAR(180) NOT NULL,
+  service_date DATE NOT NULL,
+  amount_paid DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  expected_refund DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  received_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  status ENUM('submitted', 'in_review', 'approved', 'paid', 'denied') NOT NULL DEFAULT 'submitted',
+  protocol_number VARCHAR(80) NULL,
+  transaction_id CHAR(36) NULL,
+  notes TEXT NULL,
+  owner_id CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_reimb_status_date (status, service_date),
+  CONSTRAINT fk_reimb_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS annual_provisions (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  title VARCHAR(150) NOT NULL,
+  category VARCHAR(60) NOT NULL DEFAULT 'Imposto / Taxa',
+  estimated_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  due_month TINYINT NOT NULL DEFAULT 1,
+  saved_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  notes VARCHAR(255) NULL,
+  created_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_provision_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS pantry_staples (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  name VARCHAR(120) NOT NULL,
+  quantity VARCHAR(50) NOT NULL DEFAULT '1 un',
+  category VARCHAR(60) NOT NULL DEFAULT 'Mercado',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_pantry_staple_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO pantry_staples (id, name, quantity, category) VALUES
+  ('stp-leite', 'Leite', '2 L', 'Mercado'),
+  ('stp-ovos', 'Ovos', '1 dúzia', 'Hortifruti'),
+  ('stp-pao', 'Pão', '1 pct', 'Padaria'),
+  ('stp-cafe', 'Café', '1 pct', 'Mercado'),
+  ('stp-arroz', 'Arroz', '5 kg', 'Mercado'),
+  ('stp-feijao', 'Feijão', '1 kg', 'Mercado'),
+  ('stp-frutas', 'Frutas da semana', '1 kit', 'Hortifruti'),
+  ('stp-detergente', 'Detergente', '2 un', 'Limpeza'),
+  ('stp-papel', 'Papel Higiênico', '1 fardo', 'Limpeza'),
+  ('stp-sabao', 'Sabão em pó / líquido', '1 un', 'Limpeza');
+
+INSERT IGNORE INTO family_settings (setting_key, setting_value) VALUES
+  ('proactive_morning_enabled', '1'),
+  ('proactive_morning_time', '07:30'),
+  ('proactive_alerts_enabled', '1'),
+  ('proactive_last_morning_date', ''),
+  ('proactive_last_alerts_date', ''),
+  ('auto_backup_enabled', '1'),
+  ('auto_backup_last_date', '');
+
+-- ==============================================================================
+-- FASE 11: HUB PESSOAL DE SAÚDE POR MEMBRO (LINHA DO TEMPO, EXAMES/LAUDOS,
+--          MEDICAÇÕES/DOSES/TRATAMENTOS, SINAIS VITAIS & CHECK-UPS)
+-- ==============================================================================
+
+CREATE TABLE IF NOT EXISTS health_timeline_events (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  profile_id CHAR(36) NOT NULL,
+  event_type ENUM('illness', 'consultation', 'hospitalization', 'er_visit', 'surgery', 'exam', 'allergy_reaction', 'milestone', 'other') NOT NULL DEFAULT 'illness',
+  title VARCHAR(180) NOT NULL,
+  event_date DATE NOT NULL,
+  end_date DATE NULL,
+  specialty_or_place VARCHAR(140) NULL,
+  doctor_name VARCHAR(120) NULL,
+  symptoms TEXT NULL,
+  diagnosis_or_outcome TEXT NULL,
+  medications_used VARCHAR(255) NULL,
+  follow_up_date DATE NULL,
+  attachment_url VARCHAR(500) NULL,
+  notes TEXT NULL,
+  recorded_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_timeline_profile_date (profile_id, event_date),
+  CONSTRAINT fk_timeline_profile FOREIGN KEY (profile_id) REFERENCES vaccine_profiles(id) ON DELETE CASCADE,
+  CONSTRAINT fk_timeline_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS health_exams (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  profile_id CHAR(36) NOT NULL,
+  exam_name VARCHAR(180) NOT NULL,
+  category VARCHAR(80) NOT NULL DEFAULT 'Laboratorial',
+  exam_date DATE NOT NULL,
+  lab_or_clinic VARCHAR(140) NULL,
+  doctor_name VARCHAR(120) NULL,
+  result_summary TEXT NULL,
+  status ENUM('normal', 'attention', 'altered', 'pending') NOT NULL DEFAULT 'normal',
+  markers_json JSON NULL,
+  attachment_url VARCHAR(500) NULL,
+  recorded_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_exams_profile_date (profile_id, exam_date),
+  CONSTRAINT fk_exams_profile FOREIGN KEY (profile_id) REFERENCES vaccine_profiles(id) ON DELETE CASCADE,
+  CONSTRAINT fk_exams_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS health_medications (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  profile_id CHAR(36) NOT NULL,
+  med_mode ENUM('pediatric_guide', 'continuous', 'course') NOT NULL DEFAULT 'pediatric_guide',
+  name VARCHAR(160) NOT NULL,
+  dose_instruction VARCHAR(160) NOT NULL,
+  frequency_label VARCHAR(100) NULL,
+  indication VARCHAR(160) NULL,
+  prescribed_by VARCHAR(120) NULL,
+  weight_ref_kg DECIMAL(5,2) NULL,
+  total_doses INT NULL,
+  taken_doses INT NOT NULL DEFAULT 0,
+  stock_units INT NULL,
+  daily_units DECIMAL(4,1) NULL,
+  start_date DATE NULL,
+  end_date DATE NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  notes TEXT NULL,
+  created_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_hmeds_profile_mode (profile_id, med_mode, is_active),
+  CONSTRAINT fk_hmeds_profile FOREIGN KEY (profile_id) REFERENCES vaccine_profiles(id) ON DELETE CASCADE,
+  CONSTRAINT fk_hmeds_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS health_vitals (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  profile_id CHAR(36) NOT NULL,
+  measured_at DATETIME NOT NULL,
+  systolic INT NULL,
+  diastolic INT NULL,
+  heart_rate INT NULL,
+  glucose_mgdl INT NULL,
+  weight_kg DECIMAL(5,2) NULL,
+  pain_or_symptom VARCHAR(160) NULL,
+  notes VARCHAR(255) NULL,
+  recorded_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_vitals_profile_time (profile_id, measured_at),
+  CONSTRAINT fk_vitals_profile FOREIGN KEY (profile_id) REFERENCES vaccine_profiles(id) ON DELETE CASCADE,
+  CONSTRAINT fk_vitals_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS health_checkups (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  profile_id CHAR(36) NOT NULL,
+  title VARCHAR(140) NOT NULL,
+  frequency_months INT NOT NULL DEFAULT 12,
+  last_done_date DATE NULL,
+  next_due_date DATE NULL,
+  doctor_or_clinic VARCHAR(140) NULL,
+  notes VARCHAR(255) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_checkups_profile_due (profile_id, next_due_date),
+  CONSTRAINT fk_checkups_profile FOREIGN KEY (profile_id) REFERENCES vaccine_profiles(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS health_body_goals (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  profile_id CHAR(36) NOT NULL,
+  height_cm DECIMAL(5,1) NULL,
+  goal_type ENUM('lose', 'gain', 'maintain') NOT NULL DEFAULT 'maintain',
+  start_weight_kg DECIMAL(5,2) NULL,
+  target_weight_kg DECIMAL(5,2) NULL,
+  target_date DATE NULL,
+  weekly_workout_goal INT NOT NULL DEFAULT 3,
+  weekly_minutes_goal INT NOT NULL DEFAULT 150,
+  notes VARCHAR(255) NULL,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_body_goal_profile (profile_id),
+  CONSTRAINT fk_body_goal_profile FOREIGN KEY (profile_id) REFERENCES vaccine_profiles(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS health_workouts (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  profile_id CHAR(36) NOT NULL,
+  workout_date DATE NOT NULL,
+  activity_type VARCHAR(60) NOT NULL,
+  duration_minutes INT NOT NULL DEFAULT 30,
+  intensity ENUM('light', 'moderate', 'vigorous') NOT NULL DEFAULT 'moderate',
+  distance_km DECIMAL(6,2) NULL,
+  calories_kcal INT NULL,
+  notes VARCHAR(255) NULL,
+  recorded_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_workouts_profile_date (profile_id, workout_date),
+  CONSTRAINT fk_workouts_profile FOREIGN KEY (profile_id) REFERENCES vaccine_profiles(id) ON DELETE CASCADE,
+  CONSTRAINT fk_workouts_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

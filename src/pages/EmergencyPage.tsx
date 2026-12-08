@@ -19,7 +19,7 @@ const QUICK_EMERGENCY_NUMBERS = [
   { label: 'Defesa Civil', number: '199' },
 ];
 
-export default function EmergencyPage() {
+export default function EmergencyPage({ embedded = false }: { embedded?: boolean } = {}) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({
@@ -69,26 +69,34 @@ export default function EmergencyPage() {
   });
 
   return (
-    <div className="min-h-screen">
-      <PageHeader
-        title="Cartão de Emergência da Família"
-        subtitle="Acesso rápido a fichas médicas, planos de saúde, alergias, endereço e ligações de emergência"
-        actions={
-          <div className="flex items-center gap-2">
-            <Link to="/cofre?tab=fever">
-              <Button variant="outline" size="sm" className="gap-1.5 border-rose-500/40 text-rose-600 hover:bg-rose-500/10">
-                <Thermometer className="w-4 h-4" />
-                <span className="hidden sm:inline">Diário de Febre</span>
+    <div className={embedded ? '' : 'min-h-screen'}>
+      {!embedded ? (
+        <PageHeader
+          title="Cartão de Emergência da Família"
+          subtitle="Acesso rápido a fichas médicas, planos de saúde, alergias, endereço e ligações de emergência"
+          actions={
+            <div className="flex items-center gap-2">
+              <Link to="/saude?tab=febre">
+                <Button variant="outline" size="sm" className="gap-1.5 border-rose-500/40 text-rose-600 hover:bg-rose-500/10">
+                  <Thermometer className="w-4 h-4" />
+                  <span className="hidden sm:inline">Diário de Febre</span>
+                </Button>
+              </Link>
+              <Button size="sm" onClick={() => setOpen(true)} className="bg-rose-600 hover:bg-rose-700 text-white gap-1.5">
+                <Plus className="w-4 h-4" /> Adicionar Ficha
               </Button>
-            </Link>
-            <Button size="sm" onClick={() => setOpen(true)} className="bg-rose-600 hover:bg-rose-700 text-white gap-1.5">
-              <Plus className="w-4 h-4" /> Adicionar Ficha
-            </Button>
-          </div>
-        }
-      />
+            </div>
+          }
+        />
+      ) : (
+        <div className="flex justify-end mb-4">
+          <Button size="sm" onClick={() => setOpen(true)} className="bg-rose-600 hover:bg-rose-700 text-white gap-1.5">
+            <Plus className="w-4 h-4" /> Adicionar Ficha Médica
+          </Button>
+        </div>
+      )}
 
-      <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
+      <div className={embedded ? 'space-y-6' : 'max-w-7xl mx-auto p-4 sm:p-6 space-y-6'}>
         {/* Ligação 1-Toque + Endereço da Casa */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <Card className="border-rose-500/30 bg-rose-500/5">

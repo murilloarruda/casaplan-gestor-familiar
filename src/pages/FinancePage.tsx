@@ -37,7 +37,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 
-export default function FinancePage() {
+export default function FinancePage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
@@ -71,6 +71,8 @@ export default function FinancePage() {
     recurrence_count: '6',
     installment_total: '1',
     attachment_url: '',
+    is_irpf_deductible: false,
+    irpf_category: 'Saúde',
   });
 
   const [form, setForm] = useState(defaultForm);
@@ -231,6 +233,8 @@ export default function FinancePage() {
       recurrence_count: '6',
       installment_total: '1',
       attachment_url: tx.attachment_url || '',
+      is_irpf_deductible: Boolean(tx.is_irpf_deductible),
+      irpf_category: tx.irpf_category || 'Saúde',
     });
     setOpen(true);
   };
@@ -278,30 +282,38 @@ export default function FinancePage() {
     toast.success('Relatório mensal PDF gerado!');
   };
 
-  return (
-    <div className="min-h-screen">
-      <PageHeader
-        title="Contas & Salários"
-        subtitle="Centralize contas a pagar, salários, recorrências, parcelas e rateios da família"
-        actions={
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={exportMonthlyPdf} className="gap-1.5" title="Exportar Fechamento Mensal em PDF">
-              <FileDown className="w-4 h-4" />
-              <span className="hidden md:inline">PDF</span>
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => openNew('income')} className="gap-1.5 text-emerald-700 dark:text-emerald-400 border-emerald-500/40">
-              <ArrowUpCircle className="w-4 h-4" />
-              <span className="hidden sm:inline">Recebimento / Salário</span>
-            </Button>
-            <Button size="sm" onClick={() => openNew('expense')} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
-              <Plus className="w-4 h-4" />
-              <span>Nova Conta</span>
-            </Button>
-          </div>
-        }
-      />
+  const headerActions = (
+    <div className="flex items-center gap-2">
+      <Button variant="outline" size="sm" onClick={exportMonthlyPdf} className="gap-1.5" title="Exportar Fechamento Mensal em PDF">
+        <FileDown className="w-4 h-4" />
+        <span className="hidden md:inline">PDF</span>
+      </Button>
+      <Button variant="outline" size="sm" onClick={() => openNew('income')} className="gap-1.5 text-emerald-700 dark:text-emerald-400 border-emerald-500/40">
+        <ArrowUpCircle className="w-4 h-4" />
+        <span className="hidden sm:inline">Recebimento / Salário</span>
+      </Button>
+      <Button size="sm" onClick={() => openNew('expense')} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
+        <Plus className="w-4 h-4" />
+        <span>Nova Conta</span>
+      </Button>
+    </div>
+  );
 
-      <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-5">
+  return (
+    <div className={embedded ? '' : 'min-h-screen'}>
+      {!embedded ? (
+        <PageHeader
+          title="Contas & Salários"
+          subtitle="Centralize contas a pagar, salários, recorrências, parcelas e rateios da família"
+          actions={headerActions}
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-end gap-2 mb-4">
+          {headerActions}
+        </div>
+      )}
+
+      <div className={embedded ? 'space-y-5' : 'max-w-7xl mx-auto p-4 sm:p-6 space-y-5'}>
         {/* Navegação de Mês e Filtros */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-1 bg-card border rounded-lg p-1">
@@ -720,6 +732,31 @@ export default function FinancePage() {
                   </div>
                 )}
               </div>
+
+              {form.type === 'expense' && (
+                <div className="pt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id="is_irpf_deductible"
+                      checked={form.is_irpf_deductible}
+                      onCheckedChange={(v) => setForm({ ...form, is_irpf_deductible: Boolean(v) })}
+                    />
+                    <Label htmlFor="is_irpf_deductible" className="cursor-pointer text-xs font-semibold">
+                      Dedutível no IRPF (gera relatório anual automático)
+                    </Label>
+                  </div>
+                  {form.is_irpf_deductible && (
+                    <Select value={form.irpf_category} onValueChange={(v) => setForm({ ...form, irpf_category: v })}>
+                      <SelectTrigger className="w-40 h-8 text-xs"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="Saúde">Saúde / Médico</SelectItem>
+                        <SelectItem value="Educação">Educação / Escola</SelectItem>
+                        <SelectItem value="Previdência">Previdência Privada</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  )}
+                </div>
+              )}
 
               {form.visibility === 'selected' && (
                 <div className="space-y-1.5">

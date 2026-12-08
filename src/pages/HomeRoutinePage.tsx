@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ShoppingCart,
@@ -13,6 +14,8 @@ import {
   Send,
   PhoneCall,
   BookOpen,
+  Sparkles,
+  X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { toast } from 'sonner';
@@ -32,8 +35,16 @@ const SHOP_CATEGORIES = ['Mercado', 'Hortifruti', 'Açougue', 'Padaria', 'Limpez
 const NOTE_COLORS = ['#fef08a', '#bfdbfe', '#bbf7d0', '#fbcfe8', '#fed7aa'];
 const CONTACT_CATEGORIES = ['Emergência', 'Casa', 'Saúde', 'Escola', 'Condomínio', 'Pet', 'Outros'];
 
-export default function HomeRoutinePage() {
+export default function HomeRoutinePage({
+  embeddedSection,
+}: {
+  embeddedSection?: 'notes' | 'contacts';
+} = {}) {
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlTab = searchParams.get('tab');
+  const activeKitchenTab =
+    urlTab && ['shopping', 'meals', 'recipes'].includes(urlTab) ? urlTab : 'shopping';
 
   // Compras
   const [itemName, setItemName] = useState('');
@@ -57,6 +68,12 @@ export default function HomeRoutinePage() {
   // Livro de Receitas
   const [recipeForm, setRecipeForm] = useState({ title: '', category: 'Prato Principal', prep_time: '30 min', ingredients: '', instructions: '' });
 
+  // Itens Fixos da Casa (Reposição em 1 toque)
+  const [stapleName, setStapleName] = useState('');
+  const [stapleQty, setStapleQty] = useState('1 un');
+  const [stapleCat, setStapleCat] = useState('Mercado');
+  const [showAddStaple, setShowAddStaple] = useState(false);
+
   const { data: shopData } = useQuery({
     queryKey: ['shopping'],
     queryFn: () => api.get<{ items: any[] }>('/api/shopping'),
@@ -77,6 +94,10 @@ export default function HomeRoutinePage() {
     queryKey: ['recipes'],
     queryFn: () => api.get<{ recipes: any[] }>('/api/recipes'),
   });
+  const { data: staplesData } = useQuery({
+    queryKey: ['pantry-staples'],
+    queryFn: () => api.get<{ items: any[] }>('/api/pantry/staples'),
+  });
 
   const shopItems = shopData?.items || [];
   const checkedCount = shopItems.filter((i) => i.is_checked).length;
@@ -84,6 +105,31 @@ export default function HomeRoutinePage() {
   const notes = notesData?.notes || [];
   const contacts = contactsData?.contacts || [];
   const recipes = recipesData?.recipes || [];
+  const staples = staplesData?.items || [];
+
+  const sendStapleMutation = useMutation({
+    mutationFn: (id: string) => api.post(`/api/pantry/staples/${id}/to-shopping`, {}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['shopping'] });
+      toast.success('Adicionado à Lista de Compras!');
+    },
+  });
+
+  const addStapleMutation = useMutation({
+    mutationFn: () => api.post('/api/pantry/staples', { name: stapleName, quantity: stapleQty, category: stapleCat }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['pantry-staples'] });
+      setStapleName('');
+      setStapleQty('1 un');
+      setShowAddStaple(false);
+      toast.success('Item fixo salvo!');
+    },
+  });
+
+  const deleteStapleMutation = useMutation({
+    mutationFn: (id: string) => api.delete(`/api/pantry/staples/${id}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['pantry-staples'] }),
+  });
 
   const addRecipeMutation = useMutation({
     mutationFn: () => api.post('/api/recipes', recipeForm),
@@ -198,31 +244,35 @@ export default function HomeRoutinePage() {
     meals.find((m) => m.day_of_week === day && m.meal_type === type);
 
   return (
-    <div className="min-h-screen">
-      <PageHeader
-        title="Casa & Rotina"
-        subtitle="Lista de compras integrada ao financeiro, cardápio semanal, mural de recados e contatos úteis"
-      />
+    <div className={embeddedSection ? '' : 'min-h-screen'}>
+      {!embeddedSection && (
+        <PageHeader
+          title="Mercado & Cozinha"
+          subtitle="Lista de compras integrada ao financeiro, cardápio semanal e livro de receitas da família"
+        />
+      )}
 
-      <div className="max-w-7xl mx-auto p-4 sm:p-6">
-        <Tabs defaultValue="shopping" className="space-y-5">
-          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-5 w-full h-auto gap-1 p-1">
-            <TabsTrigger value="shopping" className="gap-1.5 py-2">
-              <ShoppingCart className="w-4 h-4" /> Compras ({shopItems.length - checkedCount})
-            </TabsTrigger>
-            <TabsTrigger value="meals" className="gap-1.5 py-2">
-              <UtensilsCrossed className="w-4 h-4" /> Cardápio
-            </TabsTrigger>
-            <TabsTrigger value="recipes" className="gap-1.5 py-2">
-              <BookOpen className="w-4 h-4" /> Receitas ({recipes.length})
-            </TabsTrigger>
-            <TabsTrigger value="notes" className="gap-1.5 py-2">
-              <StickyNote className="w-4 h-4" /> Mural ({notes.length})
-            </TabsTrigger>
-            <TabsTrigger value="contacts" className="gap-1.5 py-2">
-              <Phone className="w-4 h-4" /> Contatos
-            </TabsTrigger>
-          </TabsList>
+      <div className={embeddedSection ? '' : 'max-w-7xl mx-auto p-4 sm:p-6'}>
+        <Tabs
+          value={embeddedSection || activeKitchenTab}
+          onValueChange={(v) => {
+            if (!embeddedSection) setSearchParams({ tab: v }, { replace: true });
+          }}
+          className="space-y-5"
+        >
+          {!embeddedSection && (
+            <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-3 w-full max-w-xl h-auto gap-1 p-1">
+              <TabsTrigger value="shopping" className="gap-1.5 py-2">
+                <ShoppingCart className="w-4 h-4" /> Compras ({shopItems.length - checkedCount})
+              </TabsTrigger>
+              <TabsTrigger value="meals" className="gap-1.5 py-2">
+                <UtensilsCrossed className="w-4 h-4" /> Cardápio
+              </TabsTrigger>
+              <TabsTrigger value="recipes" className="gap-1.5 py-2">
+                <BookOpen className="w-4 h-4" /> Receitas ({recipes.length})
+              </TabsTrigger>
+            </TabsList>
+          )}
 
           {/* ABA 1: LISTA DE COMPRAS */}
           <TabsContent value="shopping" className="space-y-4">
@@ -258,6 +308,87 @@ export default function HomeRoutinePage() {
                     <Plus className="w-4 h-4" /> Adicionar
                   </Button>
                 </form>
+              </CardContent>
+            </Card>
+
+            {/* Itens Fixos da Casa — Reposição em 1 Toque */}
+            <Card className="border-orange-500/25 bg-orange-500/[0.03]">
+              <CardContent className="p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-extrabold uppercase tracking-wider text-orange-800 dark:text-orange-300 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5" /> Itens Fixos da Casa (Reposição em 1 Toque)
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 text-xs gap-1"
+                    onClick={() => setShowAddStaple((v) => !v)}
+                  >
+                    <Plus className="w-3.5 h-3.5" /> {showAddStaple ? 'Fechar' : 'Novo Fixo'}
+                  </Button>
+                </div>
+
+                {showAddStaple && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (stapleName.trim()) addStapleMutation.mutate();
+                    }}
+                    className="flex flex-wrap gap-2 pb-1"
+                  >
+                    <Input
+                      value={stapleName}
+                      onChange={(e) => setStapleName(e.target.value)}
+                      placeholder="Ex: Fralda P, Iogurte, Azeite..."
+                      className="flex-1 min-w-[160px] h-8 text-xs"
+                      required
+                    />
+                    <Input
+                      value={stapleQty}
+                      onChange={(e) => setStapleQty(e.target.value)}
+                      placeholder="Qtd"
+                      className="w-20 h-8 text-xs"
+                    />
+                    <Select value={stapleCat} onValueChange={setStapleCat}>
+                      <SelectTrigger className="w-32 h-8 text-xs"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {SHOP_CATEGORIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                    <Button type="submit" size="sm" className="h-8 text-xs bg-orange-600 hover:bg-orange-700 text-white">
+                      Salvar
+                    </Button>
+                  </form>
+                )}
+
+                <div className="flex flex-wrap gap-1.5">
+                  {staples.map((st) => (
+                    <div
+                      key={st.id}
+                      className="inline-flex items-center rounded-xl border bg-card hover:border-orange-500/50 transition-colors overflow-hidden shadow-2xs"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => sendStapleMutation.mutate(st.id)}
+                        className="px-2.5 py-1 text-xs font-semibold hover:bg-orange-500/10 flex items-center gap-1 cursor-pointer"
+                        title={`Adicionar ${st.name} (${st.quantity}) à Lista de Compras`}
+                      >
+                        <Plus className="w-3 h-3 text-orange-600" />
+                        <span>{st.name}</span>
+                        <span className="text-[10px] text-muted-foreground">({st.quantity})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteStapleMutation.mutate(st.id)}
+                        className="px-1.5 py-1 text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
+                        title="Remover item fixo"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </CardContent>
             </Card>
 

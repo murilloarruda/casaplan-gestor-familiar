@@ -1,8 +1,9 @@
 // ==============================================================================
-// Motor do Calendário Nacional de Vacinação da Criança (PNI — Ministério da Saúde)
+// Motor do Calendário de Vacinação da Criança — SUS (PNI / MS) + Rede Privada (SBIm / SBP)
 // Referências oficiais:
 // - https://www.gov.br/saude/pt-br/vacinacao/calendario
 // - https://www.gov.br/saude/pt-br/vacinacao/arquivos/calendario-nacional-de-vacinacao-crianca
+// - Calendários de Vacinação SBIm / SBP (Rede Privada)
 // ==============================================================================
 
 export const GOV_BR_CALENDARIO_URL = 'https://www.gov.br/saude/pt-br/vacinacao/calendario';
@@ -64,9 +65,542 @@ export interface PniScheduleItem {
   route: 'Intradérmica' | 'Intramuscular' | 'Oral' | 'Subcutânea';
   defaultSite: string;
   clinicalNote: string;
-  accent: string; // hex color
+  accent: string;
 }
 
+// ==============================================================================
+// Catálogo Inteligente de Vacinas (Rede Pública SUS/PNI + Rede Privada SBIm/SBP)
+// ==============================================================================
+export interface VaccineCatalogDose {
+  id: string;
+  label: string;
+  milestoneHint: string;
+  scheduleCode: string | null; // código PNI direto (ou null para doses exclusivas da rede privada/extras)
+  satisfiesPniCodes?: string[]; // códigos PNI que esta dose também cobre (ex: Hexavalente cobre Penta + VIP)
+  targetMonths?: number;
+  nextDoseLabel?: string;
+  nextIntervalDays?: number;
+  nextTargetMonths?: number;
+  nextNote?: string;
+}
+
+export interface VaccineCatalogEntry {
+  id: string;
+  name: string;
+  shortName: string;
+  network: 'sus' | 'private' | 'both';
+  schemeBadge: string;
+  schemeSummary: string;
+  diseasesPrevented: string;
+  route: 'Intradérmica' | 'Intramuscular' | 'Oral' | 'Subcutânea';
+  defaultSite: string;
+  accent: string;
+  doses: VaccineCatalogDose[];
+}
+
+export const VACCINE_CATALOG: VaccineCatalogEntry[] = [
+  // ---------- AO NASCER (AMBAS AS REDES) ----------
+  {
+    id: 'bcg',
+    name: 'BCG (Bacilo Calmette-Guérin)',
+    shortName: 'BCG',
+    network: 'both',
+    schemeBadge: 'SUS / Privada',
+    schemeSummary: 'Dose única ao nascer (até 4a 11m 29d).',
+    diseasesPrevented: 'Formas graves de tuberculose (miliar e meníngea)',
+    route: 'Intradérmica',
+    defaultSite: 'Braço direito (deltoide)',
+    accent: '#0d9488',
+    doses: [
+      { id: 'bcg_du', label: 'Dose única', milestoneHint: 'Ao nascer', scheduleCode: 'bcg_du', targetMonths: 0 },
+    ],
+  },
+  {
+    id: 'hepb',
+    name: 'Hepatite B (Recombinante)',
+    shortName: 'Hepatite B',
+    network: 'both',
+    schemeBadge: 'SUS / Privada',
+    schemeSummary: 'Dose ao nascer nas primeiras 12h–24h (demais doses via Penta ou Hexavalente).',
+    diseasesPrevented: 'Infecção pelo vírus da Hepatite B',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa direita (vasto lateral)',
+    accent: '#0284c7',
+    doses: [
+      {
+        id: 'hepb_d0',
+        label: 'Dose ao nascer',
+        milestoneHint: 'Ao nascer',
+        scheduleCode: 'hepb_d0',
+        targetMonths: 0,
+        nextDoseLabel: 'Continuidade via Penta / Hexa (2m)',
+        nextIntervalDays: 60,
+        nextTargetMonths: 2,
+        nextNote: 'Continuidade do esquema de Hepatite B ocorre aos 2 meses na vacina Penta (SUS) ou Hexavalente (Privada).',
+      },
+      { id: 'hepb_2', label: '2ª dose (isolada)', milestoneHint: '1–2 meses', scheduleCode: null, targetMonths: 2, nextDoseLabel: '3ª dose', nextIntervalDays: 150, nextTargetMonths: 6, nextNote: 'Esquema isolado: 3ª dose aos 6 meses.' },
+      { id: 'hepb_3', label: '3ª dose (isolada)', milestoneHint: '6 meses', scheduleCode: null, targetMonths: 6 },
+    ],
+  },
+
+  // ---------- PENTA / VIP (SUS) vs HEXAVALENTE / PENTAVALENTE ACELULAR (PRIVADA) ----------
+  {
+    id: 'penta_sus',
+    name: 'Penta (DTP + Hib + Hepatite B)',
+    shortName: 'Penta',
+    network: 'sus',
+    schemeBadge: 'SUS (PNI)',
+    schemeSummary: 'SUS: 3 doses (2, 4 e 6 meses) de células inteiras + reforços DTP aos 15m e 4 anos.',
+    diseasesPrevented: 'Difteria, tétano, coqueluche, Haemophilus influenzae b e Hepatite B',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa direita (vasto lateral)',
+    accent: '#4f46e5',
+    doses: [
+      { id: 'penta_d1', label: '1ª dose', milestoneHint: '2 meses', scheduleCode: 'penta_d1', targetMonths: 2, nextDoseLabel: '2ª dose', nextIntervalDays: 60, nextTargetMonths: 4, nextNote: '2ª dose da Penta prevista para +60 dias (aos 4 meses).' },
+      { id: 'penta_d2', label: '2ª dose', milestoneHint: '4 meses', scheduleCode: 'penta_d2', targetMonths: 4, nextDoseLabel: '3ª dose', nextIntervalDays: 60, nextTargetMonths: 6, nextNote: '3ª dose da Penta prevista para +60 dias (aos 6 meses).' },
+      { id: 'penta_d3', label: '3ª dose', milestoneHint: '6 meses', scheduleCode: 'penta_d3', targetMonths: 6, nextDoseLabel: '1º reforço DTP (15m)', nextIntervalDays: 180, nextTargetMonths: 15, nextNote: '1º reforço com DTP previsto aos 15 meses (mínimo 6 meses após D3).' },
+    ],
+  },
+  {
+    id: 'vip_sus',
+    name: 'VIP (Poliomielite Inativada)',
+    shortName: 'VIP (Pólio)',
+    network: 'sus',
+    schemeBadge: 'SUS (PNI)',
+    schemeSummary: 'SUS: 3 doses (2, 4 e 6 meses) + reforço injetável VIP aos 15 meses (substituiu a gotinha).',
+    diseasesPrevented: 'Poliomielite (paralisia infantil)',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa esquerda (vasto lateral)',
+    accent: '#2563eb',
+    doses: [
+      { id: 'vip_d1', label: '1ª dose', milestoneHint: '2 meses', scheduleCode: 'vip_d1', targetMonths: 2, nextDoseLabel: '2ª dose', nextIntervalDays: 60, nextTargetMonths: 4, nextNote: '2ª dose da VIP prevista para +60 dias (aos 4 meses).' },
+      { id: 'vip_d2', label: '2ª dose', milestoneHint: '4 meses', scheduleCode: 'vip_d2', targetMonths: 4, nextDoseLabel: '3ª dose', nextIntervalDays: 60, nextTargetMonths: 6, nextNote: '3ª dose da VIP prevista para +60 dias (aos 6 meses).' },
+      { id: 'vip_d3', label: '3ª dose', milestoneHint: '6 meses', scheduleCode: 'vip_d3', targetMonths: 6, nextDoseLabel: 'Reforço VIP (15m)', nextIntervalDays: 180, nextTargetMonths: 15, nextNote: 'Reforço injetável VIP previsto aos 15 meses (mínimo 6 meses após D3).' },
+      { id: 'vip_ref', label: 'Reforço', milestoneHint: '15 meses', scheduleCode: 'vip_ref', targetMonths: 15 },
+    ],
+  },
+  {
+    id: 'hexavalente_priv',
+    name: 'Hexavalente Acelular (DTPa + VIP + Hib + HB)',
+    shortName: 'Hexavalente',
+    network: 'private',
+    schemeBadge: 'Rede Privada (SBIm)',
+    schemeSummary: 'Privada: 3 doses (2, 4 e 6m) — protege simultaneamente como Penta + VIP com menos reações.',
+    diseasesPrevented: 'Difteria, tétano, coqueluche acelular, Poliomielite (VIP), Hib e Hepatite B',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa direita (vasto lateral)',
+    accent: '#4f46e5',
+    doses: [
+      { id: 'hexa_d1', label: '1ª dose', milestoneHint: '2 meses', scheduleCode: null, satisfiesPniCodes: ['penta_d1', 'vip_d1'], targetMonths: 2, nextDoseLabel: '2ª dose', nextIntervalDays: 60, nextTargetMonths: 4, nextNote: '2ª dose (Hexavalente ou Pentavalente Acelular) prevista para +60 dias (4 meses).' },
+      { id: 'hexa_d2', label: '2ª dose', milestoneHint: '4 meses', scheduleCode: null, satisfiesPniCodes: ['penta_d2', 'vip_d2'], targetMonths: 4, nextDoseLabel: '3ª dose', nextIntervalDays: 60, nextTargetMonths: 6, nextNote: '3ª dose da Hexavalente prevista para +60 dias (6 meses).' },
+      { id: 'hexa_d3', label: '3ª dose', milestoneHint: '6 meses', scheduleCode: null, satisfiesPniCodes: ['penta_d3', 'vip_d3'], targetMonths: 6, nextDoseLabel: '1º reforço (Pentavalente Acelular / DTPa-VIP — 15m)', nextIntervalDays: 180, nextTargetMonths: 15, nextNote: '1º reforço previsto aos 15 meses (mínimo 6 meses após a 3ª dose).' },
+    ],
+  },
+  {
+    id: 'penta_acelular_priv',
+    name: 'Pentavalente Acelular (DTPa + VIP + Hib)',
+    shortName: 'Penta Acelular',
+    network: 'private',
+    schemeBadge: 'Rede Privada (SBIm)',
+    schemeSummary: 'Privada: usada aos 4 meses (alternando com Hexa) e no 1º reforço aos 15 meses.',
+    diseasesPrevented: 'Difteria, tétano, coqueluche acelular, Poliomielite (VIP) e Hib',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa direita (vasto lateral)',
+    accent: '#6366f1',
+    doses: [
+      { id: 'pacel_d1', label: '1ª dose', milestoneHint: '2 meses', scheduleCode: null, satisfiesPniCodes: ['penta_d1', 'vip_d1'], targetMonths: 2, nextDoseLabel: '2ª dose', nextIntervalDays: 60, nextTargetMonths: 4, nextNote: '2ª dose prevista para +60 dias (4 meses).' },
+      { id: 'pacel_d2', label: '2ª dose', milestoneHint: '4 meses', scheduleCode: null, satisfiesPniCodes: ['penta_d2', 'vip_d2'], targetMonths: 4, nextDoseLabel: '3ª dose', nextIntervalDays: 60, nextTargetMonths: 6, nextNote: '3ª dose prevista para +60 dias (6 meses).' },
+      { id: 'pacel_d3', label: '3ª dose', milestoneHint: '6 meses', scheduleCode: null, satisfiesPniCodes: ['penta_d3', 'vip_d3'], targetMonths: 6, nextDoseLabel: '1º reforço (15 meses)', nextIntervalDays: 180, nextTargetMonths: 15, nextNote: '1º reforço previsto aos 15 meses (mínimo 6 meses após D3).' },
+      { id: 'pacel_ref1', label: '1º reforço', milestoneHint: '15 meses', scheduleCode: null, satisfiesPniCodes: ['dtp_ref1', 'vip_ref'], targetMonths: 15, nextDoseLabel: '2º reforço (DTPa-VIP aos 4 anos)', nextIntervalDays: 180, nextTargetMonths: 48, nextNote: '2º reforço previsto aos 4 anos (DTPa-VIP na rede privada ou DTP no SUS).' },
+    ],
+  },
+  {
+    id: 'dtp_sus',
+    name: 'DTP (Tríplice Bacteriana)',
+    shortName: 'DTP',
+    network: 'sus',
+    schemeBadge: 'SUS (PNI)',
+    schemeSummary: 'SUS: 1º reforço aos 15 meses e 2º reforço aos 4 anos.',
+    diseasesPrevented: 'Difteria, tétano e coqueluche',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa ou braço direito',
+    accent: '#4f46e5',
+    doses: [
+      { id: 'dtp_ref1', label: '1º reforço', milestoneHint: '15 meses', scheduleCode: 'dtp_ref1', targetMonths: 15, nextDoseLabel: '2º reforço (4 anos)', nextIntervalDays: 180, nextTargetMonths: 48, nextNote: '2º reforço da DTP previsto aos 4 anos de idade.' },
+      { id: 'dtp_ref2', label: '2º reforço', milestoneHint: '4 anos', scheduleCode: 'dtp_ref2', targetMonths: 48 },
+    ],
+  },
+  {
+    id: 'dtpa_vip_priv',
+    name: 'DTPa-VIP / dTpa-VIP (Tríplice Acelular + Pólio)',
+    shortName: 'DTPa-VIP',
+    network: 'private',
+    schemeBadge: 'Rede Privada (SBIm)',
+    schemeSummary: 'Privada: 1º reforço (15m) e 2º reforço pré-escolar (4 a 6 anos) combinando tríplice acelular + VIP.',
+    diseasesPrevented: 'Difteria, tétano, coqueluche acelular e Poliomielite (VIP)',
+    route: 'Intramuscular',
+    defaultSite: 'Braço direito (deltoide)',
+    accent: '#4338ca',
+    doses: [
+      { id: 'dtpavip_ref1', label: '1º reforço', milestoneHint: '15 meses', scheduleCode: null, satisfiesPniCodes: ['dtp_ref1', 'vip_ref'], targetMonths: 15, nextDoseLabel: '2º reforço (4 anos)', nextIntervalDays: 180, nextTargetMonths: 48, nextNote: '2º reforço previsto entre 4 e 6 anos (esquema SBIm).' },
+      { id: 'dtpavip_ref2', label: '2º reforço', milestoneHint: '4 a 6 anos', scheduleCode: null, satisfiesPniCodes: ['dtp_ref2'], targetMonths: 48, nextDoseLabel: 'Reforço dTpa (9–10 anos)', nextIntervalDays: 1825, nextTargetMonths: 108, nextNote: 'SBIm recomenda reforço dTpa aos 9–10 anos (5 anos após o 2º reforço).' },
+      { id: 'dtpavip_adol', label: 'Reforço (9–10 anos)', milestoneHint: '9 a 10 anos', scheduleCode: null, targetMonths: 108 },
+    ],
+  },
+
+  // ---------- PNEUMOCÓCICA: VPC10 (SUS 2+1) vs VPC13/15/20 (PRIVADA 3+1) ----------
+  {
+    id: 'pneumo10_sus',
+    name: 'Pneumocócica 10-valente (VPC10)',
+    shortName: 'Pneumo 10',
+    network: 'sus',
+    schemeBadge: 'SUS (PNI)',
+    schemeSummary: 'SUS: 2 doses (2 e 4 meses) + reforço aos 12 meses.',
+    diseasesPrevented: 'Pneumonias, meningites, otites e sinusites por pneumococos (10 sorotipos)',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa esquerda (vasto lateral)',
+    accent: '#0891b2',
+    doses: [
+      { id: 'pneumo10_d1', label: '1ª dose', milestoneHint: '2 meses', scheduleCode: 'pneumo10_d1', targetMonths: 2, nextDoseLabel: '2ª dose', nextIntervalDays: 60, nextTargetMonths: 4, nextNote: '2ª dose da Pneumo 10 prevista para +60 dias (aos 4 meses).' },
+      { id: 'pneumo10_d2', label: '2ª dose', milestoneHint: '4 meses', scheduleCode: 'pneumo10_d2', targetMonths: 4, nextDoseLabel: 'Reforço (12 meses)', nextIntervalDays: 60, nextTargetMonths: 12, nextNote: 'Reforço da Pneumo 10 previsto aos 12 meses (mínimo 60 dias após D2).' },
+      { id: 'pneumo10_ref', label: 'Reforço', milestoneHint: '12 meses', scheduleCode: 'pneumo10_ref', targetMonths: 12 },
+    ],
+  },
+  {
+    id: 'pneumo15_20_priv',
+    name: 'Pneumocócica 15 ou 20-valente (VPC15 / VPC20)',
+    shortName: 'Pneumo 15/20',
+    network: 'private',
+    schemeBadge: 'Rede Privada (SBIm)',
+    schemeSummary: 'Privada (3+1): 3 doses (2, 4 e 6 meses) + reforço entre 12 e 15 meses.',
+    diseasesPrevented: 'Pneumonias, meningites e otites por 15 ou 20 sorotipos de pneumococos',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa esquerda (vasto lateral)',
+    accent: '#0e7490',
+    doses: [
+      { id: 'ppriv_d1', label: '1ª dose', milestoneHint: '2 meses', scheduleCode: null, satisfiesPniCodes: ['pneumo10_d1'], targetMonths: 2, nextDoseLabel: '2ª dose', nextIntervalDays: 60, nextTargetMonths: 4, nextNote: '2ª dose prevista para +60 dias (4 meses — esquema 3+1 SBIm).' },
+      { id: 'ppriv_d2', label: '2ª dose', milestoneHint: '4 meses', scheduleCode: null, satisfiesPniCodes: ['pneumo10_d2'], targetMonths: 4, nextDoseLabel: '3ª dose (6 meses)', nextIntervalDays: 60, nextTargetMonths: 6, nextNote: '3ª dose da Pneumo 15/20 prevista para +60 dias (6 meses — rede privada).' },
+      { id: 'ppriv_d3', label: '3ª dose', milestoneHint: '6 meses', scheduleCode: null, targetMonths: 6, nextDoseLabel: 'Reforço (12–15 meses)', nextIntervalDays: 180, nextTargetMonths: 12, nextNote: 'Reforço da Pneumo 15/20 previsto entre 12 e 15 meses.' },
+      { id: 'ppriv_ref', label: 'Reforço', milestoneHint: '12–15 meses', scheduleCode: null, satisfiesPniCodes: ['pneumo10_ref'], targetMonths: 12 },
+    ],
+  },
+
+  // ---------- ROTAVÍRUS: MONOVALENTE (SUS 2 DOSES) vs PENTAVALENTE (PRIVADA 3 DOSES) ----------
+  {
+    id: 'rotavirus_sus',
+    name: 'Rotavírus Humano Monovalente (VRH)',
+    shortName: 'Rotavírus (SUS)',
+    network: 'sus',
+    schemeBadge: 'SUS (PNI)',
+    schemeSummary: 'SUS: 2 doses orais (2 e 4 meses) com janela etária rigorosa.',
+    diseasesPrevented: 'Diarreia grave e gastroenterite causadas por rotavírus',
+    route: 'Oral',
+    defaultSite: 'Via oral (gotinhas)',
+    accent: '#ea580c',
+    doses: [
+      { id: 'rotavirus_d1', label: '1ª dose', milestoneHint: '2 meses', scheduleCode: 'rotavirus_d1', targetMonths: 2, nextDoseLabel: '2ª dose', nextIntervalDays: 60, nextTargetMonths: 4, nextNote: '2ª dose do Rotavírus prevista para +60 dias (aos 4 meses; mínimo 30 dias).' },
+      { id: 'rotavirus_d2', label: '2ª dose', milestoneHint: '4 meses', scheduleCode: 'rotavirus_d2', targetMonths: 4 },
+    ],
+  },
+  {
+    id: 'rotavirus_priv',
+    name: 'Rotavírus Pentavalente (RV5)',
+    shortName: 'Rotavírus Penta',
+    network: 'private',
+    schemeBadge: 'Rede Privada (SBIm)',
+    schemeSummary: 'Privada: 3 doses orais (2, 4 e 6 meses) com cobertura ampliada para 5 cepas.',
+    diseasesPrevented: 'Diarreia grave e gastroenterite por 5 sorotipos de rotavírus',
+    route: 'Oral',
+    defaultSite: 'Via oral (gotinhas)',
+    accent: '#c2410c',
+    doses: [
+      { id: 'rv5_d1', label: '1ª dose', milestoneHint: '2 meses', scheduleCode: null, satisfiesPniCodes: ['rotavirus_d1'], targetMonths: 2, nextDoseLabel: '2ª dose', nextIntervalDays: 60, nextTargetMonths: 4, nextNote: '2ª dose da Rotavírus Pentavalente prevista para +60 dias (4 meses).' },
+      { id: 'rv5_d2', label: '2ª dose', milestoneHint: '4 meses', scheduleCode: null, satisfiesPniCodes: ['rotavirus_d2'], targetMonths: 4, nextDoseLabel: '3ª dose (6 meses)', nextIntervalDays: 60, nextTargetMonths: 6, nextNote: '3ª dose exclusiva da Rotavírus Pentavalente (RV5) prevista para +60 dias (6 meses).' },
+      { id: 'rv5_d3', label: '3ª dose', milestoneHint: '6 meses', scheduleCode: null, targetMonths: 6 },
+    ],
+  },
+
+  // ---------- MENINGOCÓCICAS: MENINGO C (SUS) vs ACWY & MENINGO B (PRIVADA) ----------
+  {
+    id: 'meningo_c_sus',
+    name: 'Meningocócica C (Conjugada)',
+    shortName: 'Meningo C',
+    network: 'sus',
+    schemeBadge: 'SUS (PNI)',
+    schemeSummary: 'SUS: 2 doses (3 e 5 meses) + reforço aos 12 meses (com ACWY/C conforme PNI).',
+    diseasesPrevented: 'Doença meningocócica invasiva (sorogrupo C)',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa direita (vasto lateral)',
+    accent: '#9333ea',
+    doses: [
+      { id: 'meningo_d1', label: '1ª dose', milestoneHint: '3 meses', scheduleCode: 'meningo_d1', targetMonths: 3, nextDoseLabel: '2ª dose', nextIntervalDays: 60, nextTargetMonths: 5, nextNote: '2ª dose da Meningocócica prevista para +60 dias (aos 5 meses).' },
+      { id: 'meningo_d2', label: '2ª dose', milestoneHint: '5 meses', scheduleCode: 'meningo_d2', targetMonths: 5, nextDoseLabel: 'Reforço (12 meses)', nextIntervalDays: 60, nextTargetMonths: 12, nextNote: 'Reforço previsto aos 12 meses (mínimo 60 dias após D2).' },
+      { id: 'meningo_ref', label: 'Reforço', milestoneHint: '12 meses', scheduleCode: 'meningo_ref', targetMonths: 12, nextDoseLabel: 'Reforço ACWY (11 anos)', nextIntervalDays: 365 * 9, nextTargetMonths: 132, nextNote: 'Próximo reforço no SUS aos 11–14 anos (Meningo ACWY).' },
+    ],
+  },
+  {
+    id: 'meningo_acwy_priv',
+    name: 'Meningocócica ACWY (Conjugada)',
+    shortName: 'Meningo ACWY',
+    network: 'both',
+    schemeBadge: 'Privada (3m+) / SUS (12m e 11a)',
+    schemeSummary: 'Privada (SBIm): 3m, 5m, reforço 12–15m, 2º reforço 5–6 anos e reforço aos 11 anos. SUS: reforço 12m e 11–14a.',
+    diseasesPrevented: 'Meningite e meningococcemia pelos sorogrupos A, C, W e Y',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa ou braço direito',
+    accent: '#7e22ce',
+    doses: [
+      { id: 'acwy_d1', label: '1ª dose', milestoneHint: '3 meses (Privada)', scheduleCode: null, satisfiesPniCodes: ['meningo_d1'], targetMonths: 3, nextDoseLabel: '2ª dose', nextIntervalDays: 60, nextTargetMonths: 5, nextNote: '2ª dose da Meningo ACWY prevista para +60 dias (5 meses).' },
+      { id: 'acwy_d2', label: '2ª dose', milestoneHint: '5 meses (Privada)', scheduleCode: null, satisfiesPniCodes: ['meningo_d2'], targetMonths: 5, nextDoseLabel: '1º reforço (12–15m)', nextIntervalDays: 60, nextTargetMonths: 12, nextNote: '1º reforço da Meningo ACWY previsto entre 12 e 15 meses.' },
+      { id: 'acwy_ref1', label: 'Reforço (12 meses)', milestoneHint: '12 meses', scheduleCode: 'meningo_ref', satisfiesPniCodes: ['meningo_ref'], targetMonths: 12, nextDoseLabel: '2º reforço (5–6 anos — SBIm)', nextIntervalDays: 365 * 4, nextTargetMonths: 60, nextNote: 'Na rede privada (SBIm), recomenda-se reforço aos 5–6 anos; no SUS, reforço aos 11 anos.' },
+      { id: 'acwy_ref5', label: '2º reforço (5–6 anos)', milestoneHint: '5 a 6 anos (Privada)', scheduleCode: null, targetMonths: 60, nextDoseLabel: 'Reforço (11 anos)', nextIntervalDays: 365 * 5, nextTargetMonths: 132, nextNote: 'Reforço pré-adolescente previsto aos 11 anos (5 anos após a dose anterior).' },
+      { id: 'acwy_adol', label: 'Reforço (11–14 anos)', milestoneHint: '11 a 14 anos', scheduleCode: 'meningo_acwy_ref', satisfiesPniCodes: ['meningo_acwy_ref'], targetMonths: 132 },
+    ],
+  },
+  {
+    id: 'meningo_b_priv',
+    name: 'Meningocócica B (Bexsero)',
+    shortName: 'Meningo B',
+    network: 'private',
+    schemeBadge: 'Exclusiva Rede Privada',
+    schemeSummary: 'Privada (SBIm): 2 doses (3 e 5 meses) + reforço entre 12 e 15 meses (não ofertada na rotina SUS).',
+    diseasesPrevented: 'Doença meningocócica invasiva causada pelo sorogrupo B',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa esquerda (vasto lateral)',
+    accent: '#a21caf',
+    doses: [
+      { id: 'menb_d1', label: '1ª dose', milestoneHint: '3 meses', scheduleCode: null, targetMonths: 3, nextDoseLabel: '2ª dose', nextIntervalDays: 60, nextTargetMonths: 5, nextNote: '2ª dose da Meningocócica B prevista para +60 dias (aos 5 meses).' },
+      { id: 'menb_d2', label: '2ª dose', milestoneHint: '5 meses', scheduleCode: null, targetMonths: 5, nextDoseLabel: 'Reforço (12–15 meses)', nextIntervalDays: 180, nextTargetMonths: 12, nextNote: 'Reforço da Meningocócica B previsto entre 12 e 15 meses (mínimo 6 meses após D2).' },
+      { id: 'menb_ref', label: 'Reforço', milestoneHint: '12–15 meses', scheduleCode: null, targetMonths: 12 },
+    ],
+  },
+
+  // ---------- FEBRE AMARELA ----------
+  {
+    id: 'febre_amarela',
+    name: 'Febre Amarela (Atenuada)',
+    shortName: 'Febre Amarela',
+    network: 'both',
+    schemeBadge: 'SUS / Privada',
+    schemeSummary: '1ª dose aos 9 meses + reforço aos 4 anos (proteção vitalícia).',
+    diseasesPrevented: 'Febre amarela silvestre e urbana',
+    route: 'Subcutânea',
+    defaultSite: 'Braço esquerdo ou coxa',
+    accent: '#ca8a04',
+    doses: [
+      { id: 'febre_amarela_d1', label: '1ª dose', milestoneHint: '9 meses', scheduleCode: 'febre_amarela_d1', targetMonths: 9, nextDoseLabel: 'Reforço (4 anos)', nextIntervalDays: 30, nextTargetMonths: 48, nextNote: 'Reforço da Febre Amarela previsto aos 4 anos de idade.' },
+      { id: 'febre_amarela_ref', label: 'Reforço', milestoneHint: '4 anos', scheduleCode: 'febre_amarela_ref', targetMonths: 48 },
+    ],
+  },
+
+  // ---------- TRÍPLICE VIRAL, TETRA VIRAL & VARICELA ----------
+  {
+    id: 'triplice_viral',
+    name: 'Tríplice Viral (SCR)',
+    shortName: 'Tríplice Viral',
+    network: 'both',
+    schemeBadge: 'SUS / Privada',
+    schemeSummary: '1ª dose aos 12 meses; 2ª dose aos 15 meses (preferencialmente via Tetra Viral).',
+    diseasesPrevented: 'Sarampo, caxumba e rubéola',
+    route: 'Subcutânea',
+    defaultSite: 'Braço esquerdo (deltoide)',
+    accent: '#db2777',
+    doses: [
+      { id: 'triplice_viral_d1', label: '1ª dose', milestoneHint: '12 meses', scheduleCode: 'triplice_viral_d1', targetMonths: 12, nextDoseLabel: '2ª dose / Tetra Viral (15m)', nextIntervalDays: 90, nextTargetMonths: 15, nextNote: 'Próxima dose aos 15 meses (Tetra Viral ou 2ª dose SCR + Varicela).' },
+      { id: 'triplice_viral_d2', label: '2ª dose (isolada)', milestoneHint: '15 meses', scheduleCode: null, targetMonths: 15 },
+    ],
+  },
+  {
+    id: 'tetra_viral',
+    name: 'Tetra Viral (SCRV)',
+    shortName: 'Tetra Viral',
+    network: 'both',
+    schemeBadge: 'SUS / Privada',
+    schemeSummary: 'Dose aos 15 meses (equivale à 2ª dose SCR + 1ª dose Varicela).',
+    diseasesPrevented: 'Sarampo, caxumba, rubéola e varicela (catapora)',
+    route: 'Subcutânea',
+    defaultSite: 'Braço esquerdo (deltoide)',
+    accent: '#db2777',
+    doses: [
+      { id: 'tetra_viral_du', label: 'Dose única', milestoneHint: '15 meses', scheduleCode: 'tetra_viral_du', targetMonths: 15, nextDoseLabel: '2ª dose Varicela (4 anos)', nextIntervalDays: 90, nextTargetMonths: 48, nextNote: '2ª dose de Varicela (catapora) prevista aos 4 anos.' },
+    ],
+  },
+  {
+    id: 'varicela',
+    name: 'Varicela (Catapora — Monovalente)',
+    shortName: 'Varicela',
+    network: 'both',
+    schemeBadge: 'SUS (4a) / Privada (12m e 15m)',
+    schemeSummary: 'SUS: 1ª via Tetra Viral (15m) + 2ª aos 4 anos. Privada: 1ª aos 12m + 2ª entre 15m e 24m (ou 4 anos).',
+    diseasesPrevented: 'Varicela (catapora)',
+    route: 'Subcutânea',
+    defaultSite: 'Braço esquerdo (deltoide)',
+    accent: '#ec4899',
+    doses: [
+      { id: 'varicela_d1_priv', label: '1ª dose (isolada)', milestoneHint: '12 meses (Privada)', scheduleCode: null, targetMonths: 12, nextDoseLabel: '2ª dose (15m–4 anos)', nextIntervalDays: 90, nextTargetMonths: 15, nextNote: '2ª dose de Varicela prevista a partir de 3 meses após a 1ª (aos 15m na privada ou 4 anos no SUS).' },
+      { id: 'varicela_d2', label: '2ª dose', milestoneHint: '4 anos (SUS) / 15m+ (Priv.)', scheduleCode: 'varicela_d2', targetMonths: 48 },
+    ],
+  },
+
+  // ---------- HEPATITE A: SUS (DOSE ÚNICA 15m) vs PRIVADA (2 DOSES: 12m E 18m) ----------
+  {
+    id: 'hepa_sus',
+    name: 'Hepatite A (Inativada — SUS)',
+    shortName: 'Hepatite A',
+    network: 'sus',
+    schemeBadge: 'SUS (PNI)',
+    schemeSummary: 'SUS: Dose única aos 15 meses (resgate até 4a 11m 29d).',
+    diseasesPrevented: 'Infecção pelo vírus da Hepatite A',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa ou braço',
+    accent: '#0d9488',
+    doses: [
+      { id: 'hepa_du', label: 'Dose única', milestoneHint: '15 meses', scheduleCode: 'hepa_du', targetMonths: 15 },
+    ],
+  },
+  {
+    id: 'hepa_priv',
+    name: 'Hepatite A (Inativada — Esquema 2 Doses)',
+    shortName: 'Hepatite A (2d)',
+    network: 'private',
+    schemeBadge: 'Rede Privada (SBIm)',
+    schemeSummary: 'Privada (SBIm): 2 doses — 1ª aos 12 meses e 2ª dose 6 meses depois (18 meses).',
+    diseasesPrevented: 'Infecção pelo vírus da Hepatite A',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa ou braço',
+    accent: '#0f766e',
+    doses: [
+      { id: 'hepa_priv_d1', label: '1ª dose', milestoneHint: '12 meses', scheduleCode: null, satisfiesPniCodes: ['hepa_du'], targetMonths: 12, nextDoseLabel: '2ª dose (18 meses)', nextIntervalDays: 180, nextTargetMonths: 18, nextNote: '2ª dose da Hepatite A (SBIm) prevista para +6 meses após a 1ª dose.' },
+      { id: 'hepa_priv_d2', label: '2ª dose', milestoneHint: '18 meses', scheduleCode: null, targetMonths: 18 },
+    ],
+  },
+
+  // ---------- COVID-19 & INFLUENZA ----------
+  {
+    id: 'covid19',
+    name: 'Covid-19 (Infantil)',
+    shortName: 'Covid-19',
+    network: 'both',
+    schemeBadge: 'SUS / Privada',
+    schemeSummary: 'A partir dos 6 meses: esquema primário (6m, 7m e 9m conforme fabricante) + reforço anual.',
+    diseasesPrevented: 'Formas graves, hospitalizações e óbitos por Covid-19',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa esquerda ou braço',
+    accent: '#059669',
+    doses: [
+      { id: 'covid_d1', label: '1ª dose', milestoneHint: '6 meses', scheduleCode: 'covid_d1', targetMonths: 6, nextDoseLabel: '2ª dose', nextIntervalDays: 30, nextTargetMonths: 7, nextNote: '2ª dose da Covid-19 prevista para +4 semanas (30 dias).' },
+      { id: 'covid_d2', label: '2ª dose', milestoneHint: '7 meses', scheduleCode: 'covid_d2', targetMonths: 7, nextDoseLabel: '3ª dose (Pfizer Baby)', nextIntervalDays: 60, nextTargetMonths: 9, nextNote: '3ª dose prevista para +8 semanas (60 dias) no esquema de 3 doses.' },
+      { id: 'covid_d3', label: '3ª dose', milestoneHint: '9 meses', scheduleCode: 'covid_d3', targetMonths: 9, nextDoseLabel: 'Reforço anual', nextIntervalDays: 365, nextNote: 'Reforço anual conforme campanhas vigentes.' },
+      { id: 'covid_anual', label: 'Reforço anual', milestoneHint: 'Campanha anual', scheduleCode: null, nextDoseLabel: 'Próximo reforço anual', nextIntervalDays: 365, nextNote: 'Próximo reforço anual previsto em +12 meses.' },
+    ],
+  },
+  {
+    id: 'influenza_sus',
+    name: 'Influenza Trivalente (Gripe — SUS)',
+    shortName: 'Gripe (3V)',
+    network: 'sus',
+    schemeBadge: 'SUS (PNI)',
+    schemeSummary: 'SUS: 2 doses na 1ª vez (6m e 7m, intervalo 30d) + 1 dose anual nas campanhas seguintes.',
+    diseasesPrevented: 'Gripe e complicações respiratórias pelo vírus Influenza (3 cepas)',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa direita ou braço',
+    accent: '#0284c7',
+    doses: [
+      { id: 'influenza_d1', label: '1ª dose', milestoneHint: '6 meses (primovacinação)', scheduleCode: 'influenza_d1', targetMonths: 6, nextDoseLabel: '2ª dose (primovacinação)', nextIntervalDays: 30, nextTargetMonths: 7, nextNote: 'Na 1ª vez que a criança toma gripe (até 8 anos), faz 2ª dose após 30 dias.' },
+      { id: 'influenza_d2', label: '2ª dose', milestoneHint: '7 meses (primovacinação)', scheduleCode: 'influenza_d2', targetMonths: 7, nextDoseLabel: 'Dose anual', nextIntervalDays: 365, nextNote: 'Próxima dose anual prevista para a campanha do ano seguinte (+12 meses).' },
+      { id: 'influenza_anual', label: 'Dose anual', milestoneHint: 'Anual', scheduleCode: null, nextDoseLabel: 'Próxima dose anual', nextIntervalDays: 365, nextNote: 'Reforço anual da Gripe previsto para +12 meses.' },
+    ],
+  },
+  {
+    id: 'influenza_priv',
+    name: 'Influenza Tetravalente (Gripe 4V — Privada)',
+    shortName: 'Gripe (4V)',
+    network: 'private',
+    schemeBadge: 'Rede Privada (SBIm)',
+    schemeSummary: 'Privada: cobertura ampliada para 4 cepas (2 doses com 30d na 1ª vez; depois 1 dose anual).',
+    diseasesPrevented: 'Gripe e complicações respiratórias pelo vírus Influenza (4 cepas — 2A + 2B)',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa direita ou braço',
+    accent: '#0369a1',
+    doses: [
+      { id: 'inf4v_d1', label: '1ª dose', milestoneHint: '6 meses (primovacinação)', scheduleCode: null, satisfiesPniCodes: ['influenza_d1'], targetMonths: 6, nextDoseLabel: '2ª dose (primovacinação)', nextIntervalDays: 30, nextTargetMonths: 7, nextNote: '2ª dose da primovacinação prevista para +30 dias.' },
+      { id: 'inf4v_d2', label: '2ª dose', milestoneHint: '7 meses (primovacinação)', scheduleCode: null, satisfiesPniCodes: ['influenza_d2'], targetMonths: 7, nextDoseLabel: 'Dose anual', nextIntervalDays: 365, nextNote: 'Próxima dose anual prevista em +12 meses.' },
+      { id: 'inf4v_anual', label: 'Dose anual', milestoneHint: 'Anual', scheduleCode: null, nextDoseLabel: 'Próxima dose anual', nextIntervalDays: 365, nextNote: 'Próxima dose anual da Gripe 4V prevista em +12 meses.' },
+    ],
+  },
+
+  // ---------- HPV: QUADRIVALENTE DOSE ÚNICA (SUS) vs NONAVALENTE 2 DOSES (PRIVADA) ----------
+  {
+    id: 'hpv4_sus',
+    name: 'HPV Quadrivalente (HPV4 — SUS)',
+    shortName: 'HPV4',
+    network: 'sus',
+    schemeBadge: 'SUS (PNI)',
+    schemeSummary: 'SUS: Dose única dos 9 aos 14 anos para meninos e meninas.',
+    diseasesPrevented: 'Cânceres e verrugas genitais pelos tipos 6, 11, 16 e 18 do HPV',
+    route: 'Intramuscular',
+    defaultSite: 'Braço esquerdo (deltoide)',
+    accent: '#7c3aed',
+    doses: [
+      { id: 'hpv_du', label: 'Dose única', milestoneHint: '9 a 14 anos', scheduleCode: 'hpv_du', targetMonths: 108 },
+    ],
+  },
+  {
+    id: 'hpv9_priv',
+    name: 'HPV Nonavalente (HPV9 — Gardasil 9)',
+    shortName: 'HPV9',
+    network: 'private',
+    schemeBadge: 'Rede Privada (SBIm)',
+    schemeSummary: 'Privada (SBIm): 9 tipos de HPV — 2 doses (0 e 6 meses) dos 9 aos 14 anos.',
+    diseasesPrevented: 'Cânceres e lesões por 9 tipos de HPV (6, 11, 16, 18, 31, 33, 45, 52 e 58)',
+    route: 'Intramuscular',
+    defaultSite: 'Braço esquerdo (deltoide)',
+    accent: '#6d28d9',
+    doses: [
+      { id: 'hpv9_d1', label: '1ª dose', milestoneHint: '9 a 14 anos', scheduleCode: null, satisfiesPniCodes: ['hpv_du'], targetMonths: 108, nextDoseLabel: '2ª dose (HPV9)', nextIntervalDays: 180, nextNote: '2ª dose da HPV9 prevista para +6 meses (180 dias) após a 1ª dose.' },
+      { id: 'hpv9_d2', label: '2ª dose', milestoneHint: '6 meses após D1', scheduleCode: null, targetMonths: 114 },
+    ],
+  },
+
+  // ---------- DENGUE (QDENGA) ----------
+  {
+    id: 'dengue',
+    name: 'Dengue (Atenuada — Qdenga)',
+    shortName: 'Dengue',
+    network: 'both',
+    schemeBadge: 'SUS (10–14a) / Privada (4a+)',
+    schemeSummary: '2 doses com intervalo de 3 meses (90 dias). SUS: 10 a 14 anos; Privada: a partir de 4 anos.',
+    diseasesPrevented: 'Formas sintomáticas e graves da dengue (sorotipos 1, 2, 3 e 4)',
+    route: 'Subcutânea',
+    defaultSite: 'Braço direito (deltoide)',
+    accent: '#e11d48',
+    doses: [
+      { id: 'dengue_d1', label: '1ª dose', milestoneHint: '10–14a (SUS) / 4a+ (Priv.)', scheduleCode: 'dengue_d1', satisfiesPniCodes: ['dengue_d1'], targetMonths: 120, nextDoseLabel: '2ª dose (Qdenga)', nextIntervalDays: 90, nextNote: '2ª dose da Dengue (Qdenga) prevista para +90 dias (3 meses).' },
+      { id: 'dengue_d2', label: '2ª dose', milestoneHint: '3 meses após D1', scheduleCode: 'dengue_d2', satisfiesPniCodes: ['dengue_d2'], targetMonths: 123 },
+    ],
+  },
+
+  // ---------- VSR / NIRSEVIMABE (PRIVADA) ----------
+  {
+    id: 'vsr_priv',
+    name: 'Anticorpo VSR (Nirsevimabe — Beyfortus)',
+    shortName: 'VSR (Beyfortus)',
+    network: 'private',
+    schemeBadge: 'Rede Privada (SBIm)',
+    schemeSummary: 'Privada: dose única sazonal para recém-nascidos e lactentes contra bronquiolite por VSR.',
+    diseasesPrevented: 'Bronquiolite e infecções graves do trato respiratório por Vírus Sincicial Respiratório (VSR)',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa direita (vasto lateral)',
+    accent: '#0ea5e9',
+    doses: [
+      { id: 'vsr_du', label: 'Dose única sazonal', milestoneHint: '0 a 12 meses', scheduleCode: null, targetMonths: 0 },
+    ],
+  },
+];
+
+// ==============================================================================
+// Calendário PNI Base (Marcos de Idade Oficiais — Ministério da Saúde)
+// ==============================================================================
 export const PNI_MILESTONES = [
   { key: '0m', label: 'Ao nascer', subtitle: 'Maternidade / Primeiros dias', targetMonths: 0, order: 1 },
   { key: '2m', label: '2 meses', subtitle: 'Início do esquema básico', targetMonths: 2, order: 2 },
@@ -83,7 +617,7 @@ export const PNI_MILESTONES = [
 ] as const;
 
 export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
-  // ==================== AO NASCER ====================
+  // AO NASCER
   {
     code: 'bcg_du',
     vaccineGroupId: 'bcg',
@@ -117,11 +651,10 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Infecção pelo vírus da Hepatite B',
     route: 'Intramuscular',
     defaultSite: 'Coxa direita (vasto lateral)',
-    clinicalNote: 'Ideal nas primeiras 12h a 24h de vida. Continuidade feita através da vacina Penta (2, 4 e 6 meses).',
+    clinicalNote: 'Ideal nas primeiras 12h a 24h de vida. Continuidade feita através da vacina Penta/Hexavalente (2, 4 e 6 meses).',
     accent: '#0284c7',
   },
-
-  // ==================== 2 MESES ====================
+  // 2 MESES
   {
     code: 'penta_d1',
     vaccineGroupId: 'penta_dtp',
@@ -137,7 +670,7 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Difteria, tétano, coqueluche, Haemophilus influenzae b e Hepatite B',
     route: 'Intramuscular',
     defaultSite: 'Coxa direita (vasto lateral)',
-    clinicalNote: 'Esquema básico de 3 doses (2, 4 e 6 meses), com intervalos de 60 dias (mínimo 30 dias).',
+    clinicalNote: 'SUS: Penta (células inteiras) + VIP. Privada: Hexavalente Acelular já combina ambas.',
     accent: '#4f46e5',
   },
   {
@@ -155,13 +688,13 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Poliomielite (paralisia infantil)',
     route: 'Intramuscular',
     defaultSite: 'Coxa esquerda (vasto lateral)',
-    clinicalNote: 'Vacina inativada injetável (3 doses básicas aos 2, 4 e 6 meses + reforço aos 15 meses).',
+    clinicalNote: '3 doses básicas (2, 4 e 6m) + reforço VIP aos 15m (na privada, incluída na Hexavalente).',
     accent: '#2563eb',
   },
   {
     code: 'pneumo10_d1',
     vaccineGroupId: 'pneumo10',
-    vaccineGroupName: 'Pneumocócica 10-valente',
+    vaccineGroupName: 'Pneumocócica (10/15/20)',
     vaccineName: 'Pneumocócica 10-valente (VPC10)',
     shortName: 'Pneumo 10',
     doseLabel: '1ª dose',
@@ -173,7 +706,7 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Pneumonias, meningites, otites e sinusites por pneumococos',
     route: 'Intramuscular',
     defaultSite: 'Coxa esquerda (vasto lateral)',
-    clinicalNote: 'Esquema de 2 doses (2 e 4 meses) e 1 reforço aos 12 meses no SUS.',
+    clinicalNote: 'SUS: VPC10 (2, 4 e 12m). Privada: VPC15 ou VPC20 em esquema 3+1 (2, 4, 6 e 12–15m).',
     accent: '#0891b2',
   },
   {
@@ -192,11 +725,10 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Diarreia grave e gastroenterite causadas por rotavírus',
     route: 'Oral',
     defaultSite: 'Via oral (gotinhas)',
-    clinicalNote: 'Possui janela etária rigorosa (ideal aos 2 meses; prazo máximo ampliado no PNI para até 7m 29d).',
+    clinicalNote: 'SUS: Monovalente (2 e 4m). Privada: Pentavalente RV5 (2, 4 e 6m). Janela etária rigorosa.',
     accent: '#ea580c',
   },
-
-  // ==================== 3 MESES ====================
+  // 3 MESES
   {
     code: 'meningo_d1',
     vaccineGroupId: 'meningo',
@@ -209,14 +741,13 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     milestoneOrder: 3,
     targetMonths: 3,
     stage: 'child',
-    diseasesPrevented: 'Doença meningocócica invasiva (meningite e meningococcemia sorogrupo C)',
+    diseasesPrevented: 'Doença meningocócica invasiva (meningite e meningococcemia)',
     route: 'Intramuscular',
     defaultSite: 'Coxa direita (vasto lateral)',
-    clinicalNote: 'Esquema de 2 doses (3 e 5 meses) + reforço aos 12 meses.',
+    clinicalNote: 'SUS: Meningo C (3 e 5m) + reforço ACWY aos 12m. Privada: Meningo ACWY desde 3m + Meningo B.',
     accent: '#9333ea',
   },
-
-  // ==================== 4 MESES ====================
+  // 4 MESES
   {
     code: 'penta_d2',
     vaccineGroupId: 'penta_dtp',
@@ -235,7 +766,7 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Difteria, tétano, coqueluche, Haemophilus influenzae b e Hepatite B',
     route: 'Intramuscular',
     defaultSite: 'Coxa direita (vasto lateral)',
-    clinicalNote: 'Intervalo recomendado de 60 dias após a 1ª dose da Penta (mínimo 30 dias).',
+    clinicalNote: 'Intervalo recomendado de 60 dias após a 1ª dose (mínimo 30 dias).',
     accent: '#4f46e5',
   },
   {
@@ -256,13 +787,13 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Poliomielite (paralisia infantil)',
     route: 'Intramuscular',
     defaultSite: 'Coxa esquerda (vasto lateral)',
-    clinicalNote: 'Intervalo recomendado de 60 dias após a 1ª dose da VIP (mínimo 30 dias).',
+    clinicalNote: 'Intervalo recomendado de 60 dias após a 1ª dose (mínimo 30 dias).',
     accent: '#2563eb',
   },
   {
     code: 'pneumo10_d2',
     vaccineGroupId: 'pneumo10',
-    vaccineGroupName: 'Pneumocócica 10-valente',
+    vaccineGroupName: 'Pneumocócica (10/15/20)',
     vaccineName: 'Pneumocócica 10-valente (VPC10)',
     shortName: 'Pneumo 10',
     doseLabel: '2ª dose',
@@ -299,11 +830,10 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Diarreia grave e gastroenterite causadas por rotavírus',
     route: 'Oral',
     defaultSite: 'Via oral (gotinhas)',
-    clinicalNote: 'Intervalo recomendado de 60 dias após a 1ª dose (mínimo 30 dias). Prazo máximo ampliado no PNI para 23m 29d.',
+    clinicalNote: 'Intervalo recomendado de 60 dias após D1 (mínimo 30d). Na rede privada (RV5), há 3ª dose aos 6 meses.',
     accent: '#ea580c',
   },
-
-  // ==================== 5 MESES ====================
+  // 5 MESES
   {
     code: 'meningo_d2',
     vaccineGroupId: 'meningo',
@@ -319,14 +849,13 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     dependsOnCode: 'meningo_d1',
     recommendedIntervalDays: 60,
     minIntervalDays: 30,
-    diseasesPrevented: 'Doença meningocócica invasiva (meningite e meningococcemia sorogrupo C)',
+    diseasesPrevented: 'Doença meningocócica invasiva (meningite e meningococcemia)',
     route: 'Intramuscular',
     defaultSite: 'Coxa direita (vasto lateral)',
     clinicalNote: 'Intervalo recomendado de 60 dias após a 1ª dose (mínimo 30 dias).',
     accent: '#9333ea',
   },
-
-  // ==================== 6 MESES ====================
+  // 6 MESES
   {
     code: 'penta_d3',
     vaccineGroupId: 'penta_dtp',
@@ -345,7 +874,7 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Difteria, tétano, coqueluche, Haemophilus influenzae b e Hepatite B',
     route: 'Intramuscular',
     defaultSite: 'Coxa direita (vasto lateral)',
-    clinicalNote: 'Conclui o esquema primário da Penta. Próximo passo: 1º reforço DTP aos 15 meses.',
+    clinicalNote: 'Conclui o esquema primário. Próximo passo: 1º reforço DTP / DTPa-VIP aos 15 meses.',
     accent: '#4f46e5',
   },
   {
@@ -384,7 +913,7 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Formas graves, hospitalizações e óbitos por Covid-19 (SARS-CoV-2)',
     route: 'Intramuscular',
     defaultSite: 'Coxa esquerda (vasto lateral)',
-    clinicalNote: 'Integrada ao Calendário Nacional da Criança (esquema de 2 ou 3 doses conforme imunizante disponível na UBS).',
+    clinicalNote: 'Integrada ao Calendário Nacional da Criança (esquema de 2 ou 3 doses conforme imunizante na UBS).',
     accent: '#059669',
   },
   {
@@ -402,11 +931,10 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Infecções e complicações respiratórias pelo vírus Influenza (Gripe)',
     route: 'Intramuscular',
     defaultSite: 'Coxa direita (vasto lateral)',
-    clinicalNote: 'A partir dos 6 meses. Na primeira vez que a criança toma gripe (até 8 anos), faz 2 doses com 30 dias de intervalo; depois 1 dose anual.',
+    clinicalNote: 'SUS: Trivalente (3V). Privada: Tetravalente (4V). Na 1ª vez (até 8 anos), 2 doses com 30 dias; depois anual.',
     accent: '#0284c7',
   },
-
-  // ==================== 7 MESES ====================
+  // 7 MESES
   {
     code: 'covid_d2',
     vaccineGroupId: 'covid19',
@@ -446,11 +974,10 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Infecções e complicações respiratórias pelo vírus Influenza (Gripe)',
     route: 'Intramuscular',
     defaultSite: 'Coxa direita (vasto lateral)',
-    clinicalNote: 'Segunda dose da primovacinação infantil (30 dias após a 1ª). Nos anos seguintes, basta 1 dose anual (registre em Vacinas Extras).',
+    clinicalNote: 'Segunda dose da primovacinação (30 dias após D1). Nos anos seguintes, basta 1 dose anual.',
     accent: '#0284c7',
   },
-
-  // ==================== 9 MESES ====================
+  // 9 MESES
   {
     code: 'febre_amarela_d1',
     vaccineGroupId: 'febre_amarela',
@@ -487,11 +1014,10 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Formas graves, hospitalizações e óbitos por Covid-19 (SARS-CoV-2)',
     route: 'Intramuscular',
     defaultSite: 'Coxa esquerda (vasto lateral)',
-    clinicalNote: 'Indicada 8 semanas (60 dias) após a 2ª dose no esquema de 3 doses (Pfizer Baby). Confirme com a UBS conforme fabricante aplicado.',
+    clinicalNote: 'Indicada 8 semanas (60 dias) após a 2ª dose no esquema de 3 doses (Pfizer Baby).',
     accent: '#059669',
   },
-
-  // ==================== 12 MESES (1 ANO) ====================
+  // 12 MESES
   {
     code: 'triplice_viral_d1',
     vaccineGroupId: 'scr_varicela',
@@ -507,13 +1033,13 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Sarampo, caxumba e rubéola',
     route: 'Subcutânea',
     defaultSite: 'Braço esquerdo (deltoide)',
-    clinicalNote: 'Primeira dose aos 12 meses. Aos 15 meses, a proteção é completada com a Tetra Viral (SCR + Varicela).',
+    clinicalNote: 'Primeira dose aos 12 meses. Aos 15 meses, complementada com a Tetra Viral (SCR + Varicela).',
     accent: '#db2777',
   },
   {
     code: 'pneumo10_ref',
     vaccineGroupId: 'pneumo10',
-    vaccineGroupName: 'Pneumocócica 10-valente',
+    vaccineGroupName: 'Pneumocócica (10/15/20)',
     vaccineName: 'Pneumocócica 10-valente (VPC10)',
     shortName: 'Pneumo 10',
     doseLabel: 'Reforço',
@@ -528,7 +1054,7 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Pneumonias, meningites, otites e sinusites por pneumococos',
     route: 'Intramuscular',
     defaultSite: 'Coxa ou braço direito',
-    clinicalNote: 'Reforço recomendado aos 12 meses (intervalo mínimo de 60 dias após a 2ª dose).',
+    clinicalNote: 'Reforço recomendado aos 12 meses (mínimo 60 dias após a 2ª dose).',
     accent: '#0891b2',
   },
   {
@@ -546,14 +1072,13 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     dependsOnCode: 'meningo_d2',
     recommendedIntervalDays: 60,
     minIntervalDays: 60,
-    diseasesPrevented: 'Doença meningocócica invasiva (sorogrupo C ou A, C, W e Y)',
+    diseasesPrevented: 'Doença meningocócica invasiva (sorogrupos C ou A, C, W e Y)',
     route: 'Intramuscular',
     defaultSite: 'Coxa ou braço direito',
-    clinicalNote: 'Reforço aos 12 meses (intervalo mínimo de 60 dias após D2). O PNI incorporou a Meningo ACWY para este reforço.',
+    clinicalNote: 'Reforço aos 12 meses (PNI incorporou ACWY neste reforço). Privada também indica reforço aos 5–6 anos.',
     accent: '#9333ea',
   },
-
-  // ==================== 15 MESES ====================
+  // 15 MESES
   {
     code: 'dtp_ref1',
     vaccineGroupId: 'penta_dtp',
@@ -572,7 +1097,7 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Difteria, tétano e coqueluche',
     route: 'Intramuscular',
     defaultSite: 'Coxa ou braço direito',
-    clinicalNote: '1º reforço aos 15 meses, respeitando intervalo mínimo de 6 meses após a 3ª dose da Penta.',
+    clinicalNote: '1º reforço aos 15 meses (mínimo 6 meses após Penta D3). Privada: Pentavalente Acelular ou DTPa-VIP.',
     accent: '#4f46e5',
   },
   {
@@ -593,7 +1118,7 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Poliomielite (paralisia infantil)',
     route: 'Intramuscular',
     defaultSite: 'Coxa ou braço esquerdo',
-    clinicalNote: 'Atualização PNI: a antiga gotinha (VOP) foi substituída por reforço único injetável com VIP aos 15 meses (mínimo 6 meses após D3).',
+    clinicalNote: 'Atualização PNI: a gotinha (VOP) foi substituída por reforço injetável VIP aos 15 meses.',
     accent: '#2563eb',
   },
   {
@@ -611,7 +1136,7 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Infecção pelo vírus da Hepatite A',
     route: 'Intramuscular',
     defaultSite: 'Coxa ou braço',
-    clinicalNote: 'Dose única aos 15 meses no SUS (pode ser recuperada até 4 anos, 11m e 29d).',
+    clinicalNote: 'SUS: dose única aos 15m. Privada (SBIm): 2 doses (12m e 18m).',
     accent: '#0d9488',
   },
   {
@@ -632,11 +1157,10 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Sarampo, caxumba, rubéola e varicela (catapora)',
     route: 'Subcutânea',
     defaultSite: 'Braço esquerdo (deltoide)',
-    clinicalNote: 'Corresponde à 2ª dose da Tríplice Viral + 1ª dose da Varicela. Exige 1ª dose prévia da Tríplice Viral (intervalo mínimo 30 dias).',
+    clinicalNote: 'Corresponde à 2ª dose da Tríplice Viral + 1ª dose da Varicela (mínimo 30 dias após Tríplice Viral).',
     accent: '#db2777',
   },
-
-  // ==================== 4 ANOS ====================
+  // 4 ANOS
   {
     code: 'dtp_ref2',
     vaccineGroupId: 'penta_dtp',
@@ -655,7 +1179,7 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Difteria, tétano e coqueluche',
     route: 'Intramuscular',
     defaultSite: 'Braço direito (deltoide)',
-    clinicalNote: '2º reforço aos 4 anos (pode ser aplicado até 6 anos, 11m e 29d; intervalo mínimo de 6 meses após o 1º reforço).',
+    clinicalNote: 'SUS: DTP aos 4 anos. Privada (SBIm): DTPa-VIP ou dTpa-VIP entre 4 e 6 anos.',
     accent: '#4f46e5',
   },
   {
@@ -676,7 +1200,7 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Febre amarela silvestre e urbana',
     route: 'Subcutânea',
     defaultSite: 'Braço esquerdo (deltoide)',
-    clinicalNote: 'Dose de reforço aos 4 anos para quem recebeu a 1ª dose antes dos 5 anos (proteção para toda a vida).',
+    clinicalNote: 'Dose de reforço aos 4 anos para proteção por toda a vida.',
     accent: '#ca8a04',
   },
   {
@@ -697,15 +1221,14 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Varicela (catapora)',
     route: 'Subcutânea',
     defaultSite: 'Braço esquerdo (deltoide)',
-    clinicalNote: 'Segunda dose contra catapora aos 4 anos (intervalo mínimo de 3 meses após a Tetra Viral / 1ª dose).',
+    clinicalNote: 'Segunda dose contra catapora aos 4 anos (mínimo 3 meses após a 1ª dose / Tetra Viral).',
     accent: '#db2777',
   },
-
-  // ==================== 9 A 14 ANOS (PRÉ-ADOLESCÊNCIA PNI) ====================
+  // 9 A 14 ANOS
   {
     code: 'hpv_du',
     vaccineGroupId: 'hpv',
-    vaccineGroupName: 'HPV Quadrivalente',
+    vaccineGroupName: 'HPV (HPV4 / HPV9)',
     vaccineName: 'HPV Quadrivalente',
     shortName: 'HPV',
     doseLabel: 'Dose única',
@@ -714,10 +1237,10 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     milestoneOrder: 12,
     targetMonths: 108,
     stage: 'preadolescent',
-    diseasesPrevented: 'Cânceres e verrugas genitais causados pelo Papilomavírus Humano (tipos 6, 11, 16 e 18)',
+    diseasesPrevented: 'Cânceres e verrugas genitais causados pelo Papilomavírus Humano',
     route: 'Intramuscular',
     defaultSite: 'Braço esquerdo (deltoide)',
-    clinicalNote: 'Atualização PNI: esquema de dose única para meninas e meninos dos 9 aos 14 anos no SUS.',
+    clinicalNote: 'SUS: HPV4 dose única (9 a 14 anos). Privada: HPV9 em 2 doses (0 e 6 meses).',
     accent: '#7c3aed',
   },
   {
@@ -735,7 +1258,7 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Formas sintomáticas e graves da dengue (sorotipos 1, 2, 3 e 4)',
     route: 'Subcutânea',
     defaultSite: 'Braço direito (deltoide)',
-    clinicalNote: 'Disponível no SUS para crianças e adolescentes de 10 a 14 anos (e na rede privada a partir de 4 anos). Esquema de 2 doses.',
+    clinicalNote: 'SUS: 10 a 14 anos. Privada: a partir de 4 anos. Esquema de 2 doses com 3 meses de intervalo.',
     accent: '#e11d48',
   },
   {
@@ -774,23 +1297,21 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Doença meningocócica invasiva (sorogrupos A, C, W e Y)',
     route: 'Intramuscular',
     defaultSite: 'Braço esquerdo (deltoide)',
-    clinicalNote: 'Dose única/reforço no SUS para pré-adolescentes e adolescentes de 11 a 14 anos.',
+    clinicalNote: 'Reforço no SUS para pré-adolescentes e adolescentes de 11 a 14 anos.',
     accent: '#9333ea',
   },
 ];
 
-export const EXTRA_VACCINE_PRESETS = [
-  { name: 'Meningocócica B (Bexsero)', dose: '1ª dose', defaultIntervalDays: 60, network: 'private' as const },
-  { name: 'Meningocócica ACWY (Bebê / Clínica)', dose: '1ª dose', defaultIntervalDays: 60, network: 'private' as const },
-  { name: 'Hexavalente Acelular (DTPa+Hib+HB+VIP)', dose: '1ª dose', defaultIntervalDays: 60, network: 'private' as const },
-  { name: 'Pneumocócica 15 / 20-valente', dose: '1ª dose', defaultIntervalDays: 60, network: 'private' as const },
-  { name: 'Influenza (Gripe — Campanha Anual)', dose: 'Dose anual', defaultIntervalDays: 365, network: 'sus' as const },
-  { name: 'Dengue (Qdenga — Rede Privada)', dose: '1ª dose', defaultIntervalDays: 90, network: 'private' as const },
-  { name: 'Covid-19 (Reforço Anual)', dose: 'Reforço anual', defaultIntervalDays: 365, network: 'sus' as const },
-  { name: 'Hepatite A (2ª dose — Rede Privada)', dose: '2ª dose', defaultIntervalDays: 180, network: 'private' as const },
+export const QUICK_MANUFACTURERS = [
+  'Fiocruz / Bio-Manguinhos',
+  'Instituto Butantan',
+  'GSK',
+  'Sanofi Pasteur',
+  'Pfizer',
+  'MSD',
+  'Takeda',
 ];
 
-export const QUICK_MANUFACTURERS = ['Fiocruz / Bio-Manguinhos', 'Instituto Butantan', 'GSK', 'Sanofi Pasteur', 'Pfizer', 'MSD', 'Takeda'];
 export const QUICK_SITES = [
   'Coxa direita (vasto lateral)',
   'Coxa esquerda (vasto lateral)',
@@ -798,7 +1319,14 @@ export const QUICK_SITES = [
   'Braço esquerdo (deltoide)',
   'Via oral (gotinhas)',
 ];
-export const QUICK_REACTIONS = ['Sem reações', 'Dor/vermelhidão local', 'Febre leve (<38°C)', 'Febre moderada', 'Irritabilidade / sonolência'];
+
+export const QUICK_REACTIONS = [
+  'Sem reações',
+  'Dor/vermelhidão local',
+  'Febre leve (<38°C)',
+  'Febre moderada',
+  'Irritabilidade / sonolência',
+];
 
 // ==============================================================================
 // Helpers de Data Local (sem bugs de fuso horário UTC)
@@ -831,7 +1359,7 @@ export function addDaysDateOnly(dateStr: string, days: number): string {
 
 export function addMonthsDateOnly(dateStr: string, months: number): string {
   const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number);
-  const targetMonthIndex = (m - 1) + months;
+  const targetMonthIndex = m - 1 + months;
   const targetYear = y + Math.floor(targetMonthIndex / 12);
   const normMonth = ((targetMonthIndex % 12) + 12) % 12;
   const lastDayOfMonth = new Date(targetYear, normMonth + 1, 0).getDate();
@@ -903,15 +1431,100 @@ export function formatRelativeDaysBR(daysFromToday: number): string {
   if (daysFromToday >= 365) {
     const yrs = Math.floor(daysFromToday / 365);
     const remMos = Math.floor((daysFromToday % 365) / 30);
-    return remMos > 0
-      ? `Em ${yrs}a ${remMos}m`
-      : `Em ${yrs} ${yrs === 1 ? 'ano' : 'anos'}`;
+    return remMos > 0 ? `Em ${yrs}a ${remMos}m` : `Em ${yrs} ${yrs === 1 ? 'ano' : 'anos'}`;
   }
   if (daysFromToday >= 45) {
     const mos = Math.round(daysFromToday / 30);
     return `Em ~${mos} ${mos === 1 ? 'mês' : 'meses'}`;
   }
   return `Em ${daysFromToday} dias`;
+}
+
+// ==============================================================================
+// Inteligência do Modal Registrar Vacina (Catálogo + Próxima Dose Automática)
+// ==============================================================================
+export function findCatalogEntryByScheduleCode(scheduleCode: string | null): {
+  entry: VaccineCatalogEntry;
+  dose: VaccineCatalogDose;
+} | null {
+  if (!scheduleCode) return null;
+  for (const entry of VACCINE_CATALOG) {
+    const found = entry.doses.find((d) => d.scheduleCode === scheduleCode);
+    if (found) return { entry, dose: found };
+  }
+  return null;
+}
+
+export function findCatalogEntryByNameAndDose(
+  vaccineName: string,
+  doseLabel: string,
+  networkType?: 'sus' | 'private'
+): { entry: VaccineCatalogEntry; dose: VaccineCatalogDose | null } | null {
+  const norm = vaccineName.trim().toLowerCase();
+  const candidates = VACCINE_CATALOG.filter(
+    (e) =>
+      e.name.toLowerCase() === norm ||
+      e.shortName.toLowerCase() === norm ||
+      norm.includes(e.shortName.toLowerCase())
+  );
+  if (candidates.length === 0) return null;
+  const entry =
+    (networkType && candidates.find((c) => c.network === networkType)) ||
+    candidates[0];
+  const normDose = doseLabel.trim().toLowerCase();
+  const dose =
+    entry.doses.find((d) => d.label.toLowerCase() === normDose) ||
+    entry.doses.find((d) => normDose.includes(d.label.toLowerCase())) ||
+    null;
+  return { entry, dose };
+}
+
+export interface NextDoseSuggestion {
+  hasNext: boolean;
+  nextDoseLabel: string | null;
+  suggestedDate: string | null;
+  reason: string;
+}
+
+export function computeNextDoseSuggestion(
+  doseOption: VaccineCatalogDose | null,
+  appliedDate: string,
+  birthDate?: string | null
+): NextDoseSuggestion {
+  if (!doseOption || !appliedDate || !/^\d{4}-\d{2}-\d{2}$/.test(appliedDate)) {
+    return {
+      hasNext: false,
+      nextDoseLabel: null,
+      suggestedDate: null,
+      reason: 'Selecione a vacina, a dose e a data de aplicação para calcular automaticamente a próxima dose.',
+    };
+  }
+
+  if (!doseOption.nextDoseLabel || !doseOption.nextIntervalDays) {
+    return {
+      hasNext: false,
+      nextDoseLabel: null,
+      suggestedDate: null,
+      reason: 'Última dose prevista neste esquema (sem reforço obrigatório). Você ainda pode informar uma data manual se desejar.',
+    };
+  }
+
+  const byInterval = addDaysDateOnly(appliedDate, doseOption.nextIntervalDays);
+  let suggestedDate = byInterval;
+
+  if (birthDate && doseOption.nextTargetMonths !== undefined) {
+    const byAge = addMonthsDateOnly(birthDate, doseOption.nextTargetMonths);
+    if (byAge > byInterval) {
+      suggestedDate = byAge;
+    }
+  }
+
+  return {
+    hasNext: true,
+    nextDoseLabel: doseOption.nextDoseLabel,
+    suggestedDate,
+    reason: doseOption.nextNote || `Próxima dose (${doseOption.nextDoseLabel}) calculada automaticamente.`,
+  };
 }
 
 // ==============================================================================
@@ -922,12 +1535,13 @@ export type ComputedDoseStatus = 'applied' | 'overdue' | 'due_soon' | 'upcoming'
 export interface ComputedDoseItem {
   schedule: PniScheduleItem;
   record: VaccineDoseRecord | null;
+  coveredByEquivalent?: boolean;
   status: ComputedDoseStatus;
-  ageTargetDate: string; // data pela idade pura
-  scheduledDate: string; // data final calculada (idade + intervalo da dose anterior)
+  ageTargetDate: string;
+  scheduledDate: string;
   wasRecalculatedByInterval: boolean;
   dateReason: string;
-  daysUntilDue: number; // negativo se em atraso
+  daysUntilDue: number;
 }
 
 export interface PlannedVisitDose {
@@ -945,6 +1559,8 @@ export interface PlannedVisitDose {
   diseasesPrevented: string;
   accent: string;
   scheduleItem?: PniScheduleItem;
+  sourceRecord?: VaccineDoseRecord;
+  catalogId?: string;
 }
 
 export interface PlannedVisit {
@@ -1021,25 +1637,37 @@ export function computeVaccinationPlan(
     ? PNI_CHILD_SCHEDULE
     : PNI_CHILD_SCHEDULE.filter((s) => s.stage === 'child');
 
-  // Indexar doses aplicadas por schedule_code
-  const recordByCode = new Map<string, VaccineDoseRecord>();
+  // Indexar doses aplicadas por schedule_code + equivalências da Rede Privada (ex: Hexavalente -> Penta + VIP)
+  const recordByCode = new Map<string, { record: VaccineDoseRecord; equivalent: boolean }>();
   const extraDoses: VaccineDoseRecord[] = [];
+
   for (const d of doses) {
     if (d.schedule_code) {
       if (!recordByCode.has(d.schedule_code)) {
-        recordByCode.set(d.schedule_code, d);
+        recordByCode.set(d.schedule_code, { record: d, equivalent: false });
       }
     } else {
       extraDoses.push(d);
     }
+
+    // Verificar equivalências no catálogo (ex: Hexavalente Acelular 1ª dose cobre penta_d1 e vip_d1)
+    const match = findCatalogEntryByNameAndDose(d.vaccine_name, d.dose_label, d.network_type);
+    if (match?.dose?.satisfiesPniCodes) {
+      for (const pniCode of match.dose.satisfiesPniCodes) {
+        if (!recordByCode.has(pniCode)) {
+          recordByCode.set(pniCode, { record: d, equivalent: d.schedule_code !== pniCode });
+        }
+      }
+    }
   }
 
-  // Resolver em ordem cronológica (dependências sempre vêm antes na tabela)
+  // Resolver em ordem cronológica
   const resolvedByCode = new Map<string, ComputedDoseItem>();
   const computedItems: ComputedDoseItem[] = [];
 
   for (const item of scheduleList) {
-    const record = recordByCode.get(item.code) || null;
+    const hit = recordByCode.get(item.code) || null;
+    const record = hit?.record || null;
     const ageTargetDate = addMonthsDateOnly(birthDate, item.targetMonths);
 
     let scheduledDate = ageTargetDate;
@@ -1051,8 +1679,13 @@ export function computeVaccinationPlan(
       const intervalDays = item.recommendedIntervalDays ?? item.minIntervalDays ?? 30;
 
       if (prev.record) {
+        // Se o registro anterior tem next_due_date explícito salvo pelo usuário, priorizamos se >= idade/intervalo ou customizado
         const minByPrev = addDaysDateOnly(prev.record.applied_date, intervalDays);
-        if (minByPrev > ageTargetDate) {
+        if (prev.record.next_due_date && !prev.coveredByEquivalent) {
+          scheduledDate = prev.record.next_due_date;
+          wasRecalculatedByInterval = scheduledDate !== ageTargetDate;
+          dateReason = `Definida no registro da ${prev.schedule.doseLabel} (tomada em ${formatDateBRShort(prev.record.applied_date)})`;
+        } else if (minByPrev > ageTargetDate) {
           scheduledDate = minByPrev;
           wasRecalculatedByInterval = true;
           dateReason = `Recalculada automaticamente (+${intervalDays} dias após ${prev.schedule.doseLabel} em ${formatDateBRShort(prev.record.applied_date)})`;
@@ -1060,7 +1693,6 @@ export function computeVaccinationPlan(
           dateReason = `Idade recomendada (${item.milestoneLabel}) — intervalo após ${prev.schedule.doseLabel} já cumprido`;
         }
       } else {
-        // Se a dose anterior ainda não foi tomada, projeta em cascata a partir de hoje ou da data prevista anterior
         const baseForCascade = prev.scheduledDate < today ? today : prev.scheduledDate;
         const cascaded = addDaysDateOnly(baseForCascade, intervalDays);
         if (cascaded > ageTargetDate) {
@@ -1089,6 +1721,7 @@ export function computeVaccinationPlan(
     const computed: ComputedDoseItem = {
       schedule: item,
       record,
+      coveredByEquivalent: hit?.equivalent || false,
       status,
       ageTargetDate,
       scheduledDate,
@@ -1117,7 +1750,7 @@ export function computeVaccinationPlan(
     };
   }).filter((m) => m.items.length > 0);
 
-  // Agrupar por Série / Vacina (Matriz)
+  // Agrupar por Série / Vacina
   const seriesMap = new Map<string, VaccineSeriesSummary>();
   for (const it of computedItems) {
     const gid = it.schedule.vaccineGroupId;
@@ -1143,10 +1776,13 @@ export function computeVaccinationPlan(
   }
   const series = Array.from(seriesMap.values());
 
-  // Construir Próximas Visitas Organizadas (PNI pendentes + Extras com próxima dose)
+  // Construir Próximas Visitas Organizadas (PNI pendentes + Próximas doses da Rede Privada / Extras)
   const pendingDoses: PlannedVisitDose[] = [];
+  const pniPendingCodes = new Set<string>();
+
   for (const it of computedItems) {
     if (it.status === 'overdue' || it.status === 'due_soon' || it.status === 'upcoming') {
+      pniPendingCodes.add(it.schedule.code);
       pendingDoses.push({
         id: it.schedule.code,
         isExtra: false,
@@ -1166,33 +1802,73 @@ export function computeVaccinationPlan(
     }
   }
 
-  // Adicionar lembretes de próximas doses de vacinas extras / rede privada
-  for (const ex of extraDoses) {
-    if (ex.next_due_date) {
-      const daysUntil = diffDaysDateOnly(today, ex.next_due_date);
-      const st: 'overdue' | 'due_soon' | 'upcoming' =
-        daysUntil < 0 ? 'overdue' : daysUntil <= 30 ? 'due_soon' : 'upcoming';
-      pendingDoses.push({
-        id: `extra-${ex.id}`,
-        isExtra: true,
-        scheduleCode: null,
-        vaccineName: ex.vaccine_name,
-        shortName: ex.vaccine_name,
-        doseLabel: `Reforço / Próx. dose`,
-        milestoneLabel: ex.network_type === 'private' ? 'Rede Privada' : 'Campanha / Extra',
-        scheduledDate: ex.next_due_date,
-        daysUntilDue: daysUntil,
-        status: st,
-        dateReason: `Agendada após ${ex.dose_label} tomada em ${formatDateBRShort(ex.applied_date)}`,
-        diseasesPrevented: ex.notes || 'Imunização complementar / campanha',
-        accent: '#7c3aed',
-      });
+  // Adicionar próximas doses de vacinas extras / rede privada (ou doses PNI finais com reforço anual, ex: Influenza D2 -> Dose anual)
+  const sortedDosesAsc = [...doses].sort((a, b) => a.applied_date.localeCompare(b.applied_date));
+  for (const rec of sortedDosesAsc) {
+    if (!rec.next_due_date) continue;
+
+    // Se já existe uma dose posterior da mesma vacina aplicada depois desta, a próxima dose já foi cumprida!
+    const hasLaterSameVaccine = doses.some(
+      (other) =>
+        other.id !== rec.id &&
+        other.vaccine_name.trim().toLowerCase() === rec.vaccine_name.trim().toLowerCase() &&
+        other.applied_date > rec.applied_date
+    );
+    if (hasLaterSameVaccine) continue;
+
+    // Se esta dose já tem um dependente direto pendente no PNI, não duplicar na lista de visitas
+    if (rec.schedule_code) {
+      const hasPniDependentPending = computedItems.some(
+        (ci) => ci.schedule.dependsOnCode === rec.schedule_code && pniPendingCodes.has(ci.schedule.code)
+      );
+      if (hasPniDependentPending) continue;
     }
+
+    // Verificar catálogo para nome da próxima dose e evitar duplicar se a próxima dose equivalente já está no PNI pendente
+    const match = findCatalogEntryByNameAndDose(rec.vaccine_name, rec.dose_label, rec.network_type);
+    const nextLabel = match?.dose?.nextDoseLabel || 'Próxima dose / Reforço';
+
+    // Se a próxima dose do catálogo (ex: Hexavalente D2) já está representada pelas doses PNI pendentes (penta_d2),
+    // ainda mostramos a dose da rede privada se for específica (ex: Pneumo 20 3ª dose, Rotavírus RV5 3ª dose, Meningo B, HepA 2ª dose, HPV9 2ª dose, Gripe anual),
+    // e evitamos duplicar se for idêntica a uma PNI já listada no mesmo dia.
+    if (match?.entry && match?.dose?.nextDoseLabel) {
+      const nextDoseDef = match.entry.doses.find((d) =>
+        match.dose!.nextDoseLabel!.toLowerCase().includes(d.label.toLowerCase())
+      );
+      if (
+        nextDoseDef?.satisfiesPniCodes?.length &&
+        nextDoseDef.satisfiesPniCodes.every((c) => pniPendingCodes.has(c))
+      ) {
+        continue;
+      }
+    }
+
+    const daysUntil = diffDaysDateOnly(today, rec.next_due_date);
+    const st: 'overdue' | 'due_soon' | 'upcoming' =
+      daysUntil < 0 ? 'overdue' : daysUntil <= 30 ? 'due_soon' : 'upcoming';
+
+    pendingDoses.push({
+      id: `next-${rec.id}`,
+      isExtra: true,
+      scheduleCode: null,
+      vaccineName: rec.vaccine_name,
+      shortName: match?.entry?.shortName || rec.vaccine_name,
+      doseLabel: nextLabel,
+      milestoneLabel: rec.network_type === 'private' ? 'Rede Privada (SBIm)' : 'Reforço / Campanha',
+      scheduledDate: rec.next_due_date,
+      daysUntilDue: daysUntil,
+      status: st,
+      dateReason: `Agendada após ${rec.dose_label} aplicada em ${formatDateBRShort(rec.applied_date)}`,
+      diseasesPrevented: match?.entry?.diseasesPrevented || rec.notes || 'Imunização programada',
+      accent: match?.entry?.accent || '#7c3aed',
+      sourceRecord: rec,
+      catalogId: match?.entry?.id,
+    });
   }
 
   const plannedVisits: PlannedVisit[] = [];
 
-  // 1) Bloco especial para vacinas em atraso (Multivacinação na próxima ida à UBS)
+  // 1) Bloco especial para vacinas em atraso (título exato solicitado pelo usuário)
   const overdueDoses = pendingDoses
     .filter((d) => d.status === 'overdue')
     .sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate));
@@ -1200,8 +1876,8 @@ export function computeVaccinationPlan(
   if (overdueDoses.length > 0) {
     plannedVisits.push({
       id: 'visit-overdue',
-      title: 'Regularizar na próxima ida à UBS',
-      subtitle: `${overdueDoses.length} ${overdueDoses.length === 1 ? 'dose em atraso' : 'doses em atraso'} — leve a caderneta para multivacinação`,
+      title: 'Regularizar as seguintes vacinas:',
+      subtitle: `${overdueDoses.length} ${overdueDoses.length === 1 ? 'dose em atraso' : 'doses em atraso'} — leve a caderneta para atualização`,
       date: today,
       daysUntil: Math.min(...overdueDoses.map((d) => d.daysUntilDue)),
       urgency: 'overdue',
@@ -1209,7 +1885,7 @@ export function computeVaccinationPlan(
     });
   }
 
-  // 2) Agrupar doses futuras que caem dentro de uma janela de 10 dias em uma única visita ao posto
+  // 2) Agrupar doses futuras próximas (até 10 dias) em uma mesma visita
   const futureDoses = pendingDoses
     .filter((d) => d.status !== 'overdue')
     .sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate));
@@ -1245,13 +1921,16 @@ export function computeVaccinationPlan(
     });
   });
 
-  // Estatísticas
+  // Estatísticas (incluindo doses extras agendadas nos contadores de atraso/próximas!)
   const appliedPni = computedItems.filter((i) => i.status === 'applied').length;
-  const overdueCount = computedItems.filter((i) => i.status === 'overdue').length;
-  const dueSoonCount = computedItems.filter((i) => i.status === 'due_soon').length;
-  const upcomingCount = computedItems.filter((i) => i.status === 'upcoming').length;
+  const extraOverdue = pendingDoses.filter((d) => d.isExtra && d.status === 'overdue').length;
+  const extraDueSoon = pendingDoses.filter((d) => d.isExtra && d.status === 'due_soon').length;
+  const extraUpcoming = pendingDoses.filter((d) => d.isExtra && d.status === 'upcoming').length;
 
-  // Cobertura esperada até a idade atual da criança (ignora janelas encerradas)
+  const overdueCount = computedItems.filter((i) => i.status === 'overdue').length + extraOverdue;
+  const dueSoonCount = computedItems.filter((i) => i.status === 'due_soon').length + extraDueSoon;
+  const upcomingCount = computedItems.filter((i) => i.status === 'upcoming').length + extraUpcoming;
+
   const expectedItemsUpToNow = computedItems.filter(
     (i) => i.status !== 'window_closed' && (i.status === 'applied' || i.ageTargetDate <= today)
   );
@@ -1287,4 +1966,242 @@ export function computeVaccinationPlan(
       nextVisit: plannedVisits[0] || null,
     },
   };
+}
+
+// ==============================================================================
+// Montagem da Tabela Inteligente de Impressão (1 Folha A4 — Modelo Caderneta Posto)
+// ==============================================================================
+export interface PrintableCellData {
+  status: ComputedDoseStatus | 'na';
+  date?: string;
+  lot?: string | null;
+  network?: 'sus' | 'private';
+  manufacturer?: string | null;
+  subLabel?: string;
+}
+
+export interface PrintableMatrixRow {
+  vaccineLabel: string;
+  ageHint: string;
+  d1: PrintableCellData;
+  d2: PrintableCellData;
+  d3: PrintableCellData;
+  ref1: PrintableCellData;
+  ref2: PrintableCellData;
+}
+
+const NA_CELL: PrintableCellData = { status: 'na' };
+
+function itemToPrintCell(item?: ComputedDoseItem, subLabel?: string): PrintableCellData {
+  if (!item) return NA_CELL;
+  if (item.record) {
+    return {
+      status: 'applied',
+      date: item.record.applied_date,
+      lot: item.record.lot_number,
+      network: item.record.network_type,
+      manufacturer: item.record.manufacturer,
+      subLabel,
+    };
+  }
+  return {
+    status: item.status,
+    date: item.scheduledDate,
+    subLabel,
+  };
+}
+
+export function buildPrintableBookletRows(
+  plan: VaccinationPlanResult,
+  allDoses: VaccineDoseRecord[]
+): {
+  matrixRows: PrintableMatrixRow[];
+  additionalDoses: VaccineDoseRecord[];
+} {
+  const byCode = new Map(plan.items.map((i) => [i.schedule.code, i]));
+
+  // Detectar doses extras que se encaixam em slots específicos da tabela (ex: Pneumo 15/20 3ª dose, RV5 3ª dose, HepA 2ª dose, HPV9 2ª dose)
+  const usedExtraIds = new Set<string>();
+  const findExtra = (nameMatch: RegExp, doseMatch: RegExp): VaccineDoseRecord | undefined => {
+    const found = allDoses.find(
+      (d) => !d.schedule_code && nameMatch.test(d.vaccine_name) && doseMatch.test(d.dose_label)
+    );
+    if (found) usedExtraIds.add(found.id);
+    return found;
+  };
+
+  const extraToCell = (rec?: VaccineDoseRecord, subLabel?: string): PrintableCellData => {
+    if (!rec) return NA_CELL;
+    return {
+      status: 'applied',
+      date: rec.applied_date,
+      lot: rec.lot_number,
+      network: rec.network_type,
+      manufacturer: rec.manufacturer,
+      subLabel,
+    };
+  };
+
+  const pneumoD3Extra = findExtra(/pneumo/i, /3ª|3a|terceira/i);
+  const rotaD3Extra = findExtra(/rotav/i, /3ª|3a|terceira/i);
+  const hepaD2Extra = findExtra(/hepatite\s*a/i, /2ª|2a|segunda/i);
+  const hpvD2Extra = findExtra(/hpv/i, /2ª|2a|segunda/i);
+  const acwy5yExtra = findExtra(/acwy/i, /5|6|2º/i);
+
+  const matrixRows: PrintableMatrixRow[] = [
+    {
+      vaccineLabel: 'BCG',
+      ageHint: 'Ao nascer',
+      d1: itemToPrintCell(byCode.get('bcg_du'), 'Única'),
+      d2: NA_CELL,
+      d3: NA_CELL,
+      ref1: NA_CELL,
+      ref2: NA_CELL,
+    },
+    {
+      vaccineLabel: 'Hepatite B',
+      ageHint: 'Ao nascer',
+      d1: itemToPrintCell(byCode.get('hepb_d0'), 'Nasc.'),
+      d2: NA_CELL,
+      d3: NA_CELL,
+      ref1: NA_CELL,
+      ref2: NA_CELL,
+    },
+    {
+      vaccineLabel: 'Penta / Hexa / DTP',
+      ageHint: '2, 4, 6m • 15m • 4a',
+      d1: itemToPrintCell(byCode.get('penta_d1')),
+      d2: itemToPrintCell(byCode.get('penta_d2')),
+      d3: itemToPrintCell(byCode.get('penta_d3')),
+      ref1: itemToPrintCell(byCode.get('dtp_ref1'), '15m'),
+      ref2: itemToPrintCell(byCode.get('dtp_ref2'), '4a'),
+    },
+    {
+      vaccineLabel: 'Poliomielite (VIP)',
+      ageHint: '2, 4, 6m • 15m',
+      d1: itemToPrintCell(byCode.get('vip_d1')),
+      d2: itemToPrintCell(byCode.get('vip_d2')),
+      d3: itemToPrintCell(byCode.get('vip_d3')),
+      ref1: itemToPrintCell(byCode.get('vip_ref'), '15m'),
+      ref2: NA_CELL,
+    },
+    {
+      vaccineLabel: 'Pneumocócica (10/15/20)',
+      ageHint: '2, 4m (6m Priv.) • 12m',
+      d1: itemToPrintCell(byCode.get('pneumo10_d1')),
+      d2: itemToPrintCell(byCode.get('pneumo10_d2')),
+      d3: extraToCell(pneumoD3Extra, 'Priv.'),
+      ref1: itemToPrintCell(byCode.get('pneumo10_ref'), '12m'),
+      ref2: NA_CELL,
+    },
+    {
+      vaccineLabel: 'Rotavírus (VRH / RV5)',
+      ageHint: '2, 4m (6m Priv.)',
+      d1: itemToPrintCell(byCode.get('rotavirus_d1')),
+      d2: itemToPrintCell(byCode.get('rotavirus_d2')),
+      d3: extraToCell(rotaD3Extra, 'RV5'),
+      ref1: NA_CELL,
+      ref2: NA_CELL,
+    },
+    {
+      vaccineLabel: 'Meningocócica C / ACWY',
+      ageHint: '3, 5m • 12m • 11a',
+      d1: itemToPrintCell(byCode.get('meningo_d1')),
+      d2: itemToPrintCell(byCode.get('meningo_d2')),
+      d3: NA_CELL,
+      ref1: itemToPrintCell(byCode.get('meningo_ref'), '12m'),
+      ref2: acwy5yExtra
+        ? extraToCell(acwy5yExtra, '5-6a')
+        : itemToPrintCell(byCode.get('meningo_acwy_ref'), '11a'),
+    },
+    {
+      vaccineLabel: 'Febre Amarela',
+      ageHint: '9m • 4a',
+      d1: itemToPrintCell(byCode.get('febre_amarela_d1'), '9m'),
+      d2: NA_CELL,
+      d3: NA_CELL,
+      ref1: itemToPrintCell(byCode.get('febre_amarela_ref'), '4a'),
+      ref2: NA_CELL,
+    },
+    {
+      vaccineLabel: 'Tríplice / Tetra Viral',
+      ageHint: '12m (SCR) • 15m (SCRV)',
+      d1: itemToPrintCell(byCode.get('triplice_viral_d1'), 'SCR'),
+      d2: itemToPrintCell(byCode.get('tetra_viral_du'), 'SCRV'),
+      d3: NA_CELL,
+      ref1: NA_CELL,
+      ref2: NA_CELL,
+    },
+    {
+      vaccineLabel: 'Varicela (Catapora)',
+      ageHint: '15m (SCRV) • 4a',
+      d1: itemToPrintCell(byCode.get('tetra_viral_du'), 'via SCRV'),
+      d2: itemToPrintCell(byCode.get('varicela_d2'), '4a'),
+      d3: NA_CELL,
+      ref1: NA_CELL,
+      ref2: NA_CELL,
+    },
+    {
+      vaccineLabel: 'Hepatite A',
+      ageHint: '15m (12/18m Priv.)',
+      d1: itemToPrintCell(byCode.get('hepa_du'), '1ª/Ún.'),
+      d2: extraToCell(hepaD2Extra, 'Priv.'),
+      d3: NA_CELL,
+      ref1: NA_CELL,
+      ref2: NA_CELL,
+    },
+    {
+      vaccineLabel: 'Covid-19 Infantil',
+      ageHint: '6, 7, 9m',
+      d1: itemToPrintCell(byCode.get('covid_d1')),
+      d2: itemToPrintCell(byCode.get('covid_d2')),
+      d3: itemToPrintCell(byCode.get('covid_d3')),
+      ref1: NA_CELL,
+      ref2: NA_CELL,
+    },
+    {
+      vaccineLabel: 'Influenza (Gripe)',
+      ageHint: '6, 7m • Anual',
+      d1: itemToPrintCell(byCode.get('influenza_d1')),
+      d2: itemToPrintCell(byCode.get('influenza_d2')),
+      d3: NA_CELL,
+      ref1: NA_CELL,
+      ref2: NA_CELL,
+    },
+  ];
+
+  // Incluir HPV e Dengue se presentes no plano (faixa 9-14a) ou se já aplicadas
+  if (byCode.has('hpv_du')) {
+    matrixRows.push({
+      vaccineLabel: 'HPV (HPV4 / HPV9)',
+      ageHint: '9 a 14 anos',
+      d1: itemToPrintCell(byCode.get('hpv_du'), '1ª/Ún.'),
+      d2: extraToCell(hpvD2Extra, 'HPV9'),
+      d3: NA_CELL,
+      ref1: NA_CELL,
+      ref2: NA_CELL,
+    });
+  }
+
+  if (byCode.has('dengue_d1')) {
+    matrixRows.push({
+      vaccineLabel: 'Dengue (Qdenga)',
+      ageHint: '10–14a (4a+ Priv.)',
+      d1: itemToPrintCell(byCode.get('dengue_d1')),
+      d2: itemToPrintCell(byCode.get('dengue_d2')),
+      d3: NA_CELL,
+      ref1: NA_CELL,
+      ref2: NA_CELL,
+    });
+  }
+
+  // Vacinas extras / privadas que não entraram nos slots acima (ex: Meningo B, Gripe Anual, VSR, etc.)
+  // (Ignora equivalentes já representados nas linhas acima como Hexavalente D1/D2/D3 se o usuário quiser ver tudo limpo —
+  // mas mostramos Meningo B, campanhas anuais e quaisquer outras fora do PNI)
+  const pniUsedRecordIds = new Set(plan.items.filter((i) => i.record).map((i) => i.record!.id));
+  const additionalDoses = allDoses.filter(
+    (d) => !usedExtraIds.has(d.id) && !pniUsedRecordIds.has(d.id)
+  );
+
+  return { matrixRows, additionalDoses };
 }

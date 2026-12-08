@@ -1,5 +1,40 @@
 // Cliente HTTP centralizado da API CasaPlan
 const TOKEN_KEY = 'casaplan_token';
+const OFFLINE_CACHE_PREFIXES = [
+  '/api/shopping',
+  '/api/pantry/staples',
+  '/api/vaccines/',
+  '/api/emergency/',
+  '/api/health/',
+  '/api/fever-logs',
+  '/api/meals',
+  '/api/tasks',
+  '/api/school/backpack-today',
+];
+
+function isCacheableGet(path: string, method?: string): boolean {
+  if ((method || 'GET').toUpperCase() !== 'GET') return false;
+  return OFFLINE_CACHE_PREFIXES.some((p) => path.startsWith(p));
+}
+
+function saveOfflineCache(path: string, data: unknown) {
+  try {
+    localStorage.setItem(`casaplan_offline_${path}`, JSON.stringify({ ts: Date.now(), data }));
+  } catch {
+    // quota exceeded — ignore
+  }
+}
+
+function readOfflineCache<T>(path: string): T | null {
+  try {
+    const raw = localStorage.getItem(`casaplan_offline_${path}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return (parsed?.data as T) ?? null;
+  } catch {
+    return null;
+  }
+}
 
 export function getAuthToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -27,7 +62,16 @@ export async function apiRequest<T = any>(
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(path, { cache: 'no-store', ...options, headers });
+  let res: Response;
+  try {
+    res = await fetch(path, { cache: 'no-store', ...options, headers });
+  } catch (networkErr) {
+    if (isCacheableGet(path, options.method)) {
+      const cached = readOfflineCache<T>(path);
+      if (cached !== null) return cached;
+    }
+    throw networkErr;
+  }
   const contentType = res.headers.get('content-type') || '';
 
   if (res.status === 401 && !path.includes('/api/auth/login')) {
@@ -39,6 +83,9 @@ export async function apiRequest<T = any>(
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.error || `Erro ${res.status} na requisição.`);
+    }
+    if (isCacheableGet(path, options.method)) {
+      saveOfflineCache(path, data);
     }
     return data as T;
   }
@@ -131,6 +178,8 @@ export interface Transaction {
   shared_with: string[];
   split_type: 'none' | 'equal' | 'proportional' | 'custom';
   attachment_url: string | null;
+  is_irpf_deductible?: boolean | number;
+  irpf_category?: string | null;
   splits: TransactionSplit[];
 }
 

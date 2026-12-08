@@ -184,3 +184,29 @@ input[type="number"],
     radial-gradient(ellipse 55% 40% at 6% 12%, hsl(199 89% 48% / 0.08), transparent 60%),
     radial-gradient(ellipse 50% 45% at 50% 105%, hsl(160 84% 39% / 0.06), transparent 65%);
 }
+
+/* Impressão limpa em 1 folha A4 (Caderneta de Vacinação) */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 7mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .bg-ambient-mesh {
+    background-image: none !important;
+    background-color: #ffffff !important;
+  }
+
+  .vaccine-print-sheet {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+}

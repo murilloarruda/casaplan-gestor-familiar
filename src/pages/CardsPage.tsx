@@ -31,7 +31,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 
 const CARD_COLORS = ['#1e293b', '#4c1d95', '#0f766e', '#991b1b', '#1d4ed8', '#b45309'];
 
-export default function CardsPage() {
+export default function CardsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
@@ -252,39 +252,47 @@ export default function CardsPage() {
     setTxModalOpen(true);
   };
 
-  return (
-    <div className="min-h-screen">
-      <PageHeader
-        title="Cartões de Crédito & Faturas"
-        subtitle="Clique em qualquer cartão para editar seus dados ou gerenciar movimentações da fatura"
-        actions={
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1 bg-muted/60 rounded-lg p-1">
-              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setMonth(shiftMonth(month, -1))}>
-                <ChevronLeft className="w-4 h-4" />
-              </Button>
-              <span className="text-xs font-medium px-2 capitalize min-w-[115px] text-center">
-                {formatMonthLabel(month)}
-              </span>
-              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setMonth(shiftMonth(month, 1))}>
-                <ChevronRight className="w-4 h-4" />
-              </Button>
-            </div>
-            <Button
-              size="sm"
-              onClick={() => {
-                setForm(emptyCardForm());
-                setCreateOpen(true);
-              }}
-              className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5"
-            >
-              <Plus className="w-4 h-4" /> Novo Cartão
-            </Button>
-          </div>
-        }
-      />
+  const headerActions = (
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="flex items-center gap-1 bg-muted/60 rounded-lg p-1">
+        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setMonth(shiftMonth(month, -1))}>
+          <ChevronLeft className="w-4 h-4" />
+        </Button>
+        <span className="text-xs font-medium px-2 capitalize min-w-[115px] text-center">
+          {formatMonthLabel(month)}
+        </span>
+        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setMonth(shiftMonth(month, 1))}>
+          <ChevronRight className="w-4 h-4" />
+        </Button>
+      </div>
+      <Button
+        size="sm"
+        onClick={() => {
+          setForm(emptyCardForm());
+          setCreateOpen(true);
+        }}
+        className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5"
+      >
+        <Plus className="w-4 h-4" /> Novo Cartão
+      </Button>
+    </div>
+  );
 
-      <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
+  return (
+    <div className={embedded ? '' : 'min-h-screen'}>
+      {!embedded ? (
+        <PageHeader
+          title="Cartões de Crédito & Faturas"
+          subtitle="Clique em qualquer cartão para editar seus dados ou gerenciar movimentações da fatura"
+          actions={headerActions}
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-end gap-2 mb-4">
+          {headerActions}
+        </div>
+      )}
+
+      <div className={embedded ? 'space-y-6' : 'max-w-7xl mx-auto p-4 sm:p-6 space-y-6'}>
         {isLoading ? (
           <CardsGridSkeleton count={2} />
         ) : cards.length === 0 ? (

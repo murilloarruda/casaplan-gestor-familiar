@@ -30,8 +30,12 @@ import {
   Plane,
   Bot,
   HeartHandshake,
+  HeartPulse,
+  Thermometer,
+  Car,
   Sparkles,
   Syringe,
+  Home,
   LucideIcon,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
@@ -65,11 +69,11 @@ interface NavSection {
 
 const NAV_SECTIONS: NavSection[] = [
   {
-    title: 'Principal',
+    title: 'Dia a Dia',
     items: [
       {
         id: 'painel',
-        title: 'Painel Digital',
+        title: 'Painel da Casa',
         path: '/',
         icon: LayoutDashboard,
         iconColor: 'text-teal-600 dark:text-teal-400',
@@ -77,20 +81,71 @@ const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'calendario',
-        title: 'Agenda & Google',
+        title: 'Agenda',
         path: '/calendario',
         icon: CalendarDays,
         iconColor: 'text-sky-600 dark:text-sky-400',
         keywords: 'agenda calendario compromissos eventos google feriados',
       },
+    ],
+  },
+  {
+    title: 'Casa',
+    icon: Home,
+    items: [
       {
-        id: 'emergencia',
-        title: 'S.O.S. Emergência',
-        path: '/emergencia',
-        icon: ShieldAlert,
+        id: 'casa',
+        title: 'Mercado & Cozinha',
+        path: '/casa',
+        icon: ShoppingCart,
+        iconColor: 'text-orange-600 dark:text-orange-400',
+        keywords: 'mercado lista compras dispensa acougue cardapio janta almoco receitas cozinha',
+      },
+      {
+        id: 'tarefas',
+        title: 'Tarefas & Família',
+        path: '/tarefas',
+        icon: CheckSquare,
+        iconColor: 'text-sky-600 dark:text-sky-400',
+        keywords: 'tarefas afazeres rotina limpeza mural recados pontos recompensas mesada enquetes votacao resumo contatos prestadores',
+      },
+      {
+        id: 'patrimonio-casa',
+        title: 'Casa, Carro & Cofre',
+        path: '/patrimonio-casa',
+        icon: ShieldCheck,
+        iconColor: 'text-teal-600 dark:text-teal-400',
+        keywords: 'projetos reforma obra planos garagem carro manutencao oleo revisao cofre documentos garantias notas fiscais',
+      },
+    ],
+  },
+  {
+    title: 'Filhos & Saúde',
+    icon: HeartHandshake,
+    items: [
+      {
+        id: 'saude',
+        title: 'Saúde',
+        path: '/saude',
+        icon: HeartPulse,
         iconColor: 'text-rose-600 dark:text-rose-400',
-        keywords: 'sos emergencia hospital pediatra alergias bombeiros endereco baba',
-        isEmergency: true,
+        keywords: 'saude vacina vacinacao carteira caderneta sus pni crianca febre remedios temperatura dipirona consultas exames pets sos emergencia alergias pediatra hospital',
+      },
+      {
+        id: 'escola',
+        title: 'Escola',
+        path: '/escola',
+        icon: GraduationCap,
+        iconColor: 'text-violet-600 dark:text-violet-400',
+        keywords: 'escola filha filho aulas grade mochila provas trabalhos boletim materiais',
+      },
+      {
+        id: 'viagens',
+        title: 'Viagens & Datas',
+        path: '/viagens-datas',
+        icon: Plane,
+        iconColor: 'text-pink-600 dark:text-pink-400',
+        keywords: 'viagens malas ferias aniversarios datas presentes desejos wishlist',
       },
     ],
   },
@@ -100,144 +155,38 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       {
         id: 'financas',
-        title: 'Contas & Salários',
+        title: 'Finanças do Mês',
         path: '/financas',
         icon: Wallet,
         iconColor: 'text-emerald-600 dark:text-emerald-400',
-        keywords: 'contas despesas salarios entradas boletos extrato comprovante pdf',
-      },
-      {
-        id: 'rateio',
-        title: 'Rateio Familiar',
-        path: '/rateio',
-        icon: Scale,
-        iconColor: 'text-indigo-600 dark:text-indigo-400',
-        keywords: 'rateio divisao acerto proporcional casal membros',
-      },
-      {
-        id: 'cartoes',
-        title: 'Cartões & Faturas',
-        path: '/cartoes',
-        icon: CreditCard,
-        iconColor: 'text-amber-600 dark:text-amber-400',
-        keywords: 'cartoes credito fatura limite parcelamento',
+        keywords: 'contas despesas salarios entradas boletos extrato comprovante pdf cartoes credito fatura limite rateio divisao acerto',
       },
       {
         id: 'planejamento',
-        title: 'Metas, Teto & Patrimônio',
+        title: 'Planejamento',
         path: '/planejamento',
         icon: PiggyBank,
         iconColor: 'text-cyan-600 dark:text-cyan-400',
-        keywords: 'metas orcamento teto patrimonio contas bancarias previsao 12 meses assinaturas csv',
+        keywords: 'metas cofrinho orcamento teto patrimonio contas bancarias previsao 12 meses assinaturas csv',
       },
     ],
   },
-  {
-    title: 'Casa & Rotina',
-    icon: ShoppingCart,
-    items: [
-      {
-        id: 'casa',
-        title: 'Mercado, Cardápio & Notas',
-        path: '/casa',
-        icon: ShoppingCart,
-        iconColor: 'text-orange-600 dark:text-orange-400',
-        keywords: 'mercado lista compras dispensa acougue cardapio janta receitas mural prestadores',
-      },
-      {
-        id: 'tarefas',
-        title: 'Tarefas da Casa',
-        path: '/tarefas',
-        icon: CheckSquare,
-        iconColor: 'text-sky-600 dark:text-sky-400',
-        keywords: 'tarefas afazeres rotina limpeza casa',
-      },
-      {
-        id: 'escola',
-        title: 'Gestão Escolar',
-        path: '/escola',
-        icon: GraduationCap,
-        iconColor: 'text-violet-600 dark:text-violet-400',
-        keywords: 'escola filha aulas grade mochila provas trabalhos boletim',
-      },
-      {
-        id: 'projetos',
-        title: 'Projetos da Casa',
-        path: '/projetos',
-        icon: FolderKanban,
-        iconColor: 'text-fuchsia-600 dark:text-fuchsia-400',
-        keywords: 'projetos reforma obra planos orcamento etapas',
-      },
-    ],
-  },
-  {
-    title: 'Vida & Saúde',
-    icon: HeartHandshake,
-    items: [
-      {
-        id: 'vacinas',
-        title: 'Carteira de Vacinação',
-        path: '/vacinas',
-        icon: Syringe,
-        iconColor: 'text-cyan-600 dark:text-cyan-400',
-        keywords: 'vacina vacinacao carteira caderneta sus pni crianca doses bcg penta vip rotavirus meningite febre amarela triplice viral calendario saude',
-      },
-      {
-        id: 'cofre',
-        title: 'Saúde, Febre & Cofre',
-        path: '/cofre',
-        icon: ShieldCheck,
-        iconColor: 'text-teal-600 dark:text-teal-400',
-        keywords: 'saude vacinas consultas receitas exames febre remedios cofre garantias carro manutencao',
-      },
-      {
-        id: 'viagens',
-        title: 'Viagens & Datas',
-        path: '/viagens-datas',
-        icon: Plane,
-        iconColor: 'text-pink-600 dark:text-pink-400',
-        keywords: 'viagens malas ferias aniversarios datas presentes desejos',
-      },
-      {
-        id: 'engajamento',
-        title: 'Pontos, Enquetes & Resumo',
-        path: '/engajamento',
-        icon: Trophy,
-        iconColor: 'text-amber-500 dark:text-amber-400',
-        keywords: 'pontos recompensas mesada enquetes votacao resumo diario whatsapp',
-      },
-    ],
-  },
-  {
-    title: 'Família & Sistema',
-    icon: Users,
-    items: [
-      {
-        id: 'membros',
-        title: 'Membros da Família',
-        path: '/membros',
-        icon: Users,
-        iconColor: 'text-indigo-600 dark:text-indigo-400',
-        keywords: 'membros familia usuarios senhas perfis',
-      },
-      {
-        id: 'whatsapp-bot',
-        title: 'Bot WhatsApp',
-        path: '/whatsapp-bot',
-        icon: Bot,
-        iconColor: 'text-emerald-600 dark:text-emerald-400',
-        keywords: 'whatsapp bot qr code automacao mensagens avisos',
-      },
-      {
-        id: 'configuracoes',
-        title: 'Configurações & Backup',
-        path: '/configuracoes',
-        icon: Settings,
-        iconColor: 'text-slate-600 dark:text-slate-400',
-        keywords: 'configuracoes perfil categorias pin backup google calendar semaforo',
-      },
-    ],
-  },
+];
+
+// Atalhos diretos exibidos somente ao digitar na busca rápida da sidebar
+const SEARCH_SHORTCUTS: NavItem[] = [
+  { id: 'sh-vacinas', title: 'Carteira de Vacinação', path: '/saude?tab=vacinas', icon: Syringe, iconColor: 'text-cyan-600', keywords: 'vacina vacinacao carteira caderneta pni sus doses' },
+  { id: 'sh-febre', title: 'Diário de Febre & Remédios', path: '/saude?tab=febre', icon: Thermometer, iconColor: 'text-rose-600', keywords: 'febre temperatura remedio dipirona paracetamol pediatra' },
+  { id: 'sh-sos', title: 'S.O.S. Emergência', path: '/saude?tab=sos', icon: ShieldAlert, iconColor: 'text-rose-600', keywords: 'sos emergencia alergia sangue samu bombeiros hospital', isEmergency: true },
+  { id: 'sh-cartoes', title: 'Cartões & Faturas', path: '/financas?tab=cartoes', icon: CreditCard, iconColor: 'text-amber-600', keywords: 'cartoes credito fatura limite' },
+  { id: 'sh-rateio', title: 'Rateio Familiar', path: '/financas?tab=rateio', icon: Scale, iconColor: 'text-indigo-600', keywords: 'rateio divisao acerto proporcional' },
+  { id: 'sh-garagem', title: 'Garagem & Manutenção', path: '/patrimonio-casa?tab=garagem', icon: Car, iconColor: 'text-amber-600', keywords: 'carro veiculo garagem revisao oleo km' },
+  { id: 'sh-cofre', title: 'Cofre & Garantias', path: '/patrimonio-casa?tab=cofre', icon: ShieldCheck, iconColor: 'text-teal-600', keywords: 'cofre documento garantia nota fiscal' },
+  { id: 'sh-projetos', title: 'Projetos & Obras', path: '/patrimonio-casa?tab=projetos', icon: FolderKanban, iconColor: 'text-fuchsia-600', keywords: 'projetos obra reforma' },
+  { id: 'sh-engajamento', title: 'Pontos, Mesada & Enquetes', path: '/tarefas?tab=engajamento', icon: Trophy, iconColor: 'text-amber-500', keywords: 'pontos recompensas mesada enquetes votacao resumo' },
+  { id: 'sh-membros', title: 'Membros da Família', path: '/configuracoes?tab=membros', icon: Users, iconColor: 'text-indigo-600', keywords: 'membros usuarios familia renda' },
+  { id: 'sh-whatsapp', title: 'Bot WhatsApp', path: '/configuracoes?tab=whatsapp', icon: Bot, iconColor: 'text-emerald-600', keywords: 'whatsapp bot qr code automacao' },
+  { id: 'sh-config', title: 'Configurações & Backup', path: '/configuracoes', icon: Settings, iconColor: 'text-slate-600', keywords: 'configuracoes backup pin categorias perfil google' },
 ];
 
 function normalizeSearchText(text: string): string {
@@ -315,13 +264,12 @@ export const AppSidebar = () => {
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(() => {
     const defaults: Record<string, boolean> = {
       'Meus Favoritos': true,
+      Casa: true,
+      'Filhos & Saúde': true,
       Financeiro: true,
-      'Casa & Rotina': true,
-      'Vida & Saúde': true,
-      'Família & Sistema': true,
     };
     try {
-      const saved = JSON.parse(localStorage.getItem('casaplan_sidebar_expanded_v2') || '{}');
+      const saved = JSON.parse(localStorage.getItem('casaplan_sidebar_expanded_v3') || '{}');
       return { ...defaults, ...saved };
     } catch {
       return defaults;
@@ -332,7 +280,7 @@ export const AppSidebar = () => {
     setExpandedSections((prev) => {
       const next = { ...prev, [title]: !prev[title] };
       try {
-        localStorage.setItem('casaplan_sidebar_expanded_v2', JSON.stringify(next));
+        localStorage.setItem('casaplan_sidebar_expanded_v3', JSON.stringify(next));
       } catch {
         // ignore
       }
@@ -341,7 +289,7 @@ export const AppSidebar = () => {
   };
 
   const toggleAllSections = () => {
-    const collapsibleTitles = NAV_SECTIONS.filter((s) => s.title !== 'Principal').map((s) => s.title);
+    const collapsibleTitles = NAV_SECTIONS.filter((s) => s.title !== 'Dia a Dia').map((s) => s.title);
     const anyOpen = collapsibleTitles.some((t) => expandedSections[t]);
     const next: Record<string, boolean> = { ...expandedSections };
     collapsibleTitles.forEach((t) => {
@@ -349,7 +297,7 @@ export const AppSidebar = () => {
     });
     setExpandedSections(next);
     try {
-      localStorage.setItem('casaplan_sidebar_expanded_v2', JSON.stringify(next));
+      localStorage.setItem('casaplan_sidebar_expanded_v3', JSON.stringify(next));
     } catch {
       // ignore
     }
@@ -376,8 +324,10 @@ export const AppSidebar = () => {
     return null;
   };
 
-  const isItemActive = (item: NavItem) =>
-    item.path === '/' ? location.pathname === '/' : location.pathname.startsWith(item.path);
+  const isItemActive = (item: NavItem) => {
+    const basePath = item.path.split('?')[0];
+    return basePath === '/' ? location.pathname === '/' : location.pathname.startsWith(basePath);
+  };
 
   const allItemsFlat = useMemo(() => NAV_SECTIONS.flatMap((s) => s.items), []);
   const pinnedItems = useMemo(
@@ -388,7 +338,7 @@ export const AppSidebar = () => {
   const filteredSections = useMemo(() => {
     const q = normalizeSearchText(sidebarSearch.trim());
     if (!q) return NAV_SECTIONS;
-    return NAV_SECTIONS.map((sec) => ({
+    const baseFiltered = NAV_SECTIONS.map((sec) => ({
       ...sec,
       items: sec.items.filter(
         (it) =>
@@ -396,6 +346,16 @@ export const AppSidebar = () => {
           normalizeSearchText(it.keywords).includes(q)
       ),
     })).filter((sec) => sec.items.length > 0);
+
+    const shortcutMatches = SEARCH_SHORTCUTS.filter(
+      (it) =>
+        normalizeSearchText(it.title).includes(q) ||
+        normalizeSearchText(it.keywords).includes(q)
+    );
+    if (shortcutMatches.length > 0) {
+      baseFiltered.push({ title: 'Atalhos Diretos', items: shortcutMatches });
+    }
+    return baseFiltered;
   }, [sidebarSearch]);
 
   const firstName = user?.name?.split(' ')[0] || 'Membro';
@@ -464,7 +424,7 @@ export const AppSidebar = () => {
           )}
 
           {filteredSections.map((section, idx) => {
-            const isAlwaysOpen = section.title === 'Principal';
+            const isAlwaysOpen = section.title === 'Dia a Dia' || section.title === 'Atalhos Diretos';
             const hasActiveChild = section.items.some((it) => isItemActive(it));
             const isOpen =
               collapsed || isAlwaysOpen || isFiltering || Boolean(expandedSections[section.title]);
@@ -480,7 +440,7 @@ export const AppSidebar = () => {
                   {!collapsed ? (
                     isAlwaysOpen ? (
                       <div className="text-[10px] text-muted-foreground uppercase font-extrabold tracking-[0.13em] px-2.5 pb-1 select-none">
-                        Visão Geral
+                        {section.title}
                       </div>
                     ) : (
                       <button
@@ -645,7 +605,7 @@ export const AppSidebar = () => {
                 </div>
 
                 {/* SEÇÃO DE FAVORITOS FIXADOS PELO USUÁRIO (⭐ Estilo Enf+) */}
-                {!collapsed && !isFiltering && section.title === 'Principal' && pinnedItems.length > 0 && (
+                {!collapsed && !isFiltering && section.title === 'Dia a Dia' && pinnedItems.length > 0 && (
                   <div className="space-y-0.5 pt-2.5 border-t border-slate-300/80 dark:border-slate-800">
                     <button
                       type="button"
@@ -767,8 +727,28 @@ export const AppSidebar = () => {
         {/* Links */}
         {renderNavLinks(isCollapsed)}
 
-        {/* Rodapé Estilo Enf+ */}
-        <div className="border-t border-border/80 p-2.5 bg-white/80 dark:bg-slate-900 shrink-0">
+        {/* Rodapé Discreto com Configurações & Perfil */}
+        <div className="border-t border-border/80 p-2.5 bg-white/80 dark:bg-slate-900 shrink-0 space-y-2">
+          {!isCollapsed && (
+            <Link
+              to="/configuracoes"
+              onClick={() => closeMobile()}
+              className={cn(
+                'flex items-center justify-between px-2.5 py-1.5 rounded-xl text-xs transition-all border',
+                location.pathname.startsWith('/configuracoes')
+                  ? 'bg-teal-600 text-white border-teal-700 font-bold shadow-xs'
+                  : 'text-slate-700 dark:text-slate-300 font-medium border-transparent hover:bg-slate-100 dark:hover:bg-slate-800'
+              )}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Settings className={cn('w-3.5 h-3.5 shrink-0', location.pathname.startsWith('/configuracoes') ? 'text-white' : 'text-slate-500')} />
+                <span className="truncate">Configurações</span>
+              </span>
+              <span className={cn('text-[9.5px] font-semibold', location.pathname.startsWith('/configuracoes') ? 'text-white/80' : 'text-muted-foreground')}>
+                Membros • Bot
+              </span>
+            </Link>
+          )}
           {!isCollapsed ? (
             <div className="flex items-center justify-between gap-1.5 px-0.5">
               <Link
@@ -925,7 +905,7 @@ export const AppSidebar = () => {
                 <div className="flex flex-col min-w-0">
                   <span className="text-xs font-bold truncate">{firstName}</span>
                   <span className="text-[10px] text-muted-foreground truncate">
-                    Configurações &amp; Perfil
+                    Configurações • Membros • Bot
                   </span>
                 </div>
               </Link>

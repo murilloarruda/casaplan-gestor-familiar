@@ -37,17 +37,21 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
 
   return (
     <div className="min-h-screen bg-background bg-ambient-mesh relative flex w-full">
-      {!isKioskMode && <AppSidebar />}
+      {!isKioskMode && (
+        <div className="print:hidden">
+          <AppSidebar />
+        </div>
+      )}
       <div
         className={cn(
-          'min-h-screen flex flex-col flex-1 min-w-0 w-full transition-all duration-300 ease-in-out',
+          'min-h-screen flex flex-col flex-1 min-w-0 w-full transition-all duration-300 ease-in-out print:!pl-0 print:min-h-0',
           !isKioskMode && (isCollapsed ? 'lg:pl-[70px]' : 'lg:pl-64')
         )}
       >
         <main
           key={location.pathname}
           className={cn(
-            'flex-1 animate-page-enter',
+            'flex-1 animate-page-enter print:!pb-0 print:animate-none',
             isKioskMode ? 'pb-4' : 'pb-20 lg:pb-8'
           )}
         >
@@ -66,7 +70,7 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
       {isNightDimmer && (
         <div
           aria-hidden="true"
-          className="pointer-events-none fixed inset-0 z-[9999] transition-opacity duration-300"
+          className="pointer-events-none fixed inset-0 z-[9999] transition-opacity duration-300 print:hidden"
           style={{
             backgroundColor: 'rgba(245, 158, 11, 0.10)',
             backdropFilter: 'brightness(0.88) sepia(0.12)',

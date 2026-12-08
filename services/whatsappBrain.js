@@ -124,9 +124,10 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
       '🛒 *"Comprar leite, café e pão"* — adiciona na lista de compras',
       '✅ *"Tarefa lavar o carro"* — cria tarefa da casa',
       '📌 *"Recado chego às 20h"* — fixa post-it no Tablet',
+      '🌡️ *"Febre Laura 38.2 dipirona 10 gotas 6h"* — registra febre + alerta próx. dose',
       '',
       'Ou me pergunte:',
-      '📊 *"Resumo"* • *"Saldo"* • *"Contas"* • *"Lista de compras"* • *"Tarefas"* • *"Escola"* • *"Cardápio"*',
+      '📊 *"Resumo"* • *"Saldo"* • *"Semana"* • *"Contas"* • *"Lista de compras"* • *"Tarefas"* • *"Escola"* • *"Vacinas"* • *"Farmacinha"* • *"Cardápio"*',
     ].join('\n');
     action = 'help';
   }
@@ -403,7 +404,120 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
     action = 'tomorrow_prep';
   }
 
-  // 15. FALLBACK COM GEMINI AI (SE CONFIGURADA) OU ORIENTAÇÃO AMIGÁVEL
+  // 18. REGISTRAR FEBRE & REMÉDIO ("febre Laura 38.2 dipirona 10 gotas 6h")
+  else if (/^(febre|temperatura|remedio)\s+/i.test(norm)) {
+    const body = cleanText.replace(/^(febre|temperatura|remedio)\s+/i, '').trim();
+    const tempMatch = body.match(/(\d{2}[.,]\d)/);
+    const temperature = tempMatch ? Number(tempMatch[1].replace(',', '.')) : null;
+    const hrsMatch = body.match(/(\d{1,2})\s*h\b/i);
+    const intervalHours = hrsMatch ? parseInt(hrsMatch[1], 10) : 6;
+
+    const knownMeds = ['dipirona', 'paracetamol', 'ibuprofeno', 'antialergico', 'antialérgico', 'antibiotico', 'antibiótico', 'novalgina', 'tylenol', 'alivium'];
+    const foundMed = knownMeds.find((m) => normalize(body).includes(normalize(m)));
+    const medName = foundMed ? foundMed.charAt(0).toUpperCase() + foundMed.slice(1) : null;
+
+    const doseMatch = body.match(/(\d+(?:[.,]\d+)?\s*(?:gotas|gts|ml|mg|comp(?:rimidos?)?))/i);
+    const medDose = doseMatch ? doseMatch[1] : null;
+
+    // Descobrir nome do paciente (primeira palavra se não for número nem remédio, senão primeiro perfil infantil ou "Filha")
+    const firstWord = body.split(/\s+/)[0] || '';
+    let patientName = '';
+    if (firstWord && !/^\d/.test(firstWord) && !knownMeds.includes(normalize(firstWord))) {
+      patientName = firstWord.charAt(0).toUpperCase() + firstWord.slice(1);
+    } else {
+      const [[vp]] = await pool.query(`SELECT name FROM vaccine_profiles ORDER BY birth_date DESC LIMIT 1`).catch(() => [[]]);
+      patientName = vp?.name || 'Filha';
+    }
+
+    const nowDt = new Date();
+    const fmt = (d) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:00`;
+    let nextDoseAt = null;
+    let nextTimeLabel = '';
+    if (medName && intervalHours > 0) {
+      const nextDt = new Date(nowDt.getTime() + intervalHours * 3600_000);
+      nextDoseAt = fmt(nextDt);
+      nextTimeLabel = `${String(nextDt.getHours()).padStart(2, '0')}:${String(nextDt.getMinutes()).padStart(2, '0')}`;
+    }
+
+    await pool.query(
+      `INSERT INTO fever_logs (id, patient_name, measured_at, temperature, medication_name, medication_dose, interval_hours, next_dose_at, notes, recorded_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [uuid(), patientName, fmt(nowDt), temperature, medName, medDose, medName ? intervalHours : null, nextDoseAt, `Via WhatsApp: ${cleanText}`, effectiveUserId]
+    );
+
+    const parts = [`🌡️ *Diário de Febre atualizado (${patientName}):*`];
+    if (temperature !== null) parts.push(`• Temperatura: *${temperature.toFixed(1)}°C*`);
+    if (medName) parts.push(`• Remédio: *${medName}*${medDose ? ` (${medDose})` : ''}`);
+    if (nextTimeLabel) parts.push(`⏰ Próxima dose prevista às *${nextTimeLabel}* (vou avisar aqui na hora!).`);
+    reply = parts.join('\n');
+    action = 'add_fever_log';
+  }
+
+  // 19. CONSULTAR VACINAS ("vacinas", "carteira de vacina")
+  else if (norm.includes('vacina') || norm.includes('carteira')) {
+    const [profiles] = await pool.query(`SELECT id, name, birth_date FROM vaccine_profiles ORDER BY birth_date DESC`).catch(() => [[]]);
+    if (!profiles.length) {
+      reply = '💉 Nenhuma criança cadastrada na Carteira de Vacinação ainda. Cadastre em *Saúde → Vacinas* no CasaPlan.';
+    } else {
+      const [doses] = await pool.query(`SELECT profile_id, vaccine_name, dose_label, applied_date, next_due_date FROM vaccine_doses ORDER BY applied_date DESC`).catch(() => [[]]);
+      const lines = ['💉 *Carteira de Vacinação da Família:*', ''];
+      for (const p of profiles) {
+        const pDoses = doses.filter((d) => d.profile_id === p.id);
+        const upcoming = pDoses.filter((d) => d.next_due_date && String(d.next_due_date).slice(0, 10) >= today).slice(0, 3);
+        lines.push(`👶 *${p.name}* — ${pDoses.length} dose(s) registrada(s)`);
+        if (pDoses[0]) {
+          lines.push(`  • Última: ${pDoses[0].vaccine_name} (${pDoses[0].dose_label}) em ${formatDateBR(pDoses[0].applied_date)}`);
+        }
+        if (upcoming.length > 0) {
+          upcoming.forEach((u) => lines.push(`  • Próx.: ${u.vaccine_name} em *${formatDateBR(u.next_due_date)}*`));
+        }
+      }
+      lines.push('', '_Veja a caderneta completa em Saúde → Vacinas._');
+      reply = lines.join('\n');
+    }
+    action = 'query_vaccines';
+  }
+
+  // 20. CONSULTAR FARMACINHA ("farmacinha", "remedios")
+  else if (norm.includes('farmacinha') || norm === 'remedios' || norm.includes('validade remedio')) {
+    const [meds] = await pool.query(`SELECT name, form_type, expiry_date, is_low_stock FROM medicine_cabinet ORDER BY expiry_date ASC LIMIT 12`).catch(() => [[]]);
+    if (!meds.length) {
+      reply = '💊 A Farmacinha de Casa ainda não tem medicamentos cadastrados (acesse *Saúde → Crescimento & Farmacinha*).';
+    } else {
+      const lines = ['💊 *Farmacinha de Casa:*', ''];
+      meds.forEach((m) => {
+        const exp = m.expiry_date ? String(m.expiry_date).slice(0, 10) : null;
+        const flag = exp && exp < today ? '🚨 VENCIDO' : m.is_low_stock ? '⚠️ Acabando' : '✅';
+        lines.push(`${flag} *${m.name}*${exp ? ` (val. ${formatDateBR(exp)})` : ''}`);
+      });
+      reply = lines.join('\n');
+    }
+    action = 'query_cabinet';
+  }
+
+  // 21. SEMÁFORO DA SEMANA ("semana", "semaforo", "quanto gastei na semana")
+  else if (norm === 'semana' || norm.includes('semaforo') || norm.includes('gastei na semana')) {
+    const nowDt = new Date();
+    const dow = nowDt.getDay();
+    const diffToMon = dow === 0 ? -6 : 1 - dow;
+    const monDt = new Date(nowDt.getFullYear(), nowDt.getMonth(), nowDt.getDate() + diffToMon);
+    const sunDt = new Date(monDt.getFullYear(), monDt.getMonth(), monDt.getDate() + 6);
+    const fmtD = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const limit = Number((await getSetting(pool, 'weekly_spending_limit', '600')) || 600);
+    const [[row]] = await pool.query(
+      `SELECT COALESCE(SUM(amount), 0) AS spent FROM transactions WHERE type = 'expense' AND is_recurring = 0 AND status != 'cancelled' AND due_date BETWEEN ? AND ?`,
+      [fmtD(monDt), fmtD(sunDt)]
+    );
+    const spent = Number(row?.spent || 0);
+    const rem = limit - spent;
+    const pct = limit > 0 ? Math.round((spent / limit) * 100) : 0;
+    const icon = pct >= 100 ? '🔴' : pct >= 75 ? '🟡' : '🟢';
+    reply = `${icon} *Semáforo da Semana (${pct}%):*\n• Gasto variável: *${formatBRL(spent)}*\n• Teto semanal: *${formatBRL(limit)}*\n• ${rem >= 0 ? `Disponível: *${formatBRL(rem)}*` : `Excedido em *${formatBRL(Math.abs(rem))}*`}`;
+    action = 'query_weekly_semaphore';
+  }
+
+  // 22. FALLBACK COM GEMINI AI (SE CONFIGURADA) OU ORIENTAÇÃO AMIGÁVEL
   else {
     const aiReply = await askGeminiFallback(pool, cleanText, senderName);
     if (aiReply) {

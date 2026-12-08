@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
+  VACCINE_CATALOG,
   computeVaccinationPlan,
+  computeNextDoseSuggestion,
+  buildPrintableBookletRows,
   formatChildAge,
   addMonthsDateOnly,
   addDaysDateOnly,
@@ -16,8 +19,8 @@ function makeDose(partial: Partial<VaccineDoseRecord>): VaccineDoseRecord {
     dose_label: partial.dose_label || '1ª dose',
     applied_date: partial.applied_date || '2026-01-01',
     next_due_date: partial.next_due_date ?? null,
-    lot_number: null,
-    manufacturer: null,
+    lot_number: partial.lot_number ?? null,
+    manufacturer: partial.manufacturer ?? null,
     network_type: partial.network_type || 'sus',
     location_name: null,
     professional_name: null,
@@ -28,7 +31,7 @@ function makeDose(partial: Partial<VaccineDoseRecord>): VaccineDoseRecord {
   };
 }
 
-describe('Motor do Calendário Nacional de Vacinação (PNI)', () => {
+describe('Motor do Calendário de Vacinação (PNI / SUS + Rede Privada SBIm/SBP)', () => {
   it('calcula datas base pela idade corretamente (inclusive final de mês)', () => {
     expect(addMonthsDateOnly('2026-01-31', 1)).toBe('2026-02-28');
     expect(addMonthsDateOnly('2026-01-15', 2)).toBe('2026-03-15');
@@ -43,8 +46,6 @@ describe('Motor do Calendário Nacional de Vacinação (PNI)', () => {
   });
 
   it('recalcula automaticamente as próximas doses quando uma dose anterior atrasa', () => {
-    // Criança nascida em 2026-01-01.
-    // Penta 1ª dose era prevista p/ 2026-03-01 (2m), mas foi aplicada em 2026-04-01 (3m).
     const doses: VaccineDoseRecord[] = [
       makeDose({ id: '1', schedule_code: 'bcg_du', applied_date: '2026-01-01' }),
       makeDose({ id: '2', schedule_code: 'hepb_d0', applied_date: '2026-01-01' }),
@@ -55,51 +56,124 @@ describe('Motor do Calendário Nacional de Vacinação (PNI)', () => {
     const pentaD2 = plan.items.find((i) => i.schedule.code === 'penta_d2')!;
     const pentaD3 = plan.items.find((i) => i.schedule.code === 'penta_d3')!;
 
-    // 2026-04-01 + 60 dias = 2026-05-31 (deslocada de 2026-05-01!)
     expect(pentaD2.scheduledDate).toBe('2026-05-31');
     expect(pentaD2.wasRecalculatedByInterval).toBe(true);
     expect(pentaD2.status).toBe('upcoming');
 
-    // Penta D3 deve acompanhar em cascata: 2026-05-31 + 60 dias = 2026-07-30
     expect(pentaD3.scheduledDate).toBe('2026-07-30');
     expect(pentaD3.wasRecalculatedByInterval).toBe(true);
   });
 
-  it('agrupa vacinas em atraso e próximas visitas na UBS de forma organizada', () => {
+  it('agrupa vacinas em atraso com título "Regularizar as seguintes vacinas:"', () => {
     const doses: VaccineDoseRecord[] = [
       makeDose({ id: '1', schedule_code: 'bcg_du', applied_date: '2026-01-01' }),
       makeDose({ id: '2', schedule_code: 'hepb_d0', applied_date: '2026-01-01' }),
     ];
 
-    // Aos 2 meses e 10 dias sem tomar as de 2m -> 4 doses em atraso agrupadas na visita de regularização
     const plan = computeVaccinationPlan('2026-01-01', doses, { today: '2026-03-10' });
     expect(plan.stats.overdueCount).toBe(4);
     expect(plan.plannedVisits[0].urgency).toBe('overdue');
+    expect(plan.plannedVisits[0].title).toBe('Regularizar as seguintes vacinas:');
     expect(plan.plannedVisits[0].doses).toHaveLength(4);
-
-    // Próxima visita futura deve ser a dos 3 meses (Meningo C em 2026-04-01)
-    const nextFuture = plan.plannedVisits.find((v) => v.urgency !== 'overdue')!;
-    expect(nextFuture.date).toBe('2026-04-01');
-    expect(nextFuture.doses.some((d) => d.scheduleCode === 'meningo_d1')).toBe(true);
   });
 
-  it('inclui lembrete de próxima dose de vacinas extras / rede privada nas visitas planejadas', () => {
+  it('reconhece equivalência da Rede Privada (Hexavalente Acelular cobre Penta + VIP no PNI)', () => {
     const doses: VaccineDoseRecord[] = [
+      makeDose({ id: '1', schedule_code: 'bcg_du', applied_date: '2026-01-01' }),
+      makeDose({ id: '2', schedule_code: 'hepb_d0', applied_date: '2026-01-01' }),
       makeDose({
-        id: 'extra-1',
+        id: '3',
         schedule_code: null,
-        vaccine_name: 'Meningocócica B (Bexsero)',
+        vaccine_name: 'Hexavalente Acelular (DTPa + VIP + Hib + HB)',
         dose_label: '1ª dose',
-        applied_date: '2026-04-01',
-        next_due_date: '2026-06-05',
+        applied_date: '2026-03-01',
+        next_due_date: '2026-05-01',
         network_type: 'private',
       }),
     ];
 
-    const plan = computeVaccinationPlan('2026-01-01', doses, { today: '2026-05-20', includePreadolescent: false });
-    const hasExtraInVisits = plan.plannedVisits.some((v) =>
-      v.doses.some((d) => d.isExtra && d.vaccineName.includes('Meningocócica B'))
-    );
-    expect(hasExtraInVisits).toBe(true);
+    const plan = computeVaccinationPlan('2026-01-01', doses, { today: '2026-03-15' });
+    const pentaD1 = plan.items.find((i) => i.schedule.code === 'penta_d1')!;
+    const vipD1 = plan.items.find((i) => i.schedule.code === 'vip_d1')!;
+
+    expect(pentaD1.status).toBe('applied');
+    expect(pentaD1.coveredByEquivalent).toBe(true);
+    expect(vipD1.status).toBe('applied');
+    expect(vipD1.coveredByEquivalent).toBe(true);
+  });
+
+  it('calcula automaticamente a próxima dose conforme esquema SUS vs Rede Privada', () => {
+    const pneumoSus = VACCINE_CATALOG.find((v) => v.id === 'pneumo10_sus')!;
+    const pneumoPriv = VACCINE_CATALOG.find((v) => v.id === 'pneumo15_20_priv')!;
+    const meningoB = VACCINE_CATALOG.find((v) => v.id === 'meningo_b_priv')!;
+    const hpvSus = VACCINE_CATALOG.find((v) => v.id === 'hpv4_sus')!;
+    const hpvPriv = VACCINE_CATALOG.find((v) => v.id === 'hpv9_priv')!;
+
+    // Pneumo 10 (SUS) 2ª dose aos 4m -> Reforço aos 12 meses
+    const sugSus = computeNextDoseSuggestion(pneumoSus.doses[1], '2026-05-01', '2026-01-01');
+    expect(sugSus.hasNext).toBe(true);
+    expect(sugSus.suggestedDate).toBe('2027-01-01');
+
+    // Pneumo 15/20 (Privada) 2ª dose aos 4m -> 3ª dose aos 6 meses (+60 dias)
+    const sugPriv = computeNextDoseSuggestion(pneumoPriv.doses[1], '2026-05-01', '2026-01-01');
+    expect(sugPriv.hasNext).toBe(true);
+    expect(sugPriv.suggestedDate).toBe('2026-07-01');
+
+    // Meningo B 1ª dose -> 2ª dose +60 dias
+    const sugMenB = computeNextDoseSuggestion(meningoB.doses[0], '2026-04-01', '2026-01-01');
+    expect(sugMenB.hasNext).toBe(true);
+    expect(sugMenB.suggestedDate).toBe('2026-06-01');
+
+    // HPV4 (SUS) dose única -> sem próxima dose; HPV9 (Privada) 1ª dose -> 2ª dose +180 dias
+    expect(computeNextDoseSuggestion(hpvSus.doses[0], '2026-04-01', '2016-01-01').hasNext).toBe(false);
+    const sugHpv9 = computeNextDoseSuggestion(hpvPriv.doses[0], '2026-04-01', '2016-01-01');
+    expect(sugHpv9.hasNext).toBe(true);
+    expect(sugHpv9.suggestedDate).toBe('2026-09-28');
+  });
+
+  it('inclui próxima dose de vacina privada na agenda e remove quando a dose seguinte é aplicada', () => {
+    const d1 = makeDose({
+      id: 'menb-1',
+      vaccine_name: 'Meningocócica B (Bexsero)',
+      dose_label: '1ª dose',
+      applied_date: '2026-04-01',
+      next_due_date: '2026-06-01',
+      network_type: 'private',
+    });
+
+    const planBefore = computeVaccinationPlan('2026-01-01', [d1], { today: '2026-05-15', includePreadolescent: false });
+    expect(
+      planBefore.plannedVisits.some((v) => v.doses.some((d) => d.vaccineName.includes('Meningocócica B')))
+    ).toBe(true);
+
+    const d2 = makeDose({
+      id: 'menb-2',
+      vaccine_name: 'Meningocócica B (Bexsero)',
+      dose_label: '2ª dose',
+      applied_date: '2026-06-02',
+      next_due_date: null,
+      network_type: 'private',
+    });
+
+    const planAfter = computeVaccinationPlan('2026-01-01', [d1, d2], { today: '2026-06-10', includePreadolescent: false });
+    expect(
+      planAfter.plannedVisits.some((v) => v.doses.some((d) => d.vaccineName.includes('Meningocócica B')))
+    ).toBe(false);
+  });
+
+  it('monta tabela inteligente de impressão (modelo caderneta do posto) com doses básicas e adicionais', () => {
+    const doses: VaccineDoseRecord[] = [
+      makeDose({ id: '1', schedule_code: 'bcg_du', vaccine_name: 'BCG', dose_label: 'Dose única', applied_date: '2026-01-01', lot_number: 'L123' }),
+      makeDose({ id: '2', schedule_code: null, vaccine_name: 'Meningocócica B (Bexsero)', dose_label: '1ª dose', applied_date: '2026-04-01', network_type: 'private' }),
+    ];
+
+    const plan = computeVaccinationPlan('2026-01-01', doses, { today: '2026-04-15' });
+    const printable = buildPrintableBookletRows(plan, doses);
+
+    const bcgRow = printable.matrixRows.find((r) => r.vaccineLabel === 'BCG')!;
+    expect(bcgRow.d1.status).toBe('applied');
+    expect(bcgRow.d1.lot).toBe('L123');
+    expect(bcgRow.d2.status).toBe('na');
+    expect(printable.additionalDoses.some((d) => d.vaccine_name.includes('Meningocócica B'))).toBe(true);
   });
 });

@@ -28,6 +28,12 @@ import {
   RefreshCw,
   Sparkles,
   X,
+  Volume2,
+  VolumeX,
+  Syringe,
+  Thermometer,
+  Pill,
+  HeartPulse,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { api, CalendarEvent, TaskItem } from '@/lib/api';
@@ -171,6 +177,61 @@ export default function DashboardPage() {
     ...refreshOpts,
   });
 
+  const { data: healthPulse } = useQuery({
+    queryKey: ['health-dashboard-pulse'],
+    queryFn: () =>
+      api.get<{
+        vaccines: Array<{ profile_id: string; name: string; overdue_count: number; due_soon_count: number; overdue: any[]; due_soon: any[] }>;
+        activeFever: Array<{ id: string; patient_name: string; temperature: number | null; medication_name: string | null; medication_dose: string | null; next_dose_at: string | null }>;
+        cabinetAlerts: Array<{ id: string; name: string; expiry_date: string | null; is_low_stock: boolean }>;
+        checkupAlerts?: Array<{ id: string; title: string; next_due_date: string; profile_name: string }>;
+        lowContinuousMeds?: Array<{ id: string; name: string; stock_units: number; daily_units: number; profile_name: string }>;
+      }>('/api/health/dashboard-pulse'),
+    ...refreshOpts,
+  });
+
+  const [speaking, setSpeaking] = useState(false);
+
+  const toggleSpeakBriefing = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      toast.error('Leitura em voz alta não suportada neste navegador.');
+      return;
+    }
+    if (speaking) {
+      window.speechSynthesis.cancel();
+      setSpeaking(false);
+      return;
+    }
+    const parts: string[] = [
+      `${greetingText}, ${familyName}. Hoje é ${dateLabel}.`,
+    ];
+    if (weather?.current?.temperature !== undefined) {
+      parts.push(`Temperatura atual de ${Math.round(weather.current.temperature)} graus${weather.rainAlert ? ', com previsão de chuva hoje, leve guarda-chuva.' : '.'}`);
+    }
+    const bp = backpackData?.items || [];
+    if (bp.length > 0) {
+      parts.push(`Na mochila escolar hoje: ${bp.map((b: any) => `${b.student_name} precisa levar ${b.bring_items || b.subject}`).join('. ')}.`);
+    }
+    const openT = (tasksData?.tasks || []).filter((t) => t.status !== 'done').length;
+    parts.push(openT > 0 ? `Vocês têm ${openT} tarefas pendentes na casa.` : 'Nenhuma tarefa pendente no momento.');
+    const vacOver = (healthPulse?.vaccines || []).reduce((s, v) => s + v.overdue_count, 0);
+    if (vacOver > 0) {
+      parts.push(`Atenção: existem ${vacOver} vacinas em atraso na carteira.`);
+    }
+    if (healthPulse?.activeFever?.length) {
+      parts.push(`Atenção ao diário de febre ativo de ${healthPulse.activeFever.map((f) => f.patient_name).join(' e ')}.`);
+    }
+
+    const utter = new SpeechSynthesisUtterance(parts.join(' '));
+    utter.lang = 'pt-BR';
+    utter.rate = 1.02;
+    utter.onend = () => setSpeaking(false);
+    utter.onerror = () => setSpeaking(false);
+    window.speechSynthesis.cancel();
+    setSpeaking(true);
+    window.speechSynthesis.speak(utter);
+  };
+
   const { data: mealsData } = useQuery({
     queryKey: ['meals'],
     queryFn: () => api.get<{ meals: any[] }>('/api/meals'),
@@ -264,10 +325,14 @@ export default function DashboardPage() {
             <Button variant="outline" size="sm" className="bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800" onClick={() => queryClient.invalidateQueries()} title="Atualizar agora">
               <RefreshCw className={`w-4 h-4 ${isFetching ? 'animate-spin' : ''}`} />
             </Button>
+            <Button variant="outline" size="sm" className="bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 gap-1.5" onClick={toggleSpeakBriefing} title="Ouvir Briefing Matinal">
+              {speaking ? <VolumeX className="w-4 h-4 text-amber-400" /> : <Volume2 className="w-4 h-4 text-teal-400" />}
+              <span className="hidden md:inline text-xs">{speaking ? 'Parar' : 'Briefing'}</span>
+            </Button>
             <Button variant="outline" size="sm" className="bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} title="Alternar tema">
               {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-sky-400" />}
             </Button>
-            <Link to="/emergencia">
+            <Link to="/saude?tab=sos">
               <Button size="sm" className="gap-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold">
                 <ShieldAlert className="w-4 h-4" />
                 <span className="hidden sm:inline">S.O.S.</span>
@@ -285,7 +350,17 @@ export default function DashboardPage() {
           subtitle={`${greetingText}, ${userFirstName} • ${dateLabel}`}
           actions={
             <div className="flex items-center gap-1.5 sm:gap-2">
-              <Link to="/emergencia">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={toggleSpeakBriefing}
+                title="Ouvir Briefing do Dia em voz alta"
+                className="gap-1.5 h-8 text-xs font-bold"
+              >
+                {speaking ? <VolumeX className="w-3.5 h-3.5 text-amber-600" /> : <Volume2 className="w-3.5 h-3.5 text-teal-600" />}
+                <span className="hidden md:inline">{speaking ? 'Parar Voz' : 'Ouvir Briefing'}</span>
+              </Button>
+              <Link to="/saude?tab=sos">
                 <Button size="sm" className="gap-1.5 h-8 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-2xs">
                   <ShieldAlert className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">S.O.S.</span>
@@ -310,10 +385,10 @@ export default function DashboardPage() {
                   <Sparkles className="w-4 h-4" /> Primeiros Passos da Família no CasaPlan
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1 text-xs font-semibold">
-                  <Link to="/membros" className="px-2.5 py-1 rounded-full bg-background border hover:border-teal-500 transition-colors">1. Cadastrar Membros →</Link>
+                  <Link to="/configuracoes?tab=membros" className="px-2.5 py-1 rounded-full bg-background border hover:border-teal-500 transition-colors">1. Cadastrar Membros →</Link>
                   <Link to="/configuracoes" className="px-2.5 py-1 rounded-full bg-background border hover:border-teal-500 transition-colors">2. Cidade & Endereço →</Link>
                   <Link to="/financas" className="px-2.5 py-1 rounded-full bg-background border hover:border-teal-500 transition-colors">3. Salários & Contas →</Link>
-                  <Link to="/whatsapp-bot" className="px-2.5 py-1 rounded-full bg-background border hover:border-teal-500 transition-colors">4. Conectar Bot WhatsApp →</Link>
+                  <Link to="/configuracoes?tab=whatsapp" className="px-2.5 py-1 rounded-full bg-background border hover:border-teal-500 transition-colors">4. Conectar Bot WhatsApp →</Link>
                 </div>
               </div>
               <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 self-end sm:self-center" onClick={dismissOnboarding} title="Dispensar guia">
@@ -408,7 +483,7 @@ export default function DashboardPage() {
             </Link>
 
             <Link
-              to="/cofre"
+              to="/patrimonio-casa?tab=garagem"
               className="group rounded-2xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 p-3 transition-all flex items-center justify-between"
             >
               <div>
@@ -421,7 +496,7 @@ export default function DashboardPage() {
             </Link>
 
             <Link
-              to="/cofre?tab=fever"
+              to="/saude?tab=febre"
               className="group rounded-2xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 p-3 transition-all flex items-center justify-between"
             >
               <div>
@@ -435,6 +510,95 @@ export default function DashboardPage() {
 
         {/* Rotina Guiada & Paz em Casa (1 Cômodo por Vez, Máquina, Salva-Janta, Foto Médica, Semáforo Semanal & Preparar Amanhã) */}
         <GuidedPeaceBar />
+
+        {/* Pulso Vivo de Saúde (Febre ativa 24h, Vacinas pendentes e Farmacinha) */}
+        {healthPulse && (
+          healthPulse.activeFever.length > 0 ||
+          healthPulse.vaccines.some((v) => v.overdue_count > 0 || v.due_soon_count > 0) ||
+          healthPulse.cabinetAlerts.length > 0 ||
+          (healthPulse.checkupAlerts?.length || 0) > 0 ||
+          (healthPulse.lowContinuousMeds?.length || 0) > 0
+        ) && (
+          <Card className="border-rose-500/30 bg-gradient-to-r from-rose-500/[0.06] via-card to-cyan-500/[0.05] border-b-[3px]">
+            <CardContent className="p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                  <HeartPulse className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs font-extrabold uppercase tracking-wider text-rose-700 dark:text-rose-300">
+                    Pulso de Saúde da Família
+                  </p>
+                  <div className="flex flex-wrap gap-2 text-xs">
+                    {healthPulse.activeFever.map((f) => (
+                      <Link
+                        key={f.id}
+                        to="/saude?tab=febre"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-600 text-white font-bold shadow-2xs hover:bg-rose-700"
+                      >
+                        <Thermometer className="w-3.5 h-3.5" />
+                        <span>
+                          {f.patient_name}
+                          {f.temperature !== null ? `: ${f.temperature.toFixed(1)}°C` : ''}
+                          {f.next_dose_at ? ` • Próx. ${f.medication_name || 'dose'} às ${String(f.next_dose_at).slice(11, 16)}` : ''}
+                        </span>
+                      </Link>
+                    ))}
+                    {healthPulse.vaccines
+                      .filter((v) => v.overdue_count > 0 || v.due_soon_count > 0)
+                      .map((v) => (
+                        <Link
+                          key={v.profile_id}
+                          to="/saude?tab=vacinas"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-cyan-600/15 border border-cyan-600/30 text-cyan-900 dark:text-cyan-200 font-bold hover:bg-cyan-600/25"
+                        >
+                          <Syringe className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
+                          <span>
+                            {v.name}:{' '}
+                            {v.overdue_count > 0
+                              ? `${v.overdue_count} vacina(s) em atraso`
+                              : `${v.due_soon_count} vacina(s) próx. 30d`}
+                          </span>
+                        </Link>
+                      ))}
+                    {healthPulse.cabinetAlerts.length > 0 && (
+                      <Link
+                        to="/saude?tab=farmacinha"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-900 dark:text-amber-200 font-bold hover:bg-amber-500/25"
+                      >
+                        <Pill className="w-3.5 h-3.5 text-amber-600" />
+                        <span>Farmacinha: {healthPulse.cabinetAlerts.length} alerta(s) de validade/estoque</span>
+                      </Link>
+                    )}
+                    {(healthPulse.lowContinuousMeds?.length || 0) > 0 && (
+                      <Link
+                        to="/saude?tab=meds"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-indigo-500/15 border border-indigo-500/35 text-indigo-900 dark:text-indigo-200 font-bold hover:bg-indigo-500/25"
+                      >
+                        <Pill className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Uso contínuo acabando ({healthPulse.lowContinuousMeds!.length})</span>
+                      </Link>
+                    )}
+                    {(healthPulse.checkupAlerts?.length || 0) > 0 && (
+                      <Link
+                        to="/saude?tab=checkups"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-teal-500/15 border border-teal-500/35 text-teal-900 dark:text-teal-200 font-bold hover:bg-teal-500/25"
+                      >
+                        <HeartPulse className="w-3.5 h-3.5 text-teal-600" />
+                        <span>{healthPulse.checkupAlerts!.length} check-up(s) pendente(s)</span>
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <Link to="/saude" className="shrink-0">
+                <Button size="sm" variant="outline" className="h-8 text-xs font-bold gap-1">
+                  Abrir Saúde <ArrowRight className="w-3.5 h-3.5" />
+                </Button>
+              </Link>
+            </CardContent>
+          </Card>
+        )}
 
         {/* MÓDULOS TÁTEIS ESTILO ENF+ (Relevo 3D com borda inferior colorida) */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">

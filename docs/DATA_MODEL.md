@@ -85,3 +85,30 @@ Schema consolidado mantido em [supabase/schema.sql](../supabase/schema.sql).
 | :--- | :--- |
 | `vaccine_profiles` | Perfis das crianças/membros para a Carteira Digital de Vacinação (`name`, `birth_date`, `sex`, `cns_sus`, `blood_type`, `pediatrician_name`, `allergies`, `avatar_color`, `notes`). |
 | `vaccine_doses` | Registro completo das doses aplicadas (do Calendário Nacional PNI via `schedule_code` ou vacinas extras/rede privada), com data da aplicação, próxima dose opcional, lote, fabricante, rede (`sus`/`private`), UBS/clínica, profissional, local de aplicação, reações pós-vacinais e foto da etiqueta/carimbo (`attachment_url`). |
+
+## Tabelas Fase 10 — Ecossistema Proativo & Completo
+
+| Tabela / Coluna | Finalidade |
+| :--- | :--- |
+| `child_growth_logs` | Curva de crescimento infantil (peso kg, altura cm, perímetro cefálico cm e cálculo de IMC) vinculada opcionalmente a `vaccine_profiles`. |
+| `medicine_cabinet` | Farmacinha de Casa com controle de formato, quantidade, data de validade (`expiry_date`), localização, estoque baixo (`is_low_stock`) e envio em 1 clique para a Lista de Compras. |
+| `health_reimbursements` | Controle de reembolsos médicos junto ao plano de saúde/convênio (`submitted` → `in_review` → `approved` → `paid`/`denied`) com lançamento automático de receita em `transactions` ao receber. |
+| `annual_provisions` | Provisão de contas anuais previsíveis (IPVA, IPTU, seguro, material escolar) com cálculo automático da cota mensal (`estimated_amount / 12`) e acompanhamento do valor reservado. |
+| `pantry_staples` | Itens fixos da casa para reposição em 1 toque direto na Lista de Compras (`shopping_items`). |
+| `transactions.is_irpf_deductible` / `irpf_category` | Marcação de despesas dedutíveis no IRPF (Saúde, Educação, Previdência) para relatório anual e exportação CSV. |
+| `fever_logs.whatsapp_notified` | Controle de disparo proativo no WhatsApp quando chega o horário da próxima dose do remédio. |
+| `family_settings` (proativo/backup) | Chaves `proactive_morning_enabled`, `proactive_morning_time`, `proactive_alerts_enabled`, `auto_backup_enabled` e controle de execução diária/semanal. |
+
+## Tabelas Fase 11 — Hub Pessoal de Saúde por Membro
+
+| Tabela / Coluna | Finalidade |
+| :--- | :--- |
+| `vaccine_profiles` (extensão) | Unificada como perfil de saúde familiar com novas colunas `profile_type` (`child`/`adult`/`pet`), `health_plan`, `health_plan_card` e `emergency_contact`. |
+| `health_timeline_events` | Linha do Tempo da Saúde por membro: episódios de doença/infecção, consultas, pronto-socorro, internações, cirurgias, reações alérgicas/alimentares e marcos (`event_date`, `end_date`, `event_type`, `title`, `severity`, `doctor_name`, `location_name`, `diagnosis`, `treatment`, `notes`, `attachment_url`). |
+| `health_exams` | Central de Exames & Laudos (PDFs e fotos em `attachment_url`) com `exam_type`, `category`, `doctor_name`, `lab_name`, `result_summary`, `status` (`normal`/`attention`/`pending`) e extração opcional de marcador numérico (`marker_name`, `marker_value`, `marker_unit`, `reference_range`) para gráficos de evolução ao longo dos anos. |
+| `health_medications` | Tabela de Medicações por perfil em três modos (`usage_mode`): `pediatric_prn` (doses prescritas por peso com `prescribed_weight_kg` e alerta automático quando o peso muda ≥15%), `continuous` (uso contínuo com contagem de comprimidos/dias restantes e link para a Farmacinha) e `course` (tratamento temporário tipo antibiótico com progresso `completed_doses`/`total_doses` e horários). |
+| `health_vitals` | Diário de Sinais Vitais & Sintomas (`blood_pressure`, `heart_rate`, `glucose`, `weight`, `symptom`, `other`) com pressão sistólica/diastólica, FC, valor numérico e unidade para geração de gráfico de PA. |
+| `health_checkups` | Check-ups preventivos e rotina periódica (Puericultura, Dentista, Pediatra, Cardiologista, Ginecologia/Urologia, Oftalmologia, Exames de Sangue, Vacinas Vet) com intervalo em meses, cálculo automático de `next_due_date` e botão "Fiz hoje ✓". |
+| `health_body_goals` | Metas corporais e de treinos por perfil adulto (`height_cm`, `goal_type`: `lose`/`gain`/`maintain`, `start_weight_kg`, `target_weight_kg`, `target_date`, `weekly_workout_goal`, `weekly_minutes_goal`, `notes`). |
+| `health_workouts` | Diário de Atividade Física por perfil (`workout_date`, `activity_type`, `duration_minutes`, `intensity`, `distance_km`, `calories_kcal`, `notes`) com totalizadores semanais e mensais. |
+| `child_growth_logs` (extensão) | Novas colunas opcionais `waist_cm` (cintura) e `body_fat_pct` (% gordura) compartilhadas com pesagens de adultos para cálculo de IMC e atualização automática do último peso no cartão clínico. |

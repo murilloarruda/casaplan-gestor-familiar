@@ -21,4 +21,11 @@
 
 ## Identidade Visual & Design System (Painel Digital)
 - **Ícones Exclusivos CasaPlan**: `public/favicon.svg`, `public/favicon.ico`, `public/icon-192.png`, `public/icon-512.png` e componente vetorial `src/components/CasaPlanLogo.tsx` (100% independentes do Enf+).
-- **Arquitetura de Contraste 60-30-10 & Relevo Tátil**: Fundo slate frio (`--background: 213 27% 93.5%`) contrastando com cards brancos elevados (`border-b-[3px]`, luz interna superior e micro-sombras), menu lateral sólido com busca instantânea e favoritos fixáveis (`⭐ Meus Favoritos`), filtro âmbar noturno de conforto ocular e Hero Digital no Painel (`/`).
+- **Arquitetura de Navegação Enxuta (4 Pilares / 10 Itens + Hubs)**:
+  - **Dia a Dia**: Painel da Casa (`/`) e Agenda (`/calendario`).
+  - **Casa**: Mercado & Cozinha (`/casa`), Tarefas & Família (`/tarefas`) e Casa, Carro & Cofre (`/patrimonio-casa`, com PIN aplicado exclusivamente na aba Cofre).
+  - **Filhos & Saúde** *(sem bloqueio de PIN)*: Saúde (`/saude` — hub unificado de Vacinas, Febre & Remédios, Exames/Pets e S.O.S.), Escola (`/escola`) e Viagens & Datas (`/viagens-datas`).
+  - **Financeiro** *(com PIN)*: Finanças do Mês (`/financas` — Contas & Salários, Cartões & Faturas e Rateio) e Planejamento (`/planejamento`).
+  - **Rodapé / Sistema** *(com PIN)*: Configurações (`/configuracoes` — Geral & Backup, Membros da Família e Bot WhatsApp).
+  - Todas as rotas legadas (`/vacinas`, `/emergencia`, `/cofre`, `/cartoes`, `/rateio`, `/projetos`, `/engajamento`, `/membros`, `/whatsapp-bot`) possuem redirecionamento automático para a aba exata correspondente.
+- **Arquitetura de Contraste 60-30-10 & Relevo Tátil**: Fundo slate frio (`--background: 213 27% 93.5%`) contrastando com cards brancos elevados (`border-b-[3px]`, luz interna superior e micro-sombras), menu lateral sólido com busca instantânea (com atalhos diretos para sub-abas) e favoritos fixáveis (`⭐ Meus Favoritos`), filtro âmbar noturno de conforto ocular e Hero Digital no Painel (`/`).

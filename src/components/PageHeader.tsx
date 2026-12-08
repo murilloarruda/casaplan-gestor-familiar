@@ -16,6 +16,7 @@ import {
   FolderKanban,
   ShieldCheck,
   Syringe,
+  HeartPulse,
   Plane,
   Trophy,
   CalendarDays,
@@ -113,19 +114,19 @@ function getRouteVisualMeta(pathname: string): RouteVisualMeta {
       pillClass: 'bg-fuchsia-500/10 text-fuchsia-800 dark:text-fuchsia-300 border-fuchsia-500/25',
     };
   }
-  if (pathname.startsWith('/vacinas')) {
+  if (pathname.startsWith('/saude') || pathname.startsWith('/vacinas')) {
     return {
-      icon: Syringe,
-      category: 'Vida & Saúde',
-      iconBg: 'bg-cyan-500/15',
-      iconText: 'text-cyan-700 dark:text-cyan-300',
-      pillClass: 'bg-cyan-500/10 text-cyan-800 dark:text-cyan-300 border-cyan-500/25',
+      icon: HeartPulse,
+      category: 'Filhos & Saúde',
+      iconBg: 'bg-rose-500/15',
+      iconText: 'text-rose-700 dark:text-rose-300',
+      pillClass: 'bg-rose-500/10 text-rose-800 dark:text-rose-300 border-rose-500/25',
     };
   }
-  if (pathname.startsWith('/cofre')) {
+  if (pathname.startsWith('/patrimonio-casa') || pathname.startsWith('/cofre')) {
     return {
       icon: ShieldCheck,
-      category: 'Saúde & Cofre',
+      category: 'Casa',
       iconBg: 'bg-teal-500/15',
       iconText: 'text-teal-700 dark:text-teal-300',
       pillClass: 'bg-teal-500/10 text-teal-800 dark:text-teal-300 border-teal-500/25',
@@ -218,11 +219,13 @@ export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
   const meta = getRouteVisualMeta(location.pathname);
   const RouteIcon = meta.icon;
   const isDashboard = location.pathname === '/';
-  const isEmergency = location.pathname.startsWith('/emergencia');
+  const isEmergency =
+    location.pathname.startsWith('/emergencia') ||
+    (location.pathname.startsWith('/saude') && location.search.includes('tab=sos'));
 
   return (
     <>
-      <header className="sticky top-0 z-30 bg-card/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-border/85 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+      <header className="sticky top-0 z-30 bg-card/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-border/85 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] print:hidden">
         <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2.5 sm:gap-4">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             {/* Botão Menu Tátil Mobile + Toggle Desktop quando recolhido (Estilo Enf+) */}
@@ -291,7 +294,7 @@ export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
 
             {!isEmergency && !isDashboard && (
               <Link
-                to="/emergencia"
+                to="/saude?tab=sos"
                 title="Cartão S.O.S. de Emergência da Casa"
                 className="inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-2xs transition-all shrink-0 active:scale-95"
               >

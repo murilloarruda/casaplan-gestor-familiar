@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useSearchParams } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from '@/components/theme-provider';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -14,23 +14,16 @@ import ScrollToTop from '@/components/ScrollToTop';
 import LoginPage from '@/pages/LoginPage';
 import DashboardPage from '@/pages/DashboardPage';
 
-const FinancePage = lazy(() => import('@/pages/FinancePage'));
-const SplitsPage = lazy(() => import('@/pages/SplitsPage'));
-const CardsPage = lazy(() => import('@/pages/CardsPage'));
-const TasksPage = lazy(() => import('@/pages/TasksPage'));
-const ProjectsPage = lazy(() => import('@/pages/ProjectsPage'));
+const FinanceHubPage = lazy(() => import('@/pages/FinanceHubPage'));
+const PlanningPage = lazy(() => import('@/pages/PlanningPage'));
+const TasksFamilyHubPage = lazy(() => import('@/pages/TasksFamilyHubPage'));
+const HomeAssetsHubPage = lazy(() => import('@/pages/HomeAssetsHubPage'));
 const CalendarPage = lazy(() => import('@/pages/CalendarPage'));
 const HomeRoutinePage = lazy(() => import('@/pages/HomeRoutinePage'));
-const PlanningPage = lazy(() => import('@/pages/PlanningPage'));
-const VaultHealthPage = lazy(() => import('@/pages/VaultHealthPage'));
-const VaccinesPage = lazy(() => import('@/pages/VaccinesPage'));
-const FamilyHubExtrasPage = lazy(() => import('@/pages/FamilyHubExtrasPage'));
+const HealthHubPage = lazy(() => import('@/pages/HealthHubPage'));
 const SchoolPage = lazy(() => import('@/pages/SchoolPage'));
-const EmergencyPage = lazy(() => import('@/pages/EmergencyPage'));
 const LifestylePage = lazy(() => import('@/pages/LifestylePage'));
-const WhatsAppBotPage = lazy(() => import('@/pages/WhatsAppBotPage'));
-const MembersPage = lazy(() => import('@/pages/MembersPage'));
-const SettingsPage = lazy(() => import('@/pages/SettingsPage'));
+const SettingsHubPage = lazy(() => import('@/pages/SettingsHubPage'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -63,6 +56,16 @@ const ProtectedRoute = ({
   return fullScreen ? <>{content}</> : <AppLayout>{content}</AppLayout>;
 };
 
+// Redirecionamento inteligente de rotas antigas de /cofre?tab=...
+const LegacyVaultRedirect = () => {
+  const [searchParams] = useSearchParams();
+  const tab = searchParams.get('tab');
+  if (tab === 'fever') return <Navigate to="/saude?tab=febre" replace />;
+  if (tab === 'health') return <Navigate to="/saude?tab=timeline" replace />;
+  if (tab === 'maintenance') return <Navigate to="/patrimonio-casa?tab=garagem" replace />;
+  return <Navigate to="/patrimonio-casa?tab=cofre" replace />;
+};
+
 const PageLoader = () => (
   <div className="min-h-[50vh] flex items-center justify-center text-sm text-muted-foreground">
     Carregando...
@@ -78,37 +81,52 @@ export function App() {
             <Toaster />
             <Sonner richColors position="top-right" />
             <BrowserRouter>
-            <ScrollToTop />
-            <AuthProvider>
-              <SidebarProvider>
-                <Suspense fallback={<PageLoader />}>
-                  <Routes>
-                    <Route path="/login" element={<LoginPage />} />
-                    <Route path="/" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
-                    <Route path="/painel" element={<Navigate to="/?tablet=1" replace />} />
-                    <Route path="/financas" element={<ProtectedRoute requirePin><FinancePage /></ProtectedRoute>} />
-                    <Route path="/rateio" element={<ProtectedRoute requirePin><SplitsPage /></ProtectedRoute>} />
-                    <Route path="/cartoes" element={<ProtectedRoute requirePin><CardsPage /></ProtectedRoute>} />
-                    <Route path="/tarefas" element={<ProtectedRoute><TasksPage /></ProtectedRoute>} />
-                    <Route path="/projetos" element={<ProtectedRoute><ProjectsPage /></ProtectedRoute>} />
-                    <Route path="/calendario" element={<ProtectedRoute><CalendarPage /></ProtectedRoute>} />
-                    <Route path="/casa" element={<ProtectedRoute><HomeRoutinePage /></ProtectedRoute>} />
-                    <Route path="/escola" element={<ProtectedRoute><SchoolPage /></ProtectedRoute>} />
-                    <Route path="/emergencia" element={<ProtectedRoute><EmergencyPage /></ProtectedRoute>} />
-                    <Route path="/viagens-datas" element={<ProtectedRoute><LifestylePage /></ProtectedRoute>} />
-                    <Route path="/planejamento" element={<ProtectedRoute requirePin><PlanningPage /></ProtectedRoute>} />
-                    <Route path="/cofre" element={<ProtectedRoute requirePin><VaultHealthPage /></ProtectedRoute>} />
-                    <Route path="/vacinas" element={<ProtectedRoute><VaccinesPage /></ProtectedRoute>} />
-                    <Route path="/engajamento" element={<ProtectedRoute><FamilyHubExtrasPage /></ProtectedRoute>} />
-                    <Route path="/membros" element={<ProtectedRoute requirePin><MembersPage /></ProtectedRoute>} />
-                    <Route path="/whatsapp-bot" element={<ProtectedRoute><WhatsAppBotPage /></ProtectedRoute>} />
-                    <Route path="/configuracoes" element={<ProtectedRoute requirePin><SettingsPage /></ProtectedRoute>} />
-                    <Route path="*" element={<Navigate to="/" replace />} />
-                  </Routes>
-                </Suspense>
-              </SidebarProvider>
-            </AuthProvider>
-          </BrowserRouter>
+              <ScrollToTop />
+              <AuthProvider>
+                <SidebarProvider>
+                  <Suspense fallback={<PageLoader />}>
+                    <Routes>
+                      <Route path="/login" element={<LoginPage />} />
+
+                      {/* Dia a Dia */}
+                      <Route path="/" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
+                      <Route path="/painel" element={<Navigate to="/?tablet=1" replace />} />
+                      <Route path="/calendario" element={<ProtectedRoute><CalendarPage /></ProtectedRoute>} />
+
+                      {/* Casa */}
+                      <Route path="/casa" element={<ProtectedRoute><HomeRoutinePage /></ProtectedRoute>} />
+                      <Route path="/tarefas" element={<ProtectedRoute><TasksFamilyHubPage /></ProtectedRoute>} />
+                      <Route path="/patrimonio-casa" element={<ProtectedRoute><HomeAssetsHubPage /></ProtectedRoute>} />
+
+                      {/* Filhos & Saúde (sem bloqueio de PIN!) */}
+                      <Route path="/saude" element={<ProtectedRoute><HealthHubPage /></ProtectedRoute>} />
+                      <Route path="/escola" element={<ProtectedRoute><SchoolPage /></ProtectedRoute>} />
+                      <Route path="/viagens-datas" element={<ProtectedRoute><LifestylePage /></ProtectedRoute>} />
+
+                      {/* Financeiro (com PIN) */}
+                      <Route path="/financas" element={<ProtectedRoute requirePin><FinanceHubPage /></ProtectedRoute>} />
+                      <Route path="/planejamento" element={<ProtectedRoute requirePin><PlanningPage /></ProtectedRoute>} />
+
+                      {/* Configurações & Sistema (com PIN) */}
+                      <Route path="/configuracoes" element={<ProtectedRoute requirePin><SettingsHubPage /></ProtectedRoute>} />
+
+                      {/* Redirecionamentos de compatibilidade para links e favoritos antigos */}
+                      <Route path="/vacinas" element={<Navigate to="/saude?tab=vacinas" replace />} />
+                      <Route path="/emergencia" element={<Navigate to="/saude?tab=sos" replace />} />
+                      <Route path="/cofre" element={<LegacyVaultRedirect />} />
+                      <Route path="/cartoes" element={<Navigate to="/financas?tab=cartoes" replace />} />
+                      <Route path="/rateio" element={<Navigate to="/financas?tab=rateio" replace />} />
+                      <Route path="/projetos" element={<Navigate to="/patrimonio-casa?tab=projetos" replace />} />
+                      <Route path="/engajamento" element={<Navigate to="/tarefas?tab=engajamento" replace />} />
+                      <Route path="/membros" element={<Navigate to="/configuracoes?tab=membros" replace />} />
+                      <Route path="/whatsapp-bot" element={<Navigate to="/configuracoes?tab=whatsapp" replace />} />
+
+                      <Route path="*" element={<Navigate to="/" replace />} />
+                    </Routes>
+                  </Suspense>
+                </SidebarProvider>
+              </AuthProvider>
+            </BrowserRouter>
           </ConfirmProvider>
         </TooltipProvider>
       </ThemeProvider>

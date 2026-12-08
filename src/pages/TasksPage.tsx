@@ -20,7 +20,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 
 const TASK_CATEGORIES = ['Casa', 'Compras', 'Manutenção', 'Financeiro', 'Filhos', 'Pets', 'Saúde', 'Outros'];
 
-export default function TasksPage() {
+export default function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
@@ -148,18 +148,26 @@ export default function TasksPage() {
   };
 
   return (
-    <div className="min-h-screen">
-      <PageHeader
-        title="Tarefas da Casa & Família"
-        subtitle="Distribua afazeres, prazos e rotinas recorrentes entre os membros"
-        actions={
+    <div className={embedded ? '' : 'min-h-screen'}>
+      {!embedded ? (
+        <PageHeader
+          title="Tarefas da Casa & Família"
+          subtitle="Distribua afazeres, prazos e rotinas recorrentes entre os membros"
+          actions={
+            <Button size="sm" onClick={openNew} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
+              <Plus className="w-4 h-4" /> Nova Tarefa
+            </Button>
+          }
+        />
+      ) : (
+        <div className="flex justify-end mb-4">
           <Button size="sm" onClick={openNew} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
             <Plus className="w-4 h-4" /> Nova Tarefa
           </Button>
-        }
-      />
+        </div>
+      )}
 
-      <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-5">
+      <div className={embedded ? 'space-y-5' : 'max-w-7xl mx-auto p-4 sm:p-6 space-y-5'}>
         {/* Filtros */}
         <div className="flex flex-wrap items-center gap-3">
           <Select value={statusFilter} onValueChange={setStatusFilter}>
