@@ -6,6 +6,7 @@ import {
   Pill,
   Plus,
   Trash2,
+  Pencil,
   ShoppingCart,
   AlertTriangle,
   CheckCircle2,
@@ -26,6 +27,7 @@ import { api } from '@/lib/api';
 import { formatDateBR } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
+import { useConfirm } from '@/components/ConfirmDialog';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -34,10 +36,63 @@ import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 
-const MED_FORMS = ['Gotas / Líquido', 'Xarope / Suspensão', 'Comprimido / Cápsula', 'Spray Nasal', 'Pomada / Creme', 'Colírio / Otoscópico', 'Outros'];
+const MED_FORMS = [
+  'Xarope',
+  'Gotas',
+  'Suspensão Oral',
+  'Comprimido',
+  'Cápsula',
+  'Spray Nasal',
+  'Pomada / Creme',
+  'Colírio / Otoscópico',
+  'Solução / Ampola',
+  'Outros',
+];
+
+const LIQUID_MED_FORMS = new Set([
+  'Xarope',
+  'Gotas',
+  'Suspensão Oral',
+  'Spray Nasal',
+  'Colírio / Otoscópico',
+  'Solução / Ampola',
+]);
+
+const CONCENTRATION_UNITS = ['mg', 'g', 'mcg', 'UI'] as const;
+
+function formatConcentration(
+  value?: number | string | null,
+  unit?: string | null,
+  volume?: number | string | null
+): string {
+  if (value === null || value === undefined || value === '') return '';
+  const numVal = Number(value);
+  if (!Number.isFinite(numVal) || numVal <= 0) return '';
+  const u = (unit || 'mg').trim() || 'mg';
+  const numVol = volume !== null && volume !== undefined && volume !== '' ? Number(volume) : null;
+  if (numVol && Number.isFinite(numVol) && numVol > 0) {
+    return numVol === 1 ? `${numVal} ${u}/mL` : `${numVal} ${u} / ${numVol} mL`;
+  }
+  return `${numVal} ${u}`;
+}
+
+const EMPTY_MED_FORM = {
+  name: '',
+  active_ingredient: '',
+  form_type: 'Xarope',
+  concentration_value: '',
+  concentration_unit: 'mg',
+  concentration_volume: '1',
+  quantity_label: '',
+  expiry_date: '',
+  location_hint: 'Caixa de remédios',
+  for_who: 'Criança',
+  notes: '',
+};
 
 export function GrowthAndCabinetPanel({ onlyCabinet = false }: { onlyCabinet?: boolean } = {}) {
   const queryClient = useQueryClient();
+  const confirm = useConfirm();
 
   // Estados Curva de Crescimento
   const [selectedChild, setSelectedChild] = useState<string>('all');
@@ -54,16 +109,8 @@ export function GrowthAndCabinetPanel({ onlyCabinet = false }: { onlyCabinet?: b
 
   // Estados Farmacinha
   const [medOpen, setMedOpen] = useState(false);
-  const [medForm, setMedForm] = useState({
-    name: '',
-    active_ingredient: '',
-    form_type: 'Gotas / Líquido',
-    quantity_label: '',
-    expiry_date: '',
-    location_hint: 'Caixa de remédios',
-    for_who: 'Criança',
-    notes: '',
-  });
+  const [editingMedId, setEditingMedId] = useState<string | null>(null);
+  const [medForm, setMedForm] = useState(EMPTY_MED_FORM);
 
   const { data: profilesData } = useQuery({
     queryKey: ['vaccine-profiles'],
@@ -128,26 +175,57 @@ export function GrowthAndCabinetPanel({ onlyCabinet = false }: { onlyCabinet?: b
     onError: (err: any) => toast.error(err.message),
   });
 
-  const addMedMutation = useMutation({
-    mutationFn: () => api.post('/api/health/cabinet', medForm),
+  const saveMedMutation = useMutation({
+    mutationFn: () =>
+      editingMedId
+        ? api.put(`/api/health/cabinet/${editingMedId}`, medForm)
+        : api.post('/api/health/cabinet', medForm),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['medicine-cabinet'] });
       queryClient.invalidateQueries({ queryKey: ['health-dashboard-pulse'] });
-      toast.success('Medicamento salvo na Farmacinha!');
+      toast.success(editingMedId ? 'Medicamento atualizado na Farmacinha!' : 'Medicamento salvo na Farmacinha!');
       setMedOpen(false);
-      setMedForm({
-        name: '',
-        active_ingredient: '',
-        form_type: 'Gotas / Líquido',
-        quantity_label: '',
-        expiry_date: '',
-        location_hint: 'Caixa de remédios',
-        for_who: 'Criança',
-        notes: '',
-      });
+      setEditingMedId(null);
+      setMedForm(EMPTY_MED_FORM);
     },
     onError: (err: any) => toast.error(err.message),
   });
+
+  const openNewMedModal = () => {
+    setEditingMedId(null);
+    setMedForm(EMPTY_MED_FORM);
+    setMedOpen(true);
+  };
+
+  const openEditMedModal = (med: any) => {
+    setEditingMedId(med.id);
+    setMedForm({
+      name: med.name || '',
+      active_ingredient: med.active_ingredient || '',
+      form_type: med.form_type || 'Xarope',
+      concentration_value: med.concentration_value != null ? String(med.concentration_value) : '',
+      concentration_unit: med.concentration_unit || 'mg',
+      concentration_volume: med.concentration_volume != null ? String(med.concentration_volume) : '',
+      quantity_label: med.quantity_label || '',
+      expiry_date: med.expiry_date || '',
+      location_hint: med.location_hint || '',
+      for_who: med.for_who || 'Família',
+      notes: med.notes || '',
+    });
+    setMedOpen(true);
+  };
+
+  const handleFormTypeChange = (nextForm: string) => {
+    setMedForm((p) => {
+      let nextVol = p.concentration_volume;
+      if (LIQUID_MED_FORMS.has(nextForm) && !nextVol) {
+        nextVol = '1';
+      } else if (!LIQUID_MED_FORMS.has(nextForm) && nextVol === '1') {
+        nextVol = '';
+      }
+      return { ...p, form_type: nextForm, concentration_volume: nextVol };
+    });
+  };
 
   const toggleLowStockMutation = useMutation({
     mutationFn: ({ id, is_low_stock }: { id: string; is_low_stock: boolean }) =>
@@ -344,7 +422,7 @@ export function GrowthAndCabinetPanel({ onlyCabinet = false }: { onlyCabinet?: b
           </div>
           <Button
             size="sm"
-            onClick={() => setMedOpen(true)}
+            onClick={openNewMedModal}
             className="h-8 text-xs bg-rose-600 hover:bg-rose-700 text-white gap-1.5 font-bold self-start sm:self-auto"
           >
             <Plus className="w-3.5 h-3.5" /> Adicionar Remédio
@@ -362,6 +440,7 @@ export function GrowthAndCabinetPanel({ onlyCabinet = false }: { onlyCabinet?: b
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {cabinetItems.map((med) => {
                 const exp = getExpiryInfo(med.expiry_date);
+                const concLabel = formatConcentration(med.concentration_value, med.concentration_unit, med.concentration_volume);
                 return (
                   <div
                     key={med.id}
@@ -373,10 +452,22 @@ export function GrowthAndCabinetPanel({ onlyCabinet = false }: { onlyCabinet?: b
                   >
                     <div className="space-y-1.5">
                       <div className="flex items-start justify-between gap-2">
-                        <div>
+                        <div className="space-y-1 min-w-0">
                           <p className="text-sm font-extrabold leading-tight">{med.name}</p>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {med.form_type && (
+                              <Badge variant="secondary" className="text-[10px] font-semibold px-1.5 py-0">
+                                {med.form_type}
+                              </Badge>
+                            )}
+                            {concLabel && (
+                              <Badge className="text-[10px] font-bold px-1.5 py-0 bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/25 hover:bg-rose-500/15">
+                                {concLabel}
+                              </Badge>
+                            )}
+                          </div>
                           <p className="text-[11px] text-muted-foreground">
-                            {med.form_type}{med.quantity_label ? ` • ${med.quantity_label}` : ''} • {med.for_who}
+                            {med.quantity_label ? `${med.quantity_label} • ` : ''}{med.for_who}
                           </p>
                         </div>
                         <Badge
@@ -427,8 +518,26 @@ export function GrowthAndCabinetPanel({ onlyCabinet = false }: { onlyCabinet?: b
                         <Button
                           size="icon"
                           variant="ghost"
+                          className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                          title="Editar medicamento"
+                          onClick={() => openEditMedModal(med)}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
                           className="h-7 w-7 text-destructive"
-                          onClick={() => deleteMedMutation.mutate(med.id)}
+                          title="Remover da Farmacinha"
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: 'Remover da Farmacinha?',
+                              description: `Deseja excluir "${med.name}" do estoque de medicamentos?`,
+                              confirmText: 'Excluir',
+                              variant: 'destructive',
+                            });
+                            if (ok) deleteMedMutation.mutate(med.id);
+                          }}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </Button>
@@ -519,31 +628,112 @@ export function GrowthAndCabinetPanel({ onlyCabinet = false }: { onlyCabinet?: b
         </DialogContent>
       </Dialog>
 
-      {/* Modal Novo Remédio */}
-      <Dialog open={medOpen} onOpenChange={setMedOpen}>
-        <DialogContent className="max-w-md">
+      {/* Modal Novo / Editar Remédio */}
+      <Dialog
+        open={medOpen}
+        onOpenChange={(open) => {
+          setMedOpen(open);
+          if (!open) setEditingMedId(null);
+        }}
+      >
+        <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>Adicionar à Farmacinha de Casa</DialogTitle>
+            <DialogTitle>
+              {editingMedId ? 'Editar Medicamento da Farmacinha' : 'Adicionar à Farmacinha de Casa'}
+            </DialogTitle>
           </DialogHeader>
-          <div className="space-y-3 py-1">
-            <div className="space-y-1">
-              <Label>Nome do Medicamento *</Label>
-              <Input
-                value={medForm.name}
-                onChange={(e) => setMedForm((p) => ({ ...p, name: e.target.value }))}
-                placeholder="Ex: Dipirona Gotas 500mg/mL, Soro Fisiológico..."
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-3.5 py-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <Label>Formato</Label>
-                <Select value={medForm.form_type} onValueChange={(v) => setMedForm((p) => ({ ...p, form_type: v }))}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                <Label>Nome *</Label>
+                <Input
+                  value={medForm.name}
+                  onChange={(e) => setMedForm((p) => ({ ...p, name: e.target.value }))}
+                  placeholder="Ex: Dipirona, Paracetamol..."
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>Apresentação *</Label>
+                <Select value={medForm.form_type} onValueChange={handleFormTypeChange}>
+                  <SelectTrigger><SelectValue placeholder="Selecione..." /></SelectTrigger>
                   <SelectContent>
                     {MED_FORMS.map((f) => <SelectItem key={f} value={f}>{f}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>
+            </div>
+
+            {/* Concentração estruturada */}
+            <div className="p-3 rounded-xl border bg-muted/30 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-xs font-bold">Concentração</Label>
+                {formatConcentration(
+                  medForm.concentration_value,
+                  medForm.concentration_unit,
+                  medForm.concentration_volume
+                ) && (
+                  <Badge className="text-[11px] font-bold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">
+                    {medForm.name.trim() ? `${medForm.name.trim()} • ` : ''}
+                    {medForm.form_type} •{' '}
+                    {formatConcentration(
+                      medForm.concentration_value,
+                      medForm.concentration_unit,
+                      medForm.concentration_volume
+                    )}
+                  </Badge>
+                )}
+              </div>
+              <div className="grid grid-cols-[1fr_92px_auto_1fr] items-end gap-2">
+                <div className="space-y-1">
+                  <Label className="text-[11px] text-muted-foreground">Quantidade</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={medForm.concentration_value}
+                    onChange={(e) => setMedForm((p) => ({ ...p, concentration_value: e.target.value }))}
+                    placeholder="Ex: 50"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px] text-muted-foreground">Medida</Label>
+                  <Select
+                    value={medForm.concentration_unit}
+                    onValueChange={(v) => setMedForm((p) => ({ ...p, concentration_unit: v }))}
+                  >
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {CONCENTRATION_UNITS.map((u) => (
+                        <SelectItem key={u} value={u}>{u}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="pb-2 text-sm font-bold text-muted-foreground select-none">/</div>
+                <div className="space-y-1">
+                  <Label className="text-[11px] text-muted-foreground">Volume da dose (mL)</Label>
+                  <div className="relative">
+                    <Input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={medForm.concentration_volume}
+                      onChange={(e) => setMedForm((p) => ({ ...p, concentration_volume: e.target.value }))}
+                      placeholder={LIQUID_MED_FORMS.has(medForm.form_type) ? 'Ex: 1 ou 5' : 'Opcional'}
+                      className="pr-9"
+                    />
+                    <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-muted-foreground pointer-events-none">
+                      mL
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <p className="text-[10px] text-muted-foreground">
+                Ex.: <strong>50 mg / 1 mL</strong> (xarope/gotas), <strong>250 mg / 5 mL</strong> (suspensão) ou deixe o volume em branco para comprimidos (ex.: <strong>500 mg</strong>).
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
                 <Label>Validade</Label>
                 <Input
@@ -568,14 +758,14 @@ export function GrowthAndCabinetPanel({ onlyCabinet = false }: { onlyCabinet?: b
                   placeholder="Ex: 1 frasco cheio"
                 />
               </div>
-            </div>
-            <div className="space-y-1">
-              <Label>Onde fica guardado</Label>
-              <Input
-                value={medForm.location_hint}
-                onChange={(e) => setMedForm((p) => ({ ...p, location_hint: e.target.value }))}
-                placeholder="Ex: Caixa no armário do banheiro"
-              />
+              <div className="space-y-1">
+                <Label>Onde fica guardado</Label>
+                <Input
+                  value={medForm.location_hint}
+                  onChange={(e) => setMedForm((p) => ({ ...p, location_hint: e.target.value }))}
+                  placeholder="Ex: Caixa no armário"
+                />
+              </div>
             </div>
             <div className="space-y-1">
               <Label>Posologia / Observação</Label>
@@ -589,11 +779,11 @@ export function GrowthAndCabinetPanel({ onlyCabinet = false }: { onlyCabinet?: b
           <DialogFooter>
             <Button variant="outline" onClick={() => setMedOpen(false)}>Cancelar</Button>
             <Button
-              onClick={() => addMedMutation.mutate()}
-              disabled={!medForm.name.trim() || addMedMutation.isPending}
+              onClick={() => saveMedMutation.mutate()}
+              disabled={!medForm.name.trim() || saveMedMutation.isPending}
               className="bg-rose-600 hover:bg-rose-700 text-white font-bold"
             >
-              Guardar na Farmacinha
+              {editingMedId ? 'Salvar Alterações' : 'Guardar na Farmacinha'}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -91,7 +91,7 @@ Schema consolidado mantido em [supabase/schema.sql](../supabase/schema.sql).
 | Tabela / Coluna | Finalidade |
 | :--- | :--- |
 | `child_growth_logs` | Curva de crescimento infantil (peso kg, altura cm, perímetro cefálico cm e cálculo de IMC) vinculada opcionalmente a `vaccine_profiles`. |
-| `medicine_cabinet` | Farmacinha de Casa com controle de formato, quantidade, data de validade (`expiry_date`), localização, estoque baixo (`is_low_stock`) e envio em 1 clique para a Lista de Compras. |
+| `medicine_cabinet` | Farmacinha de Casa com nome, apresentação (`form_type`), concentração estruturada (`concentration_value`, `concentration_unit` em `mg`/`g`/`mcg`/`UI`, `concentration_volume` mL), quantidade, validade (`expiry_date`), localização, estoque baixo (`is_low_stock`) e envio em 1 clique para a Lista de Compras. |
 | `health_reimbursements` | Controle de reembolsos médicos junto ao plano de saúde/convênio (`submitted` → `in_review` → `approved` → `paid`/`denied`) com lançamento automático de receita em `transactions` ao receber. |
 | `annual_provisions` | Provisão de contas anuais previsíveis (IPVA, IPTU, seguro, material escolar) com cálculo automático da cota mensal (`estimated_amount / 12`) e acompanhamento do valor reservado. |
 | `pantry_staples` | Itens fixos da casa para reposição em 1 toque direto na Lista de Compras (`shopping_items`). |

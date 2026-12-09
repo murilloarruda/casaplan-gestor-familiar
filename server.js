@@ -5372,6 +5372,33 @@ app.post('/api/health/sync-child-profile', authenticate, async (req, res) => {
 });
 
 // 23.2 Farmacinha de Casa (Estoque & Validade de Remédios)
+function formatCabinetConcentration(val, unit, vol) {
+  if (val === null || val === undefined || val === '') return '';
+  const v = Number(val);
+  if (!Number.isFinite(v) || v <= 0) return '';
+  const u = String(unit || 'mg').trim() || 'mg';
+  const volNum = vol !== null && vol !== undefined && vol !== '' ? Number(vol) : null;
+  if (volNum && Number.isFinite(volNum) && volNum > 0) {
+    return volNum === 1 ? `${v} ${u}/mL` : `${v} ${u} / ${volNum} mL`;
+  }
+  return `${v} ${u}`;
+}
+
+function parseCabinetConcentration(body) {
+  const rawVal = body.concentration_value;
+  const concVal = rawVal !== null && rawVal !== undefined && rawVal !== '' && Number.isFinite(Number(rawVal)) && Number(rawVal) > 0
+    ? Number(rawVal)
+    : null;
+  const concUnit = concVal !== null
+    ? (String(body.concentration_unit || 'mg').trim().slice(0, 16) || 'mg')
+    : null;
+  const rawVol = body.concentration_volume;
+  const concVol = concVal !== null && rawVol !== null && rawVol !== undefined && rawVol !== '' && Number.isFinite(Number(rawVol)) && Number(rawVol) > 0
+    ? Number(rawVol)
+    : null;
+  return { concVal, concUnit, concVol };
+}
+
 app.get('/api/health/cabinet', authenticate, async (_req, res) => {
   try {
     const [items] = await pool.query(
@@ -5380,6 +5407,9 @@ app.get('/api/health/cabinet', authenticate, async (_req, res) => {
     res.json({
       items: items.map((i) => ({
         ...i,
+        concentration_value: i.concentration_value != null ? Number(i.concentration_value) : null,
+        concentration_unit: i.concentration_unit || null,
+        concentration_volume: i.concentration_volume != null ? Number(i.concentration_volume) : null,
         expiry_date: i.expiry_date ? String(i.expiry_date).slice(0, 10) : null,
         is_low_stock: Boolean(i.is_low_stock),
       })),
@@ -5392,17 +5422,53 @@ app.get('/api/health/cabinet', authenticate, async (_req, res) => {
 app.post('/api/health/cabinet', authenticate, async (req, res) => {
   try {
     const {
-      name, active_ingredient = null, form_type = 'Gotas / Líquido', quantity_label = null,
+      name, active_ingredient = null, form_type = 'Xarope', quantity_label = null,
       expiry_date = null, location_hint = null, for_who = 'Família', is_low_stock = false, notes = null,
     } = req.body;
     if (!name?.trim()) return res.status(400).json({ error: 'Informe o nome do medicamento.' });
+    const { concVal, concUnit, concVol } = parseCabinetConcentration(req.body);
     const id = uuid();
     await pool.query(
-      `INSERT INTO medicine_cabinet (id, name, active_ingredient, form_type, quantity_label, expiry_date, location_hint, for_who, is_low_stock, notes, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, name.trim(), active_ingredient?.trim() || null, form_type, quantity_label?.trim() || null, normDateOnly(expiry_date), location_hint?.trim() || null, for_who, is_low_stock ? 1 : 0, notes?.trim() || null, req.userId]
+      `INSERT INTO medicine_cabinet (id, name, active_ingredient, form_type, concentration_value, concentration_unit, concentration_volume, quantity_label, expiry_date, location_hint, for_who, is_low_stock, notes, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, name.trim(), active_ingredient?.trim() || null, form_type, concVal, concUnit, concVol, quantity_label?.trim() || null, normDateOnly(expiry_date), location_hint?.trim() || null, for_who, is_low_stock ? 1 : 0, notes?.trim() || null, req.userId]
     );
     res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/health/cabinet/:id', authenticate, async (req, res) => {
+  try {
+    const {
+      name, active_ingredient = null, form_type = 'Xarope', quantity_label = null,
+      expiry_date = null, location_hint = null, for_who = 'Família', notes = null,
+    } = req.body;
+    if (!name?.trim()) return res.status(400).json({ error: 'Informe o nome do medicamento.' });
+    const { concVal, concUnit, concVol } = parseCabinetConcentration(req.body);
+    await pool.query(
+      `UPDATE medicine_cabinet
+       SET name = ?, active_ingredient = ?, form_type = ?,
+           concentration_value = ?, concentration_unit = ?, concentration_volume = ?,
+           quantity_label = ?, expiry_date = ?, location_hint = ?, for_who = ?, notes = ?
+       WHERE id = ?`,
+      [
+        name.trim(),
+        active_ingredient?.trim() || null,
+        form_type,
+        concVal,
+        concUnit,
+        concVol,
+        quantity_label?.trim() || null,
+        normDateOnly(expiry_date),
+        location_hint?.trim() || null,
+        for_who,
+        notes?.trim() || null,
+        req.params.id,
+      ]
+    );
+    res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -5434,9 +5500,11 @@ app.post('/api/health/cabinet/:id/to-shopping', authenticate, async (req, res) =
   try {
     const [[med]] = await pool.query(`SELECT * FROM medicine_cabinet WHERE id = ?`, [req.params.id]);
     if (!med) return res.status(404).json({ error: 'Medicamento não encontrado.' });
+    const concLabel = formatCabinetConcentration(med.concentration_value, med.concentration_unit, med.concentration_volume);
+    const shoppingName = `${med.name}${concLabel ? ` ${concLabel}` : ''}${med.form_type ? ` (${med.form_type})` : ''}`;
     await pool.query(
       `INSERT INTO shopping_items (id, name, quantity, category, added_by) VALUES (?, ?, '1 un', 'Farmácia', ?)`,
-      [uuid(), `${med.name}${med.form_type ? ` (${med.form_type})` : ''}`, req.userId]
+      [uuid(), shoppingName, req.userId]
     );
     await pool.query(`UPDATE medicine_cabinet SET is_low_stock = 1 WHERE id = ?`, [med.id]);
     res.status(201).json({ ok: true });

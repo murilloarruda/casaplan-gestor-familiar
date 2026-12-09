@@ -15,7 +15,7 @@ netstat -ano | findstr ":3306 " | findstr "LISTENING" >nul
 if %errorlevel% neq 0 (
     echo [1/4] MySQL nao detectado na porta 3306. Tentando iniciar XAMPP MySQL...
     if exist "C:\xampp\mysql\bin\mysqld.exe" (
-        start "" /min "C:\xampp\mysql\bin\mysqld.exe" --defaults-file="C:\xampp\mysql\bin\my.ini"
+        powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath 'C:\xampp\mysql\bin\mysqld.exe' -ArgumentList '--defaults-file=C:\xampp\mysql\bin\my.ini' -WindowStyle Hidden"
         timeout /t 4 /nobreak >nul
     ) else (
         echo [AVISO] XAMPP nao encontrado em C:\xampp. Certifique-se de que seu MySQL local esta rodando!

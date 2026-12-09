@@ -2569,7 +2569,10 @@ export default function VaccinesPage({
                 )}
               </div>
 
-              {/* 5. CARD INTELIGENTE DE PRÓXIMA DOSE / REFORÇO */}
+              {/* 5. CARD INTELIGENTE DE PRÓXIMA DOSE / REFORÇO (exibido apenas se a vacina tiver mais de 1 dose / reforço ou for personalizada) */}
+              {((selectedCatalogEntry && (selectedCatalogEntry.doses.length > 1 || nextDoseSuggestion.hasNext)) ||
+                doseForm.catalog_id === CUSTOM_VACCINE_ID ||
+                Boolean(doseForm.next_due_date)) && (
               <div className="space-y-2 sm:col-span-2 p-3.5 rounded-xl bg-violet-500/[0.06] border border-violet-500/25">
                 <div className="flex items-center justify-between gap-2">
                   <Label className="text-xs font-extrabold text-violet-900 dark:text-violet-200 flex items-center gap-1.5">
@@ -2665,10 +2668,11 @@ export default function VaccinesPage({
                 </div>
                 {doseForm.next_due_date && (
                   <p className="text-[10.5px] text-teal-700 dark:text-teal-400 font-semibold">
-                    ✓ Ao salvar, esta próxima dose aparecerá automaticamente na agenda de vacinas pendentes/futuras em /vacinas.
+                    ✓ Ao salvar, esta próxima dose aparecerá automaticamente na agenda de vacinas pendentes/futuras.
                   </p>
                 )}
               </div>
+              )}
 
               {/* 6. LOTE E FABRICANTE */}
               <div className="space-y-1.5">
