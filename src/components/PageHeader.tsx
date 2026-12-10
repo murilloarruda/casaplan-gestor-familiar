@@ -17,6 +17,8 @@ import {
   ShieldCheck,
   Syringe,
   HeartPulse,
+  Pill,
+  Car,
   Plane,
   Trophy,
   CalendarDays,
@@ -45,7 +47,7 @@ function getRouteVisualMeta(pathname: string): RouteVisualMeta {
   if (pathname.startsWith('/financas')) {
     return {
       icon: Wallet,
-      category: 'Financeiro',
+      category: 'Financeiro & Documentos',
       iconBg: 'bg-emerald-500/15',
       iconText: 'text-emerald-700 dark:text-emerald-300',
       pillClass: 'bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 border-emerald-500/25',
@@ -54,7 +56,7 @@ function getRouteVisualMeta(pathname: string): RouteVisualMeta {
   if (pathname.startsWith('/rateio')) {
     return {
       icon: Scale,
-      category: 'Financeiro',
+      category: 'Financeiro & Documentos',
       iconBg: 'bg-indigo-500/15',
       iconText: 'text-indigo-700 dark:text-indigo-300',
       pillClass: 'bg-indigo-500/10 text-indigo-800 dark:text-indigo-300 border-indigo-500/25',
@@ -63,7 +65,7 @@ function getRouteVisualMeta(pathname: string): RouteVisualMeta {
   if (pathname.startsWith('/cartoes')) {
     return {
       icon: CreditCard,
-      category: 'Financeiro',
+      category: 'Financeiro & Documentos',
       iconBg: 'bg-amber-500/15',
       iconText: 'text-amber-700 dark:text-amber-300',
       pillClass: 'bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/25',
@@ -72,16 +74,34 @@ function getRouteVisualMeta(pathname: string): RouteVisualMeta {
   if (pathname.startsWith('/planejamento')) {
     return {
       icon: PiggyBank,
-      category: 'Planejamento',
+      category: 'Financeiro & Documentos',
       iconBg: 'bg-cyan-500/15',
       iconText: 'text-cyan-700 dark:text-cyan-300',
       pillClass: 'bg-cyan-500/10 text-cyan-800 dark:text-cyan-300 border-cyan-500/25',
     };
   }
-  if (pathname.startsWith('/casa')) {
+  if (pathname.startsWith('/cofre')) {
+    return {
+      icon: ShieldCheck,
+      category: 'Financeiro & Documentos',
+      iconBg: 'bg-teal-500/15',
+      iconText: 'text-teal-700 dark:text-teal-300',
+      pillClass: 'bg-teal-500/10 text-teal-800 dark:text-teal-300 border-teal-500/25',
+    };
+  }
+  if (pathname.startsWith('/casa-veiculos') || pathname.startsWith('/patrimonio-casa')) {
+    return {
+      icon: Car,
+      category: 'Casa & Manutenção',
+      iconBg: 'bg-amber-500/15',
+      iconText: 'text-amber-700 dark:text-amber-300',
+      pillClass: 'bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/25',
+    };
+  }
+  if (pathname === '/casa' || pathname.startsWith('/casa/')) {
     return {
       icon: ShoppingCart,
-      category: 'Casa & Rotina',
+      category: 'Casa & Manutenção',
       iconBg: 'bg-orange-500/15',
       iconText: 'text-orange-700 dark:text-orange-300',
       pillClass: 'bg-orange-500/10 text-orange-800 dark:text-orange-300 border-orange-500/25',
@@ -90,7 +110,7 @@ function getRouteVisualMeta(pathname: string): RouteVisualMeta {
   if (pathname.startsWith('/tarefas')) {
     return {
       icon: CheckSquare,
-      category: 'Casa & Rotina',
+      category: 'Dia a Dia',
       iconBg: 'bg-sky-500/15',
       iconText: 'text-sky-700 dark:text-sky-300',
       pillClass: 'bg-sky-500/10 text-sky-800 dark:text-sky-300 border-sky-500/25',
@@ -99,7 +119,7 @@ function getRouteVisualMeta(pathname: string): RouteVisualMeta {
   if (pathname.startsWith('/escola')) {
     return {
       icon: GraduationCap,
-      category: 'Escola',
+      category: 'Família & Rotina',
       iconBg: 'bg-violet-500/15',
       iconText: 'text-violet-700 dark:text-violet-300',
       pillClass: 'bg-violet-500/10 text-violet-800 dark:text-violet-300 border-violet-500/25',
@@ -108,34 +128,34 @@ function getRouteVisualMeta(pathname: string): RouteVisualMeta {
   if (pathname.startsWith('/projetos')) {
     return {
       icon: FolderKanban,
-      category: 'Casa & Obras',
+      category: 'Casa & Manutenção',
       iconBg: 'bg-fuchsia-500/15',
       iconText: 'text-fuchsia-700 dark:text-fuchsia-300',
       pillClass: 'bg-fuchsia-500/10 text-fuchsia-800 dark:text-fuchsia-300 border-fuchsia-500/25',
     };
   }
-  if (pathname.startsWith('/saude') || pathname.startsWith('/vacinas')) {
+  if (pathname.startsWith('/farmacinha-sos')) {
     return {
-      icon: HeartPulse,
-      category: 'Filhos & Saúde',
+      icon: Pill,
+      category: 'Saúde',
       iconBg: 'bg-rose-500/15',
       iconText: 'text-rose-700 dark:text-rose-300',
       pillClass: 'bg-rose-500/10 text-rose-800 dark:text-rose-300 border-rose-500/25',
     };
   }
-  if (pathname.startsWith('/patrimonio-casa') || pathname.startsWith('/cofre')) {
+  if (pathname.startsWith('/saude') || pathname.startsWith('/vacinas')) {
     return {
-      icon: ShieldCheck,
-      category: 'Casa',
-      iconBg: 'bg-teal-500/15',
-      iconText: 'text-teal-700 dark:text-teal-300',
-      pillClass: 'bg-teal-500/10 text-teal-800 dark:text-teal-300 border-teal-500/25',
+      icon: HeartPulse,
+      category: 'Saúde',
+      iconBg: 'bg-rose-500/15',
+      iconText: 'text-rose-700 dark:text-rose-300',
+      pillClass: 'bg-rose-500/10 text-rose-800 dark:text-rose-300 border-rose-500/25',
     };
   }
   if (pathname.startsWith('/viagens-datas')) {
     return {
       icon: Plane,
-      category: 'Família',
+      category: 'Família & Rotina',
       iconBg: 'bg-pink-500/15',
       iconText: 'text-pink-700 dark:text-pink-300',
       pillClass: 'bg-pink-500/10 text-pink-800 dark:text-pink-300 border-pink-500/25',
@@ -221,7 +241,7 @@ export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
   const isDashboard = location.pathname === '/';
   const isEmergency =
     location.pathname.startsWith('/emergencia') ||
-    (location.pathname.startsWith('/saude') && location.search.includes('tab=sos'));
+    (location.pathname.startsWith('/farmacinha-sos') && location.search.includes('tab=sos'));
 
   return (
     <>
@@ -294,7 +314,7 @@ export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
 
             {!isEmergency && !isDashboard && (
               <Link
-                to="/saude?tab=sos"
+                to="/farmacinha-sos?tab=sos"
                 title="Cartão S.O.S. de Emergência da Casa"
                 className="inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-2xs transition-all shrink-0 active:scale-95"
               >

@@ -17,10 +17,13 @@ import {
   ArrowRight,
   Check,
   X,
+  Plus,
+  StickyNote,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatCurrency } from '@/lib/format';
 import { useAuth } from '@/hooks/useAuth';
+import { useAppSidebar } from '@/contexts/SidebarContext';
 import { toast } from 'sonner';
 import { FocusRoomModal, playGentleChime } from '@/components/FocusRoomModal';
 import { Card, CardContent } from '@/components/ui/card';
@@ -123,6 +126,7 @@ function parseMysqlLocal(dtStr: string): Date {
 
 export function GuidedPeaceBar() {
   const { isAdmin } = useAuth();
+  const { isPrivacyMode } = useAppSidebar();
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const chimedCyclesRef = useRef<Set<string>>(new Set());
@@ -133,7 +137,9 @@ export function GuidedPeaceBar() {
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [editingLimit, setEditingLimit] = useState(false);
   const [limitInput, setLimitInput] = useState('');
-  const [tick, setTick] = useState(0);
+  const [quickBarMode, setQuickBarMode] = useState<'shop' | 'note'>('shop');
+  const [quickBarText, setQuickBarText] = useState('');
+  const [, setTick] = useState(0);
 
   const todayKey = `casaplan_defrost_${new Date().toISOString().slice(0, 10)}`;
   const [defrostDismissed, setDefrostDismissed] = useState(
@@ -143,7 +149,31 @@ export function GuidedPeaceBar() {
   // Atualiza contador de minutos da máquina localmente a cada 20s
   useEffect(() => {
     const t = setInterval(() => setTick((x) => x + 1), 20_000);
-    return () => clearInterval(t);
+    const quickKitchenMutation = useMutation({
+    mutationFn: async () => {
+      const text = quickBarText.trim();
+      if (!text) return;
+      if (quickBarMode === 'shop') {
+        await api.post('/api/shopping', { name: text, quantity: '1 un', category: 'Mercado' });
+      } else {
+        await api.post('/api/notes', { content: text, color: '#fef08a' });
+      }
+    },
+    onSuccess: () => {
+      if (quickBarMode === 'shop') {
+        queryClient.invalidateQueries({ queryKey: ['shopping'] });
+        toast.success(`🛒 "${quickBarText.trim()}" adicionado à Lista de Mercado!`);
+      } else {
+        queryClient.invalidateQueries({ queryKey: ['notes'] });
+        toast.success('📌 Recado fixado no Mural da Família!');
+      }
+      setQuickBarText('');
+    },
+    onError: (err: any) => toast.error(err.message),
+  });
+
+  // 4. DOIS CARTÕES VISUAIS DE PAZ EM CASA: Semáforo Semanal (com Modo Visitas) + Anotação Direta de Bancada
+  return () => clearInterval(t);
   }, []);
 
   const { data: hub } = useQuery({
@@ -252,6 +282,30 @@ export function GuidedPeaceBar() {
   const tomBringItems = tomSchedule.filter((s) => s.bring_items && s.bring_items.trim().length > 0);
   const hasTomorrowAlerts = tomBringItems.length > 0 || tomAssignments.length > 0;
 
+  const quickKitchenMutation = useMutation({
+    mutationFn: async () => {
+      const text = quickBarText.trim();
+      if (!text) return;
+      if (quickBarMode === 'shop') {
+        await api.post('/api/shopping', { name: text, quantity: '1 un', category: 'Mercado' });
+      } else {
+        await api.post('/api/notes', { content: text, color: '#fef08a' });
+      }
+    },
+    onSuccess: () => {
+      if (quickBarMode === 'shop') {
+        queryClient.invalidateQueries({ queryKey: ['shopping'] });
+        toast.success(`🛒 "${quickBarText.trim()}" adicionado à Lista de Mercado!`);
+      } else {
+        queryClient.invalidateQueries({ queryKey: ['notes'] });
+        toast.success('📌 Recado fixado no Mural da Família!');
+      }
+      setQuickBarText('');
+    },
+    onError: (err: any) => toast.error(err.message),
+  });
+
+  // 4. DOIS CARTÕES VISUAIS DE PAZ EM CASA: Semáforo Semanal (com Modo Visitas) + Anotação Direta de Bancada
   return (
     <div className="space-y-3.5">
       {/* Input invisível para câmera de Papel Médico em 1 toque */}
@@ -274,7 +328,31 @@ export function GuidedPeaceBar() {
           minute: '2-digit',
         });
 
-        return (
+        const quickKitchenMutation = useMutation({
+    mutationFn: async () => {
+      const text = quickBarText.trim();
+      if (!text) return;
+      if (quickBarMode === 'shop') {
+        await api.post('/api/shopping', { name: text, quantity: '1 un', category: 'Mercado' });
+      } else {
+        await api.post('/api/notes', { content: text, color: '#fef08a' });
+      }
+    },
+    onSuccess: () => {
+      if (quickBarMode === 'shop') {
+        queryClient.invalidateQueries({ queryKey: ['shopping'] });
+        toast.success(`🛒 "${quickBarText.trim()}" adicionado à Lista de Mercado!`);
+      } else {
+        queryClient.invalidateQueries({ queryKey: ['notes'] });
+        toast.success('📌 Recado fixado no Mural da Família!');
+      }
+      setQuickBarText('');
+    },
+    onError: (err: any) => toast.error(err.message),
+  });
+
+  // 4. DOIS CARTÕES VISUAIS DE PAZ EM CASA: Semáforo Semanal (com Modo Visitas) + Anotação Direta de Bancada
+  return (
           <div
             key={cycle.id}
             className={`rounded-2xl border-2 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all ${
@@ -467,7 +545,7 @@ export function GuidedPeaceBar() {
                     <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
                       Semáforo da Semana (Extras & Mercado)
                     </p>
-                    {isAdmin && !editingLimit && (
+                    {isAdmin && !editingLimit && !isPrivacyMode && (
                       <button
                         type="button"
                         onClick={() => {
@@ -482,7 +560,20 @@ export function GuidedPeaceBar() {
                     )}
                   </div>
 
-                  {editingLimit ? (
+                  {isPrivacyMode ? (
+                    <div className="space-y-1">
+                      <p className="text-base sm:text-lg font-extrabold leading-tight">
+                        {sem.trafficLight === 'green'
+                          ? 'Semana tranquila dentro do previsto'
+                          : sem.trafficLight === 'yellow'
+                            ? 'Ritmo moderado nos extras da semana'
+                            : 'Segurar delivery e extras nesta semana'}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Modo Visitas ativo • valores em R$ ocultos no Painel
+                      </p>
+                    </div>
+                  ) : editingLimit ? (
                     <div className="flex items-center gap-2 pt-0.5">
                       <Input
                         type="number"
@@ -543,67 +634,67 @@ export function GuidedPeaceBar() {
           </Card>
         )}
 
-        {/* Checklist da Noite Anterior: Preparar Amanhã da Filha */}
-        <Card
-          className={`border shadow-xs transition-colors ${
-            isEvening && hasTomorrowAlerts
-              ? 'border-indigo-500/40 bg-indigo-500/5'
-              : ''
-          }`}
-        >
-          <CardContent className="p-4 flex flex-col justify-between h-full gap-2">
+        {/* Balcão Rápido da Cozinha: Adicionar ao Mercado ou Fixar Recado sem sair do Painel */}
+        <Card className="border shadow-xs">
+          <CardContent className="p-4 flex flex-col justify-between h-full gap-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Moon className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                  Preparar Amanhã (Escola & Mochila)
-                </p>
+              <div className="inline-flex items-center rounded-xl border bg-muted/40 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setQuickBarMode('shop')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                    quickBarMode === 'shop'
+                      ? 'bg-card text-orange-700 dark:text-orange-300 shadow-2xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <ShoppingCart className="w-3.5 h-3.5" /> + Faltou em Casa
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickBarMode('note')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                    quickBarMode === 'note'
+                      ? 'bg-card text-amber-700 dark:text-amber-300 shadow-2xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <StickyNote className="w-3.5 h-3.5" /> + Recado Rápido
+                </button>
               </div>
               <Link
-                to="/escola"
-                className="text-xs text-teal-600 hover:underline inline-flex items-center gap-1 font-medium"
+                to={quickBarMode === 'shop' ? '/casa' : '/tarefas?tab=recados'}
+                className="text-xs text-teal-600 hover:underline inline-flex items-center gap-1 font-bold"
               >
-                Ver Escola <ArrowRight className="w-3 h-3" />
+                Abrir <ArrowRight className="w-3 h-3" />
               </Link>
             </div>
 
-            {tomSchedule.length === 0 && tomAssignments.length === 0 ? (
-              <p className="text-xs text-muted-foreground py-1">
-                Nenhuma aula com item especial ou entrega escolar pendente para amanhã. Mochila tranquila! ✨
-              </p>
-            ) : (
-              <div className="space-y-1.5 pt-0.5">
-                {tomBringItems.map((s) => (
-                  <div
-                    key={s.id}
-                    className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20"
-                  >
-                    <span className="font-semibold flex items-center gap-1.5 truncate">
-                      <Backpack className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                      {s.student_name} ({s.subject}): <strong>Levar {s.bring_items}</strong>
-                    </span>
-                  </div>
-                ))}
-                {tomAssignments.slice(0, 2).map((a) => (
-                  <div
-                    key={a.id}
-                    className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/20"
-                  >
-                    <span className="font-semibold truncate">
-                      📚 {a.student_name}: {a.title}
-                    </span>
-                    <Badge variant="outline" className="text-[10px] shrink-0">
-                      Entrega {a.due_date.split('-').reverse().slice(0, 2).join('/')}
-                    </Badge>
-                  </div>
-                ))}
-                {tomBringItems.length === 0 && tomAssignments.length === 0 && tomSchedule.length > 0 && (
-                  <p className="text-xs text-muted-foreground">
-                    Amanhã tem {tomSchedule.map((s) => s.subject).slice(0, 4).join(', ')} — nenhum material extra exigido.
-                  </p>
-                )}
-              </div>
-            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (quickBarText.trim()) quickKitchenMutation.mutate();
+              }}
+              className="flex items-center gap-2"
+            >
+              <Input
+                value={quickBarText}
+                onChange={(e) => setQuickBarText(e.target.value)}
+                placeholder={
+                  quickBarMode === 'shop'
+                    ? 'Acabou o quê? Ex: Leite, Café, Pão, Sabão...'
+                    : 'Deixar aviso no mural da família...'
+                }
+                className="h-11 text-sm flex-1"
+              />
+              <Button
+                type="submit"
+                disabled={!quickBarText.trim() || quickKitchenMutation.isPending}
+                className="h-11 px-4 bg-teal-600 hover:bg-teal-700 text-white font-extrabold gap-1.5 shrink-0 rounded-xl"
+              >
+                <Plus className="w-4 h-4" /> Salvar
+              </Button>
+            </form>
           </CardContent>
         </Card>
       </div>

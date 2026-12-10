@@ -1,4 +1,4 @@
-import { ReactNode, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Lock, Delete } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -6,15 +6,59 @@ import { toast } from 'sonner';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 
-const SESSION_KEY = 'casaplan_pin_unlocked';
+const SESSION_TS_KEY = 'casaplan_pin_unlocked_at';
+// Auto-bloqueia áreas sensíveis após 3 minutos sem interação (essencial para Tablet compartilhado na casa)
+export const PIN_AUTO_LOCK_MS = 3 * 60_000;
 
-export function lockParentalPin() {
-  sessionStorage.removeItem(SESSION_KEY);
+export function isPinCurrentlyUnlocked(): boolean {
+  try {
+    const raw = sessionStorage.getItem(SESSION_TS_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (!Number.isFinite(ts)) return false;
+    if (Date.now() - ts > PIN_AUTO_LOCK_MS) {
+      sessionStorage.removeItem(SESSION_TS_KEY);
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function touchPinActivity() {
+  try {
+    if (isPinCurrentlyUnlocked()) {
+      sessionStorage.setItem(SESSION_TS_KEY, String(Date.now()));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function lockParentalPin(notify = true) {
+  try {
+    sessionStorage.removeItem(SESSION_TS_KEY);
+    sessionStorage.removeItem('casaplan_pin_unlocked');
+    window.dispatchEvent(new Event('casaplan-pin-change'));
+    if (notify) toast.info('🔒 Áreas protegidas trancadas com PIN.');
+  } catch {
+    // ignore
+  }
+}
+
+function unlockParentalPin() {
+  try {
+    sessionStorage.setItem(SESSION_TS_KEY, String(Date.now()));
+    window.dispatchEvent(new Event('casaplan-pin-change'));
+  } catch {
+    // ignore
+  }
 }
 
 export const PinGuard = ({ children }: { children: ReactNode }) => {
   const [digits, setDigits] = useState('');
-  const [unlocked, setUnlocked] = useState(() => sessionStorage.getItem(SESSION_KEY) === 'true');
+  const [unlocked, setUnlocked] = useState(() => isPinCurrentlyUnlocked());
 
   const { data } = useQuery({
     queryKey: ['settings'],
@@ -23,6 +67,35 @@ export const PinGuard = ({ children }: { children: ReactNode }) => {
   });
 
   const configuredPin = (data?.settings?.parental_pin || '').trim();
+
+  // Sincroniza bloqueio manual ou expiração automática por inatividade
+  useEffect(() => {
+    const syncState = () => setUnlocked(isPinCurrentlyUnlocked());
+    window.addEventListener('casaplan-pin-change', syncState);
+
+    if (!configuredPin || !unlocked) {
+      return () => window.removeEventListener('casaplan-pin-change', syncState);
+    }
+
+    const onActivity = () => touchPinActivity();
+    window.addEventListener('pointerdown', onActivity, { passive: true });
+    window.addEventListener('keydown', onActivity, { passive: true });
+
+    const interval = setInterval(() => {
+      if (!isPinCurrentlyUnlocked()) {
+        setUnlocked(false);
+        window.dispatchEvent(new Event('casaplan-pin-change'));
+      }
+    }, 15_000);
+
+    return () => {
+      window.removeEventListener('casaplan-pin-change', syncState);
+      window.removeEventListener('pointerdown', onActivity);
+      window.removeEventListener('keydown', onActivity);
+      clearInterval(interval);
+    };
+  }, [configuredPin, unlocked]);
+
   if (!configuredPin || unlocked) {
     return <>{children}</>;
   }
@@ -33,9 +106,9 @@ export const PinGuard = ({ children }: { children: ReactNode }) => {
     setDigits(next);
     if (next.length === 4) {
       if (next === configuredPin) {
-        sessionStorage.setItem(SESSION_KEY, 'true');
+        unlockParentalPin();
         setUnlocked(true);
-        toast.success('Área desbloqueada!');
+        toast.success('Área desbloqueada (bloqueio automático após 3 min sem uso).');
       } else {
         toast.error('PIN incorreto.');
         setTimeout(() => setDigits(''), 250);
@@ -45,7 +118,7 @@ export const PinGuard = ({ children }: { children: ReactNode }) => {
 
   return (
     <div className="min-h-[75vh] flex items-center justify-center p-4">
-      <Card className="w-full max-w-xs shadow-lg">
+      <Card className="w-full max-w-xs shadow-lg border-b-[3px]">
         <CardHeader className="text-center pb-3">
           <div className="mx-auto w-12 h-12 rounded-2xl bg-teal-600/10 text-teal-600 flex items-center justify-center mb-2">
             <Lock className="w-6 h-6" />
@@ -54,7 +127,6 @@ export const PinGuard = ({ children }: { children: ReactNode }) => {
           <CardDescription>Digite o PIN de 4 dígitos dos pais para acessar</CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
-          {/* Bolinhas do PIN */}
           <div className="flex justify-center gap-3">
             {[0, 1, 2, 3].map((idx) => (
               <div
@@ -66,18 +138,17 @@ export const PinGuard = ({ children }: { children: ReactNode }) => {
             ))}
           </div>
 
-          {/* Teclado numérico */}
           <div className="grid grid-cols-3 gap-2">
             {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((n) => (
-              <Button key={n} variant="outline" className="h-12 text-lg font-bold" onClick={() => handleDigit(n)}>
+              <Button key={n} variant="outline" className="h-14 text-xl font-bold" onClick={() => handleDigit(n)}>
                 {n}
               </Button>
             ))}
             <div />
-            <Button variant="outline" className="h-12 text-lg font-bold" onClick={() => handleDigit('0')}>
+            <Button variant="outline" className="h-14 text-xl font-bold" onClick={() => handleDigit('0')}>
               0
             </Button>
-            <Button variant="ghost" className="h-12" onClick={() => setDigits((d) => d.slice(0, -1))}>
+            <Button variant="ghost" className="h-14" onClick={() => setDigits((d) => d.slice(0, -1))}>
               <Delete className="w-5 h-5" />
             </Button>
           </div>

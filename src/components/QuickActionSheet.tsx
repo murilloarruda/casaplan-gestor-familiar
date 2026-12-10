@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDownCircle,
@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { api, Category, Member } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
+import { useAppSidebar } from '@/contexts/SidebarContext';
+import { isPinCurrentlyUnlocked } from '@/components/PinGuard';
 import { toast } from 'sonner';
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from '@/components/ui/drawer';
 import { Button } from '@/components/ui/button';
@@ -33,8 +35,26 @@ interface QuickActionSheetProps {
 
 export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) => {
   const { user } = useAuth();
+  const { isKioskMode, isTabletDevice } = useAppSidebar();
   const queryClient = useQueryClient();
   const today = new Date().toISOString().slice(0, 10);
+
+  const [pinUnlocked, setPinUnlocked] = useState(() => isPinCurrentlyUnlocked());
+  useEffect(() => {
+    const sync = () => setPinUnlocked(isPinCurrentlyUnlocked());
+    window.addEventListener('casaplan-pin-change', sync);
+    return () => window.removeEventListener('casaplan-pin-change', sync);
+  }, [open]);
+
+  const { data: settingsData } = useQuery({
+    queryKey: ['settings'],
+    queryFn: () => api.get<{ settings: Record<string, string> }>('/api/settings'),
+    staleTime: 60_000,
+    enabled: open,
+  });
+
+  const hasConfiguredPin = Boolean((settingsData?.settings?.parental_pin || '').trim());
+  const hideFinanceOnLockedTablet = (isKioskMode || isTabletDevice) && hasConfiguredPin && !pinUnlocked;
 
   const [mode, setMode] = useState<QuickMode>('menu');
   const [listening, setListening] = useState(false);
@@ -112,7 +132,7 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
       const numMatch = transcript.match(/(\d+(?:[.,]\d{1,2})?)/);
       const val = numMatch ? numMatch[1].replace(',', '.') : '';
 
-      if (lower.includes('recebi') || lower.includes('salário') || lower.includes('salario') || lower.includes('entrada')) {
+      if (!hideFinanceOnLockedTablet && (lower.includes('recebi') || lower.includes('salário') || lower.includes('salario') || lower.includes('entrada'))) {
         setMode('income');
         setTitle(transcript);
         if (val) setAmount(val);
@@ -127,7 +147,7 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
         return;
       }
 
-      if (val) {
+      if (val && !hideFinanceOnLockedTablet) {
         setMode('expense');
         setAmount(val);
         setTitle(transcript.replace(/gastei|paguei|reais|r\$/gi, '').replace(numMatch![0], '').trim() || transcript);
@@ -301,29 +321,39 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
                 }`}
               >
                 {listening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-                <span>{listening ? 'Ouvindo... Fale agora!' : 'Falar para Lançar (Ex: "Gastei 85 na farmácia")'}</span>
+                <span>
+                  {listening
+                    ? 'Ouvindo... Fale agora!'
+                    : hideFinanceOnLockedTablet
+                      ? 'Falar para Lançar (Ex: "Comprar leite", "Tarefa tirar lixo")'
+                      : 'Falar para Lançar (Ex: "Gastei 85 na farmácia")'}
+                </span>
               </button>
 
               <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setMode('expense')}
-                className="flex flex-col items-center justify-center gap-2 p-5 rounded-2xl border bg-rose-500/5 hover:bg-rose-500/10 border-rose-500/20 active:scale-[0.98] transition-all"
-              >
-                <ArrowDownCircle className="w-8 h-8 text-rose-600" />
-                <span className="text-sm font-semibold">Nova Conta</span>
-                <span className="text-[11px] text-muted-foreground">Despesa ou compra</span>
-              </button>
+              {!hideFinanceOnLockedTablet && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setMode('expense')}
+                    className="flex flex-col items-center justify-center gap-2 p-5 rounded-2xl border bg-rose-500/5 hover:bg-rose-500/10 border-rose-500/20 active:scale-[0.98] transition-all"
+                  >
+                    <ArrowDownCircle className="w-8 h-8 text-rose-600" />
+                    <span className="text-sm font-semibold">Nova Conta</span>
+                    <span className="text-[11px] text-muted-foreground">Despesa ou compra</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => setMode('income')}
-                className="flex flex-col items-center justify-center gap-2 p-5 rounded-2xl border bg-emerald-500/5 hover:bg-emerald-500/10 border-emerald-500/20 active:scale-[0.98] transition-all"
-              >
-                <ArrowUpCircle className="w-8 h-8 text-emerald-600" />
-                <span className="text-sm font-semibold">Salário / Entrada</span>
-                <span className="text-[11px] text-muted-foreground">Recebimento</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => setMode('income')}
+                    className="flex flex-col items-center justify-center gap-2 p-5 rounded-2xl border bg-emerald-500/5 hover:bg-emerald-500/10 border-emerald-500/20 active:scale-[0.98] transition-all"
+                  >
+                    <ArrowUpCircle className="w-8 h-8 text-emerald-600" />
+                    <span className="text-sm font-semibold">Salário / Entrada</span>
+                    <span className="text-[11px] text-muted-foreground">Recebimento</span>
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"

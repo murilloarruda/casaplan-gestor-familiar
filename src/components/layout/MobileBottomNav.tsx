@@ -15,18 +15,22 @@ export const MobileBottomNav = ({ onOpenQuickAction }: MobileBottomNavProps) => 
   const navigate = useNavigate();
 
   const pathname = location.pathname;
-  const isHomeActive = pathname === '/' || pathname.startsWith('/calendario');
+  const isHomeActive =
+    pathname === '/' ||
+    pathname.startsWith('/calendario') ||
+    pathname.startsWith('/tarefas');
   const isCasaActive =
-    pathname.startsWith('/casa') ||
-    pathname.startsWith('/tarefas') ||
-    pathname.startsWith('/patrimonio-casa');
-  const isSaudeActive =
-    pathname.startsWith('/saude') ||
+    pathname === '/casa' ||
+    pathname.startsWith('/casa-veiculos') ||
     pathname.startsWith('/escola') ||
     pathname.startsWith('/viagens-datas');
+  const isSaudeActive =
+    pathname.startsWith('/saude') ||
+    pathname.startsWith('/farmacinha-sos');
   const isFinanceActive =
     pathname.startsWith('/financas') ||
-    pathname.startsWith('/planejamento');
+    pathname.startsWith('/planejamento') ||
+    pathname.startsWith('/cofre');
 
   return (
     <nav

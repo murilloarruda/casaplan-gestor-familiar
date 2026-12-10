@@ -21,11 +21,12 @@
 
 ## Identidade Visual & Design System (Painel Digital)
 - **Ícones Exclusivos CasaPlan**: `public/favicon.svg`, `public/favicon.ico`, `public/icon-192.png`, `public/icon-512.png` e componente vetorial `src/components/CasaPlanLogo.tsx` (100% independentes do Enf+).
-- **Arquitetura de Navegação Enxuta (4 Pilares / 10 Itens + Hubs)**:
-  - **Dia a Dia**: Painel da Casa (`/`) e Agenda (`/calendario`).
-  - **Casa**: Mercado & Cozinha (`/casa`), Tarefas & Família (`/tarefas`) e Casa, Carro & Cofre (`/patrimonio-casa`, com PIN aplicado exclusivamente na aba Cofre).
-  - **Filhos & Saúde** *(sem bloqueio de PIN)*: Saúde (`/saude` — hub unificado de Vacinas, Febre & Remédios, Exames/Pets e S.O.S.), Escola (`/escola`) e Viagens & Datas (`/viagens-datas`).
-  - **Financeiro** *(com PIN)*: Finanças do Mês (`/financas` — Contas & Salários, Cartões & Faturas e Rateio) e Planejamento (`/planejamento`).
+- **Arquitetura de Navegação por Contexto (5 Seções Claras — 1 Assunto por Tela)**:
+  - **Dia a Dia**: Painel da Casa (`/`), Agenda (`/calendario`) e Tarefas & Recados (`/tarefas` — afazeres domésticos e mural de avisos).
+  - **Casa & Manutenção**: Mercado & Cardápio (`/casa`) e Casa & Veículos (`/casa-veiculos` — Garagem/Manutenção preventiva, Projetos/Obras e Contatos de Prestadores).
+  - **Saúde** *(sem bloqueio de PIN para acesso imediato)*: Prontuário & Vacinas (`/saude` — saúde individual por membro: adulto, criança e pet) e Farmacinha & S.O.S. (`/farmacinha-sos` — estoque/validade de remédios da casa e cartões/telefones de emergência).
+  - **Família & Rotina**: Escola (`/escola` — grade, provas, notas e materiais) e Viagens & Datas (`/viagens-datas` — viagens/malas, aniversários, lista de desejos e pontos/enquetes da família).
+  - **Financeiro & Documentos** *(protegido por PIN)*: Finanças do Mês (`/financas` — lançamentos, cartões e rateio), Planejamento (`/planejamento`) e Cofre & Garantias (`/cofre` — documentos pessoais, contratos, notas fiscais e garantias).
   - **Rodapé / Sistema** *(com PIN)*: Configurações (`/configuracoes` — Geral & Backup, Membros da Família e Bot WhatsApp).
-  - Todas as rotas legadas (`/vacinas`, `/emergencia`, `/cofre`, `/cartoes`, `/rateio`, `/projetos`, `/engajamento`, `/membros`, `/whatsapp-bot`) possuem redirecionamento automático para a aba exata correspondente.
+  - Todas as rotas e abas legadas (`/patrimonio-casa`, `/vacinas`, `/emergencia`, `/saude?tab=farmacinha`, `/saude?tab=sos`, `/tarefas?tab=contatos`, `/tarefas?tab=engajamento`, `/cartoes`, `/rateio`, `/projetos`, `/engajamento`, `/membros`, `/whatsapp-bot`) possuem redirecionamento automático inteligente para o novo destino exato.
 - **Arquitetura de Contraste 60-30-10 & Relevo Tátil**: Fundo slate frio (`--background: 213 27% 93.5%`) contrastando com cards brancos elevados (`border-b-[3px]`, luz interna superior e micro-sombras), menu lateral sólido com busca instantânea (com atalhos diretos para sub-abas) e favoritos fixáveis (`⭐ Meus Favoritos`), filtro âmbar noturno de conforto ocular e Hero Digital no Painel (`/`).

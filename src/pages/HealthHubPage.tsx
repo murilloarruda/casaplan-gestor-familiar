@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, lazy, Suspense } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   HeartPulse,
@@ -47,10 +47,8 @@ import { HealthExamsPanel } from '@/components/health/HealthExamsPanel';
 import { HealthMedsVitalsPanel } from '@/components/health/HealthMedsVitalsPanel';
 import { HealthGrowthCheckupsPanel } from '@/components/health/HealthGrowthCheckupsPanel';
 import { HealthBodyFitnessPanel } from '@/components/health/HealthBodyFitnessPanel';
-import { GrowthAndCabinetPanel } from '@/components/health/GrowthAndCabinetPanel';
 
 const VaccinesPage = lazy(() => import('@/pages/VaccinesPage'));
-const EmergencyPage = lazy(() => import('@/pages/EmergencyPage'));
 
 const TabLoader = () => (
   <div className="py-12 text-center text-xs text-muted-foreground">Carregando...</div>
@@ -70,19 +68,7 @@ export default function HealthHubPage() {
   const confirmDialog = useConfirm();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  // Visão global da casa ('cabinet' ou 'sos') vs prontuário individual ('member')
   const urlTab = searchParams.get('tab') || '';
-  const [houseView, setHouseView] = useState<'member' | 'cabinet' | 'sos'>(() => {
-    if (urlTab === 'sos') return 'sos';
-    if (urlTab === 'farmacinha') return 'cabinet';
-    return 'member';
-  });
-
-  useEffect(() => {
-    if (urlTab === 'sos') setHouseView('sos');
-    else if (urlTab === 'farmacinha') setHouseView('cabinet');
-    else if (urlTab) setHouseView('member');
-  }, [urlTab]);
 
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
   const [memberTab, setMemberTab] = useState<string>(() => {
@@ -140,27 +126,55 @@ export default function HealthHubPage() {
   const familyMembers = membersData?.members || [];
 
   useEffect(() => {
-    if (profiles.length > 0 && (!selectedProfileId || !profiles.some((p) => p.id === selectedProfileId))) {
-      setSelectedProfileId(profiles[0].id);
-    } else if (profiles.length === 0) {
+    if (profiles.length === 0) {
       setSelectedProfileId('');
+      return;
     }
-  }, [profiles, selectedProfileId]);
+    if (urlTab === 'vacinas') {
+      const current = profiles.find((p) => p.id === selectedProfileId);
+      if (!current || (current.profile_type || 'child') !== 'child') {
+        const firstChild = profiles.find((p) => (p.profile_type || 'child') === 'child');
+        if (firstChild) {
+          setSelectedProfileId(firstChild.id);
+          setMemberTab('vacinas');
+          return;
+        }
+      }
+    }
+    if (urlTab === 'corpo') {
+      const current = profiles.find((p) => p.id === selectedProfileId);
+      if (!current || current.profile_type !== 'adult') {
+        const firstAdult = profiles.find((p) => p.profile_type === 'adult');
+        if (firstAdult) {
+          setSelectedProfileId(firstAdult.id);
+          setMemberTab('corpo');
+          return;
+        }
+      }
+    }
+    if (!selectedProfileId || !profiles.some((p) => p.id === selectedProfileId)) {
+      setSelectedProfileId(profiles[0].id);
+    }
+  }, [profiles, selectedProfileId, urlTab]);
 
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === selectedProfileId) || null,
     [profiles, selectedProfileId]
   );
 
-  // Garantir que a aba selecionada existe para o tipo de perfil (ex: Adulto não tem 'vacinas' infantil; Criança não tem 'corpo')
+  // Garantir que a aba selecionada existe para o tipo de perfil quando o usuário troca manualmente de membro
   useEffect(() => {
     if (!activeProfile) return;
-    if (activeProfile.profile_type !== 'child' && memberTab === 'vacinas') {
+    if ((activeProfile.profile_type || 'child') !== 'child' && memberTab === 'vacinas') {
+      const hasChild = profiles.some((p) => (p.profile_type || 'child') === 'child');
+      if (urlTab === 'vacinas' && hasChild) return;
       setMemberTab('crescimento');
     } else if (activeProfile.profile_type !== 'adult' && memberTab === 'corpo') {
+      const hasAdult = profiles.some((p) => p.profile_type === 'adult');
+      if (urlTab === 'corpo' && hasAdult) return;
       setMemberTab('crescimento');
     }
-  }, [activeProfile, memberTab]);
+  }, [activeProfile, memberTab, profiles, urlTab]);
 
   // Dados para o Dossiê da Consulta
   const { data: dossierTl } = useQuery({
@@ -194,7 +208,6 @@ export default function HealthHubPage() {
       queryClient.invalidateQueries({ queryKey: ['vaccine-profiles'] });
       if (!editingProfileId && res?.id) {
         setSelectedProfileId(res.id);
-        setHouseView('member');
       }
       toast.success(editingProfileId ? 'Perfil de saúde atualizado!' : 'Perfil de saúde criado!');
       setProfileOpen(false);
@@ -291,41 +304,28 @@ export default function HealthHubPage() {
     return lines.join('\n');
   };
 
+  // Redirecionamento automático de abas coletivas para a página dedicada Farmacinha & S.O.S.
+  if (urlTab === 'farmacinha' || urlTab === 'sos') {
+    return <Navigate to={`/farmacinha-sos?tab=${urlTab}`} replace />;
+  }
+
   return (
     <div className="min-h-screen print:min-h-0">
       <PageHeader
-        title="Saúde da Família"
-        subtitle="Prontuário pessoal por membro: linha do tempo, vacinas, exames/laudos, medicações, crescimento e S.O.S."
+        title="Prontuário & Vacinas"
+        subtitle="Saúde individual por membro (adulto, criança e pet): linha do tempo, vacinas, exames, medicações e evolução"
         actions={
           <div className="flex items-center gap-1.5 print:hidden">
-            <Button
-              size="sm"
-              variant={houseView === 'cabinet' ? 'default' : 'outline'}
-              onClick={() => {
-                const next = houseView === 'cabinet' ? 'member' : 'cabinet';
-                setHouseView(next);
-                if (next === 'cabinet') setSearchParams({ tab: 'farmacinha' }, { replace: true });
-                else setSearchParams({ tab: memberTab }, { replace: true });
-              }}
-              className="gap-1.5 h-8 text-xs font-bold"
-            >
-              <Pill className="w-3.5 h-3.5 text-rose-500" />
-              <span className="hidden sm:inline">Farmacinha</span>
-            </Button>
-            <Button
-              size="sm"
-              variant={houseView === 'sos' ? 'destructive' : 'outline'}
-              onClick={() => {
-                const next = houseView === 'sos' ? 'member' : 'sos';
-                setHouseView(next);
-                if (next === 'sos') setSearchParams({ tab: 'sos' }, { replace: true });
-                else setSearchParams({ tab: memberTab }, { replace: true });
-              }}
-              className="gap-1.5 h-8 text-xs font-bold"
-            >
-              <ShieldAlert className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">S.O.S.</span>
-            </Button>
+            <Link to="/farmacinha-sos">
+              <Button
+                size="sm"
+                variant="outline"
+                className="gap-1.5 h-8 text-xs font-bold"
+              >
+                <Pill className="w-3.5 h-3.5 text-rose-500" />
+                <span className="hidden sm:inline">Farmacinha</span>
+              </Button>
+            </Link>
             <Button
               size="sm"
               onClick={() => openCreateProfile()}
@@ -342,7 +342,7 @@ export default function HealthHubPage() {
         {/* ==================== SELETOR DE MEMBRO DA FAMÍLIA (TOPO FIXO) ==================== */}
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 print:hidden">
           {profiles.map((p) => {
-            const isSelected = houseView === 'member' && p.id === activeProfile?.id;
+            const isSelected = p.id === activeProfile?.id;
             const meta = TYPE_META[p.profile_type || 'child'];
             const TypeIcon = meta.icon;
             return (
@@ -351,7 +351,6 @@ export default function HealthHubPage() {
                 type="button"
                 onClick={() => {
                   setSelectedProfileId(p.id);
-                  setHouseView('member');
                   setSearchParams({ tab: memberTab }, { replace: true });
                 }}
                 className={cn(
@@ -391,45 +390,8 @@ export default function HealthHubPage() {
           </button>
         </div>
 
-        {/* ==================== VISÃO COLETIVA: FARMACINHA DA CASA ==================== */}
-        {houseView === 'cabinet' && (
-          <div className="space-y-4 print:hidden">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-black flex items-center gap-2">
-                <Pill className="w-5 h-5 text-rose-600" /> Farmacinha Compartilhada da Casa
-              </h2>
-              {activeProfile && (
-                <Button size="sm" variant="outline" onClick={() => setHouseView('member')}>
-                  ← Voltar para {activeProfile.name}
-                </Button>
-              )}
-            </div>
-            <GrowthAndCabinetPanel onlyCabinet />
-          </div>
-        )}
-
-        {/* ==================== VISÃO COLETIVA: S.O.S. EMERGÊNCIA ==================== */}
-        {houseView === 'sos' && (
-          <div className="space-y-4 print:hidden">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-black flex items-center gap-2 text-rose-600">
-                <ShieldAlert className="w-5 h-5" /> Cartão S.O.S. de Emergência da Casa
-              </h2>
-              {activeProfile && (
-                <Button size="sm" variant="outline" onClick={() => setHouseView('member')}>
-                  ← Voltar para {activeProfile.name}
-                </Button>
-              )}
-            </div>
-            <Suspense fallback={<TabLoader />}>
-              <EmergencyPage embedded />
-            </Suspense>
-          </div>
-        )}
-
-        {/* ==================== VISÃO INDIVIDUAL: PRONTUÁRIO PESSOAL ==================== */}
-        {houseView === 'member' && (
-          <>
+        {/* ==================== PRONTUÁRIO INDIVIDUAL DO MEMBRO ==================== */}
+        <>
             {!loadingProfiles && profiles.length === 0 ? (
               <Card className="border-b-[3px] border-teal-500/30 overflow-hidden print:hidden">
                 <div className="bg-gradient-to-br from-teal-600 via-cyan-700 to-sky-700 text-white p-6 sm:p-10 space-y-4">
@@ -648,7 +610,6 @@ export default function HealthHubPage() {
               </>
             ) : null}
           </>
-        )}
       </div>
 
       {/* ==================== MODAL: CRIAR / EDITAR PERFIL DE SAÚDE ==================== */}

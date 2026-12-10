@@ -3985,13 +3985,27 @@ app.get('/api/search', authenticate, async (req, res) => {
       `SELECT id, title, category FROM vault_documents WHERE (title LIKE ? OR notes LIKE ?) AND (visibility = 'family' OR owner_id = ?) LIMIT 5`,
       [like, like, req.userId]
     );
-    docs.forEach((r) => results.push({ id: r.id, type: 'Cofre', title: r.title, subtitle: r.category, path: '/patrimonio-casa?tab=cofre' }));
+    docs.forEach((r) => results.push({ id: r.id, type: 'Cofre', title: r.title, subtitle: r.category, path: '/cofre' }));
 
     const [contacts] = await pool.query(
       `SELECT id, name, phone, category FROM useful_contacts WHERE name LIKE ? OR category LIKE ? LIMIT 5`,
       [like, like]
     );
-    contacts.forEach((r) => results.push({ id: r.id, type: 'Contato', title: r.name, subtitle: `${r.category} • ${r.phone}`, path: '/tarefas?tab=contatos' }));
+    contacts.forEach((r) => results.push({ id: r.id, type: 'Contato', title: r.name, subtitle: `${r.category} • ${r.phone}`, path: '/casa-veiculos?tab=contatos' }));
+
+    const [cabinetMeds] = await pool.query(
+      `SELECT id, name, form_type, for_who FROM medicine_cabinet WHERE name LIKE ? OR notes LIKE ? LIMIT 5`,
+      [like, like]
+    ).catch(() => [[]]);
+    (cabinetMeds || []).forEach((r) =>
+      results.push({
+        id: r.id,
+        type: 'Farmacinha',
+        title: r.name,
+        subtitle: `${r.form_type || 'Medicamento'} • ${r.for_who || 'Família'}`,
+        path: '/farmacinha-sos?tab=farmacinha',
+      })
+    );
 
     const [school] = await pool.query(
       `SELECT a.id, a.title, a.subject, a.due_date, s.name AS student_name FROM school_assignments a JOIN students s ON s.id = a.student_id WHERE a.title LIKE ? OR a.subject LIKE ? LIMIT 5`,

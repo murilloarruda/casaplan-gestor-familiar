@@ -165,6 +165,7 @@ describe('Motor do Calendário de Vacinação (PNI / SUS + Rede Privada SBIm/SBP
     const doses: VaccineDoseRecord[] = [
       makeDose({ id: '1', schedule_code: 'bcg_du', vaccine_name: 'BCG', dose_label: 'Dose única', applied_date: '2026-01-01', lot_number: 'L123' }),
       makeDose({ id: '2', schedule_code: null, vaccine_name: 'Meningocócica B (Bexsero)', dose_label: '1ª dose', applied_date: '2026-04-01', network_type: 'private' }),
+      makeDose({ id: '3', schedule_code: null, vaccine_name: 'Anticorpo VSR (Nirsevimabe — Beyfortus)', dose_label: 'Dose única sazonal', applied_date: '2026-01-02', network_type: 'private' }),
     ];
 
     const plan = computeVaccinationPlan('2026-01-01', doses, { today: '2026-04-15' });
@@ -174,6 +175,34 @@ describe('Motor do Calendário de Vacinação (PNI / SUS + Rede Privada SBIm/SBP
     expect(bcgRow.d1.status).toBe('applied');
     expect(bcgRow.d1.lot).toBe('L123');
     expect(bcgRow.d2.status).toBe('na');
-    expect(printable.additionalDoses.some((d) => d.vaccine_name.includes('Meningocócica B'))).toBe(true);
+
+    const menbRow = printable.matrixRows.find((r) => r.vaccineLabel.includes('Meningocócica B'))!;
+    expect(menbRow.d1.status).toBe('applied');
+    expect(printable.additionalDoses.some((d) => d.vaccine_name.includes('Nirsevimabe'))).toBe(true);
+  });
+
+  it('expande o calendário quando o modo + Rede Privada (SBIm) está ativado sem duplicar doses já tomadas', () => {
+    const d1 = makeDose({
+      id: 'menb-1',
+      schedule_code: null,
+      vaccine_name: 'Meningocócica B (Bexsero)',
+      dose_label: '1ª dose',
+      applied_date: '2026-04-01',
+      next_due_date: '2026-06-01',
+      network_type: 'private',
+    });
+
+    const planSbim = computeVaccinationPlan('2026-01-01', [d1], {
+      today: '2026-04-10',
+      includePrivateSbim: true,
+    });
+
+    const menbSlot1 = planSbim.items.find((i) => i.schedule.code === 'menb_d1')!;
+    const menbSlot2 = planSbim.items.find((i) => i.schedule.code === 'menb_d2')!;
+    const hepaSlot2 = planSbim.items.find((i) => i.schedule.code === 'hepa_priv_d2')!;
+
+    expect(menbSlot1.status).toBe('applied');
+    expect(menbSlot2.status).toBe('upcoming');
+    expect(hepaSlot2.schedule.targetMonths).toBe(18);
   });
 });

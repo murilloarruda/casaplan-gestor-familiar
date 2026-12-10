@@ -27,6 +27,8 @@ import {
   History,
   Info,
   ChevronRight,
+  ChevronDown,
+  Thermometer,
   GraduationCap,
   RotateCcw,
 } from 'lucide-react';
@@ -67,9 +69,11 @@ import {
   findCatalogEntryByNameAndDose,
   buildPrintableBookletRows,
   formatChildAge,
+  getAgeInMonths,
   formatRelativeDaysBR,
   getTodayDateOnly,
   addDaysDateOnly,
+  diffDaysDateOnly,
   type VaccineProfile,
   type VaccineDoseRecord,
   type ComputedDoseItem,
@@ -81,6 +85,14 @@ import {
 const PROFILE_COLORS = ['#0d9488', '#0284c7', '#7c3aed', '#db2777', '#ea580c', '#16a34a', '#2563eb'];
 const BLOOD_TYPES = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-', 'Não informado'];
 const CUSTOM_VACCINE_ID = '__custom__';
+
+function getAppliedAgeText(birthDate?: string | null, appliedDate?: string | null): string | null {
+  if (!birthDate || !appliedDate) return null;
+  const cleanBirth = String(birthDate).slice(0, 10);
+  const cleanApplied = String(appliedDate).slice(0, 10);
+  if (!cleanBirth || !cleanApplied || cleanApplied < cleanBirth) return null;
+  return formatChildAge(cleanBirth, cleanApplied);
+}
 
 interface DoseFormState {
   id: string | null;
@@ -224,10 +236,33 @@ export default function VaccinesPage({
 
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
   const [activeTab, setActiveTab] = useState<string>('schedule');
-  const [includePreadolescent, setIncludePreadolescent] = useState<boolean>(true);
+  const [bookletMode, setBookletMode] = useState<'age' | 'series'>('age');
+  const [preadolescentOverride, setPreadolescentOverride] = useState<boolean | null>(null);
+  const [showAllFutureVisits, setShowAllFutureVisits] = useState<boolean>(false);
+  const [showOptionalDetails, setShowOptionalDetails] = useState<boolean>(false);
+  const [includePrivateSbim, setIncludePrivateSbim] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('casaplan_vaccine_sbim_mode') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [expandedCompletedKeys, setExpandedCompletedKeys] = useState<Record<string, boolean>>({});
+  const [expandAllCompleted, setExpandAllCompleted] = useState<boolean>(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'applied' | 'overdue' | 'due_soon' | 'upcoming'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [historyFilter, setHistoryFilter] = useState<'all' | 'sus' | 'private' | 'extra'>('all');
+
+  // Modal Pós-Vacina (Reação + Diário de Febre integrado)
+  const [reactionTarget, setReactionTarget] = useState<VaccineDoseRecord | null>(null);
+  const [reactionForm, setReactionForm] = useState({
+    reactions: '',
+    logToFeverDiary: false,
+    temperature: '',
+    medication_name: '',
+    medication_dose: '',
+    interval_hours: '6',
+  });
 
   // Modal Perfil da Criança
   const [profileOpen, setProfileOpen] = useState(false);
@@ -292,12 +327,35 @@ export default function VaccinesPage({
 
   const doses = dosesData?.doses || [];
 
+  // Ativa 9-14 anos automaticamente apenas se a criança tiver >= 8 anos (96 meses) ou já possuir dose adolescente registrada
+  const includePreadolescent = useMemo(() => {
+    if (preadolescentOverride !== null) return preadolescentOverride;
+    if (!activeProfile?.birth_date) return false;
+    const ageM = getAgeInMonths(activeProfile.birth_date);
+    if (ageM >= 96) return true;
+    return doses.some((d) =>
+      ['hpv_du', 'hpv9_d2', 'dengue_d1', 'dengue_d2', 'meningo_acwy_ref'].includes(d.schedule_code || '')
+    );
+  }, [preadolescentOverride, activeProfile?.birth_date, doses]);
+
+  const setIncludePreadolescent = (val: boolean) => setPreadolescentOverride(val);
+
+  const togglePrivateSbim = (next: boolean) => {
+    setIncludePrivateSbim(next);
+    try {
+      localStorage.setItem('casaplan_vaccine_sbim_mode', String(next));
+    } catch {
+      // ignore
+    }
+  };
+
   const plan = useMemo(() => {
     if (!activeProfile?.birth_date) return null;
     return computeVaccinationPlan(activeProfile.birth_date, doses, {
       includePreadolescent,
+      includePrivateSbim,
     });
-  }, [activeProfile?.birth_date, doses, includePreadolescent]);
+  }, [activeProfile?.birth_date, doses, includePreadolescent, includePrivateSbim]);
 
   const printableData = useMemo(() => {
     if (!plan) return null;
@@ -576,12 +634,83 @@ export default function VaccinesPage({
     setProfileOpen(true);
   };
 
+  const openPostVaccineModal = (rec: VaccineDoseRecord) => {
+    setReactionTarget(rec);
+    setReactionForm({
+      reactions: rec.reactions && rec.reactions !== 'Sem reações' ? rec.reactions : 'Dor/vermelhidão local',
+      logToFeverDiary: false,
+      temperature: '',
+      medication_name: '',
+      medication_dose: '',
+      interval_hours: '6',
+    });
+  };
+
+  const savePostVaccineMutation = useMutation({
+    mutationFn: async () => {
+      if (!reactionTarget || !activeProfile) return;
+      await api.put(`/api/vaccines/doses/${reactionTarget.id}`, {
+        profile_id: reactionTarget.profile_id,
+        schedule_code: reactionTarget.schedule_code,
+        vaccine_name: reactionTarget.vaccine_name,
+        dose_label: reactionTarget.dose_label,
+        applied_date: reactionTarget.applied_date,
+        next_due_date: reactionTarget.next_due_date,
+        lot_number: reactionTarget.lot_number,
+        manufacturer: reactionTarget.manufacturer,
+        network_type: reactionTarget.network_type,
+        location_name: reactionTarget.location_name,
+        professional_name: reactionTarget.professional_name,
+        application_site: reactionTarget.application_site,
+        reactions: reactionForm.reactions.trim() || 'Sem reações',
+        attachment_url: reactionTarget.attachment_url,
+        notes: reactionTarget.notes,
+      });
+
+      const hasFeverData =
+        reactionForm.logToFeverDiary &&
+        (reactionForm.temperature.trim() !== '' || reactionForm.medication_name.trim() !== '');
+
+      if (hasFeverData) {
+        const now = new Date();
+        const localIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}T${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+        await api.post('/api/fever-logs', {
+          patient_name: activeProfile.name,
+          measured_at: localIso,
+          temperature: reactionForm.temperature
+            ? Number(String(reactionForm.temperature).replace(',', '.'))
+            : null,
+          medication_name: reactionForm.medication_name.trim() || null,
+          medication_dose: reactionForm.medication_dose.trim() || null,
+          interval_hours: reactionForm.medication_name.trim()
+            ? Number(reactionForm.interval_hours || 6)
+            : null,
+          symptoms: `Pós-vacina: ${reactionTarget.vaccine_name} (${reactionTarget.dose_label}) — ${reactionForm.reactions}`,
+          notes: 'Registrado a partir da Carteira de Vacinação',
+        });
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['vaccine-doses', activeProfile?.id] });
+      queryClient.invalidateQueries({ queryKey: ['fever-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['health-dashboard-pulse'] });
+      toast.success(
+        reactionForm.logToFeverDiary
+          ? 'Reação atualizada e registrada no Diário de Febre!'
+          : 'Reação pós-vacinal registrada na carteira!'
+      );
+      setReactionTarget(null);
+    },
+    onError: (err: any) => toast.error(err.message),
+  });
+
   const openRegisterPniDose = (item: ComputedDoseItem) => {
     if (item.record) {
       openEditRecord(item.record);
       return;
     }
 
+    const isSbimExtra = item.schedule.networkScope === 'sbim_extra';
     const catalogHit = findCatalogEntryByScheduleCode(item.schedule.code);
     const suggestedDate = item.scheduledDate <= getTodayDateOnly() ? item.scheduledDate : getTodayDateOnly();
     const nextSug = computeNextDoseSuggestion(
@@ -594,15 +723,16 @@ export default function VaccinesPage({
       ...EMPTY_DOSE_FORM,
       catalog_id: catalogHit?.entry.id || CUSTOM_VACCINE_ID,
       dose_option_id: catalogHit?.dose.id || '',
-      schedule_code: item.schedule.code,
+      schedule_code: isSbimExtra ? null : item.schedule.code,
       vaccine_name: catalogHit?.entry.name || item.schedule.vaccineName,
       dose_label: catalogHit?.dose.label || item.schedule.doseLabel,
       applied_date: suggestedDate,
       next_due_date: nextSug.suggestedDate || '',
       next_date_manual: false,
-      network_type: 'sus',
+      network_type: isSbimExtra ? 'private' : 'sus',
       application_site: item.schedule.defaultSite,
     });
+    setShowOptionalDetails(false);
     setDoseOpen(true);
   };
 
@@ -640,6 +770,7 @@ export default function VaccinesPage({
         network_type: planned.sourceRecord?.network_type || 'private',
       });
     }
+    setShowOptionalDetails(false);
     setDoseOpen(true);
   };
 
@@ -648,6 +779,7 @@ export default function VaccinesPage({
       ...EMPTY_DOSE_FORM,
       applied_date: getTodayDateOnly(),
     });
+    setShowOptionalDetails(false);
     setDoseOpen(true);
   };
 
@@ -658,6 +790,17 @@ export default function VaccinesPage({
       : null;
     const hitEntry = byCode?.entry || byName?.entry || null;
     const hitDose = byCode?.dose || byName?.dose || null;
+
+    const hasDetails = Boolean(
+      record.lot_number ||
+        record.manufacturer ||
+        record.location_name ||
+        record.professional_name ||
+        record.attachment_url ||
+        record.notes ||
+        (record.reactions && record.reactions !== 'Sem reações')
+    );
+    setShowOptionalDetails(hasDetails);
 
     setDoseForm({
       id: record.id,
@@ -960,7 +1103,7 @@ export default function VaccinesPage({
                 <div className="p-2 text-[8px] text-slate-500 italic">
                   Nenhuma vacina adicional registrada fora do quadro básico acima.
                 </div>
-              ) : (
+              ) : printableData.additionalDoses.length <= 6 ? (
                 <table className="w-full border-collapse text-[8px]">
                   <thead>
                     <tr className="bg-slate-50 text-slate-700">
@@ -972,7 +1115,7 @@ export default function VaccinesPage({
                     </tr>
                   </thead>
                   <tbody>
-                    {printableData.additionalDoses.slice(0, 7).map((d) => (
+                    {printableData.additionalDoses.map((d) => (
                       <tr key={d.id} className="border-t border-slate-200">
                         <td className="px-1.5 py-0.5 font-bold truncate max-w-[130px]">{d.vaccine_name}</td>
                         <td className="px-1 py-0.5 truncate max-w-[65px]">{d.dose_label}</td>
@@ -989,6 +1132,22 @@ export default function VaccinesPage({
                     ))}
                   </tbody>
                 </table>
+              ) : (
+                <div className="grid grid-cols-2 divide-x divide-slate-300 text-[7.5px]">
+                  {printableData.additionalDoses.map((d) => (
+                    <div key={d.id} className="px-1.5 py-0.5 border-t border-slate-200 flex items-center justify-between gap-1">
+                      <span className="truncate">
+                        <strong>{d.vaccine_name}</strong> ({d.dose_label})
+                      </span>
+                      <span className="tabular-nums shrink-0 font-semibold">
+                        ✓ {formatShortPrintDate(d.applied_date)}{' '}
+                        <span className="text-slate-500 font-normal">
+                          {d.network_type === 'private' ? 'Priv' : 'SUS'}
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
 
@@ -1144,35 +1303,61 @@ export default function VaccinesPage({
         {/* HERO DIGITAL DA CARTEIRINHA (compacto sem duplicar cabeçalho quando integrado ao Hub de Saúde) */}
         {activeProfile && plan && (
           <>
-            <Card className="overflow-hidden border-b-[3px] border-teal-600/30 shadow-md">
+            <Card className="overflow-hidden border-b-[3px] border-teal-600/30 shadow-xs">
               {forcedProfileId ? (
-                <div className="px-4 py-3.5 bg-gradient-to-r from-teal-500/10 via-cyan-500/5 to-transparent border-b border-border flex flex-col md:flex-row md:items-center justify-between gap-3">
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="flex flex-col items-center justify-center px-3 py-1.5 rounded-xl bg-teal-600 text-white shrink-0">
-                      <span className="text-base font-black tabular-nums leading-none">
-                        {plan.stats.upToAgeCoveragePct}%
-                      </span>
-                      <span className="text-[9px] font-bold uppercase tracking-wider text-teal-100 mt-0.5">
-                        p/ idade
-                      </span>
+                /* BARRA COMPACTA EM 1 ANDAR QUANDO INTEGRADO AO HUB DE SAÚDE (sem porcentagens concorrentes) */
+                <div className="p-3.5 sm:px-4 bg-gradient-to-r from-teal-500/[0.08] via-card to-card flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <div
+                      className={cn(
+                        'inline-flex items-center gap-2 px-3 py-1.5 rounded-xl font-extrabold text-xs border',
+                        plan.stats.overdueCount > 0
+                          ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                          : 'bg-emerald-500/12 text-emerald-800 dark:text-emerald-300 border-emerald-500/30'
+                      )}
+                    >
+                      {plan.stats.overdueCount > 0 ? (
+                        <>
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          <span>
+                            {plan.stats.overdueCount}{' '}
+                            {plan.stats.overdueCount === 1 ? 'vacina em atraso' : 'vacinas em atraso'}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>Em dia para a idade ({plan.ageFormatted})</span>
+                        </>
+                      )}
                     </div>
-                    <div className="min-w-0 flex-1 max-w-sm">
-                      <div className="flex items-center gap-2 text-xs font-extrabold text-foreground">
-                        <ShieldCheck className="w-4 h-4 text-teal-600 shrink-0" />
-                        <span>Caderneta PNI (SUS) &amp; Rede Privada (SBIm)</span>
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-muted-foreground font-semibold mt-1 mb-1">
-                        <span>Esquema completo</span>
-                        <span className="tabular-nums font-bold text-foreground">
-                          {plan.stats.appliedPni} / {plan.stats.totalPni} doses PNI ({plan.stats.overallPct}%)
-                        </span>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-muted overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-teal-600 transition-all duration-700"
-                          style={{ width: `${plan.stats.overallPct}%` }}
-                        />
-                      </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('history')}
+                        className="px-2.5 py-1 rounded-lg bg-muted/60 hover:bg-muted text-foreground font-semibold transition-colors cursor-pointer tabular-nums"
+                      >
+                        <strong>{plan.stats.appliedTotal}</strong> aplicadas
+                      </button>
+                      {plan.stats.dueSoonCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('schedule')}
+                          className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-900 dark:text-amber-300 font-bold transition-colors cursor-pointer tabular-nums"
+                        >
+                          {plan.stats.dueSoonCount} nos próx. 30d
+                        </button>
+                      )}
+                      {plan.stats.nextVisit && plan.stats.nextVisit.urgency !== 'overdue' && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('schedule')}
+                          className="px-2.5 py-1 rounded-lg bg-sky-500/10 text-sky-800 dark:text-sky-300 font-semibold transition-colors cursor-pointer tabular-nums"
+                        >
+                          Próx. ida: <strong>{formatDateBR(plan.stats.nextVisit.date)}</strong>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1180,16 +1365,16 @@ export default function VaccinesPage({
                     <Button
                       size="sm"
                       onClick={openRegisterNewVaccine}
-                      className="bg-teal-600 hover:bg-teal-700 text-white font-extrabold gap-1.5 shadow-xs"
+                      className="h-8 bg-teal-600 hover:bg-teal-700 text-white font-extrabold gap-1.5 shadow-xs text-xs"
                     >
-                      <Syringe className="w-4 h-4" /> Registrar Vacina
+                      <Syringe className="w-3.5 h-3.5" /> Registrar Vacina
                     </Button>
                     <Button
                       size="sm"
                       variant="outline"
                       onClick={copyWhatsAppSummary}
-                      className="font-bold gap-1.5"
-                      title="Copiar resumo completo para enviar no WhatsApp ou ao pediatra"
+                      className="h-8 font-bold gap-1.5 text-xs"
+                      title="Copiar resumo para WhatsApp ou pediatra"
                     >
                       <Copy className="w-3.5 h-3.5" /> Resumo
                     </Button>
@@ -1197,285 +1382,215 @@ export default function VaccinesPage({
                       size="sm"
                       variant="outline"
                       onClick={() => window.print()}
-                      className="font-bold gap-1.5"
-                      title="Imprimir tabela inteligente estilo caderneta em 1 folha A4"
+                      className="h-8 font-bold gap-1.5 text-xs"
+                      title="Imprimir caderneta matricial em 1 folha A4"
                     >
                       <Printer className="w-3.5 h-3.5" /> Imprimir (1 folha)
                     </Button>
                   </div>
                 </div>
               ) : (
-              <div
-                className="p-5 sm:p-6 text-white relative overflow-hidden"
-                style={{
-                  background: `linear-gradient(135deg, ${activeProfile.avatar_color || '#0d9488'} 0%, #0e7490 55%, #0369a1 100%)`,
-                }}
-              >
-                <div className="absolute -right-12 -top-12 w-60 h-60 rounded-full bg-white/10 blur-2xl pointer-events-none" />
-                <div className="absolute left-1/3 -bottom-16 w-52 h-52 rounded-full bg-black/10 blur-2xl pointer-events-none" />
+                <>
+                  <div
+                    className="p-5 sm:p-6 text-white relative overflow-hidden"
+                    style={{
+                      background: `linear-gradient(135deg, ${activeProfile.avatar_color || '#0d9488'} 0%, #0e7490 55%, #0369a1 100%)`,
+                    }}
+                  >
+                    <div className="absolute -right-12 -top-12 w-60 h-60 rounded-full bg-white/10 blur-2xl pointer-events-none" />
+                    <div className="absolute left-1/3 -bottom-16 w-52 h-52 rounded-full bg-black/10 blur-2xl pointer-events-none" />
 
-                <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-                  <div className="flex items-start sm:items-center gap-4">
-                    <RadialProgress percentage={plan.stats.upToAgeCoveragePct} label="p/ idade" />
-                    <div className="space-y-1.5 min-w-0">
+                    <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+                      <div className="flex items-start sm:items-center gap-4">
+                        <RadialProgress percentage={plan.stats.upToAgeCoveragePct} label="p/ idade" />
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-extrabold uppercase tracking-wider">
+                              <ShieldCheck className="w-3 h-3" />{' '}
+                              {includePrivateSbim ? 'Calendário SUS + SBIm' : 'Calendário SUS (PNI)'}
+                            </span>
+                            {activeProfile.blood_type && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/30 border border-white/25 text-[10px] font-extrabold">
+                                <Droplets className="w-3 h-3" /> {activeProfile.blood_type}
+                              </span>
+                            )}
+                            {activeProfile.allergies && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/30 border border-amber-200/40 text-[10px] font-extrabold">
+                                <AlertTriangle className="w-3 h-3" /> Alergia: {activeProfile.allergies}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <h2 className="text-xl sm:text-2xl font-black tracking-tight truncate">
+                              {activeProfile.name}
+                            </h2>
+                            <button
+                              type="button"
+                              onClick={() => openEditProfile(activeProfile)}
+                              title="Editar dados da criança"
+                              className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 transition-colors cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-white/90 font-medium">
+                            <span>🎂 Nasc.: <strong>{formatDateBR(activeProfile.birth_date)}</strong> ({plan.ageFormatted})</span>
+                            {activeProfile.cns_sus && <span>🪪 CNS/SUS: <strong>{activeProfile.cns_sus}</strong></span>}
+                            {activeProfile.pediatrician_name && (
+                              <span className="inline-flex items-center gap-1">
+                                <Stethoscope className="w-3.5 h-3.5" /> {activeProfile.pediatrician_name}
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-xs text-white/90 font-semibold pt-0.5">
+                            {plan.stats.appliedUpToNow} de {plan.stats.expectedUpToNow} doses esperadas até a idade atual concluídas
+                          </p>
+                        </div>
+                      </div>
+
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-extrabold uppercase tracking-wider">
-                          <ShieldCheck className="w-3 h-3" /> Caderneta PNI / SBIm
-                        </span>
-                        {activeProfile.blood_type && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/30 border border-white/25 text-[10px] font-extrabold">
-                            <Droplets className="w-3 h-3" /> {activeProfile.blood_type}
-                          </span>
-                        )}
-                        {activeProfile.allergies && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/30 border border-amber-200/40 text-[10px] font-extrabold">
-                            <AlertTriangle className="w-3 h-3" /> Alergia: {activeProfile.allergies}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <h2 className="text-xl sm:text-2xl font-black tracking-tight truncate">
-                          {activeProfile.name}
-                        </h2>
-                        <button
-                          type="button"
-                          onClick={() => openEditProfile(activeProfile)}
-                          title="Editar dados da criança"
-                          className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 transition-colors cursor-pointer"
+                        <Button
+                          size="sm"
+                          onClick={openRegisterNewVaccine}
+                          className="bg-white text-teal-900 hover:bg-teal-50 font-extrabold gap-1.5 shadow-sm"
                         >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-white/90 font-medium">
-                        <span>🎂 Nasc.: <strong>{formatDateBR(activeProfile.birth_date)}</strong> ({plan.ageFormatted})</span>
-                        {activeProfile.cns_sus && <span>🪪 CNS/SUS: <strong>{activeProfile.cns_sus}</strong></span>}
-                        {activeProfile.pediatrician_name && (
-                          <span className="inline-flex items-center gap-1">
-                            <Stethoscope className="w-3.5 h-3.5" /> {activeProfile.pediatrician_name}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="pt-1.5 max-w-md">
-                        <div className="flex items-center justify-between text-[11px] text-white/85 font-semibold mb-1">
-                          <span>Esquema completo do calendário</span>
-                          <span className="tabular-nums font-extrabold">
-                            {plan.stats.appliedPni} / {plan.stats.totalPni} doses PNI ({plan.stats.overallPct}%)
-                          </span>
-                        </div>
-                        <div className="h-2 rounded-full bg-black/20 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-white transition-all duration-700"
-                            style={{ width: `${plan.stats.overallPct}%` }}
-                          />
-                        </div>
+                          <Syringe className="w-4 h-4" /> Registrar Vacina
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={copyWhatsAppSummary}
+                          className="bg-white/15 hover:bg-white/25 text-white border border-white/25 font-bold gap-1.5"
+                        >
+                          <Copy className="w-3.5 h-3.5" /> Resumo
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => window.print()}
+                          className="bg-white/15 hover:bg-white/25 text-white border border-white/25 font-bold gap-1.5"
+                        >
+                          <Printer className="w-3.5 h-3.5" /> Imprimir (1 folha)
+                        </Button>
                       </div>
                     </div>
                   </div>
 
-                  {/* Ações Rápidas (sem Visita em Lote; botão renomeado para Registrar Vacina) */}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      size="sm"
-                      onClick={openRegisterNewVaccine}
-                      className="bg-white text-teal-900 hover:bg-teal-50 font-extrabold gap-1.5 shadow-sm"
+                  {/* 4 KPIs TÁTEIS CLICÁVEIS (somente na tela standalone) */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border bg-card">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('history')}
+                      className="p-4 flex items-center gap-3 text-left hover:bg-muted/40 transition-colors cursor-pointer"
                     >
-                      <Syringe className="w-4 h-4" /> Registrar Vacina
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={copyWhatsAppSummary}
-                      className="bg-white/15 hover:bg-white/25 text-white border border-white/25 font-bold gap-1.5"
-                      title="Copiar resumo completo para enviar no WhatsApp ou ao pediatra"
-                    >
-                      <Copy className="w-3.5 h-3.5" /> Resumo
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => window.print()}
-                      className="bg-white/15 hover:bg-white/25 text-white border border-white/25 font-bold gap-1.5"
-                      title="Imprimir tabela inteligente estilo caderneta em 1 folha A4"
-                    >
-                      <Printer className="w-3.5 h-3.5" /> Imprimir (1 folha)
-                    </Button>
-                  </div>
-                </div>
-              </div>
-              )}
+                      <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                        <CheckCircle2 className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Aplicadas</p>
+                        <p className="text-xl font-black tabular-nums leading-tight">{plan.stats.appliedTotal}</p>
+                        <p className="text-[11px] text-muted-foreground">registradas na carteira</p>
+                      </div>
+                    </button>
 
-              {/* 4 KPIs TÁTEIS */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border bg-card">
-                <div className="p-4 flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                    <CheckCircle2 className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Aplicadas</p>
-                    <p className="text-xl font-black tabular-nums leading-tight">{plan.stats.appliedTotal}</p>
-                    <p className="text-[11px] text-muted-foreground">
-                      {plan.extraDoses.length > 0
-                        ? `${plan.stats.appliedPni} PNI + ${plan.extraDoses.length} priv./extras`
-                        : 'registradas na carteira'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className={cn('p-4 flex items-center gap-3', plan.stats.overdueCount > 0 && 'bg-rose-500/5')}>
-                  <div
-                    className={cn(
-                      'w-10 h-10 rounded-xl flex items-center justify-center shrink-0',
-                      plan.stats.overdueCount > 0
-                        ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                        : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                    )}
-                  >
-                    <AlertTriangle className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Em Atraso</p>
-                    <p
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('schedule')}
                       className={cn(
-                        'text-xl font-black tabular-nums leading-tight',
-                        plan.stats.overdueCount > 0
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : 'text-emerald-600 dark:text-emerald-400'
+                        'p-4 flex items-center gap-3 text-left hover:bg-muted/40 transition-colors cursor-pointer',
+                        plan.stats.overdueCount > 0 && 'bg-rose-500/5'
                       )}
                     >
-                      {plan.stats.overdueCount}
-                    </p>
-                    <p className="text-[11px] text-muted-foreground">
-                      {plan.stats.overdueCount > 0 ? 'pendentes de regularização' : 'tudo em dia! 🎉'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="p-4 flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-                    <Clock className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Próx. 30 dias</p>
-                    <p className="text-xl font-black tabular-nums leading-tight">{plan.stats.dueSoonCount}</p>
-                    <p className="text-[11px] text-muted-foreground">doses para agendar</p>
-                  </div>
-                </div>
-
-                <div className="p-4 flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
-                    <CalendarClock className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Próxima Ida</p>
-                    {plan.stats.nextVisit ? (
-                      <>
-                        <p className="text-base font-black tabular-nums leading-tight truncate">
-                          {plan.stats.nextVisit.urgency === 'overdue'
-                            ? 'O quanto antes'
-                            : formatDateBR(plan.stats.nextVisit.date)}
-                        </p>
-                        <p className="text-[11px] text-muted-foreground truncate">
-                          {plan.stats.nextVisit.doses.length}{' '}
-                          {plan.stats.nextVisit.doses.length === 1 ? 'vacina' : 'vacinas'} •{' '}
-                          {plan.stats.nextVisit.urgency === 'overdue'
-                            ? 'em atraso'
-                            : formatRelativeDaysBR(plan.stats.nextVisit.daysUntil)}
-                        </p>
-                      </>
-                    ) : (
-                      <>
-                        <p className="text-base font-black text-emerald-600 leading-tight">Completo!</p>
-                        <p className="text-[11px] text-muted-foreground">Esquema concluído</p>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </Card>
-
-            {/* BANNER DESTAQUE DA PRÓXIMA VISITA RECOMENDADA */}
-            {plan.stats.nextVisit && (
-              <Card
-                className={cn(
-                  'border-b-[3px] shadow-xs',
-                  plan.stats.nextVisit.urgency === 'overdue'
-                    ? 'border-rose-500/40 bg-rose-500/[0.04]'
-                    : plan.stats.nextVisit.urgency === 'due_soon'
-                      ? 'border-amber-500/40 bg-amber-500/[0.04]'
-                      : 'border-sky-500/35 bg-sky-500/[0.03]'
-                )}
-              >
-                <CardContent className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  <div className="space-y-2 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge
+                      <div
                         className={cn(
-                          'font-extrabold text-[11px] gap-1',
-                          plan.stats.nextVisit.urgency === 'overdue'
-                            ? 'bg-rose-600 text-white'
-                            : plan.stats.nextVisit.urgency === 'due_soon'
-                              ? 'bg-amber-500 text-amber-950'
-                              : 'bg-sky-600 text-white'
+                          'w-10 h-10 rounded-xl flex items-center justify-center shrink-0',
+                          plan.stats.overdueCount > 0
+                            ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                            : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
                         )}
                       >
-                        <Sparkles className="w-3 h-3" />
-                        {plan.stats.nextVisit.urgency === 'overdue'
-                          ? 'Atenção • Próxima Ação'
-                          : `Próxima Visita • ${formatDateBR(plan.stats.nextVisit.date)}`}
-                      </Badge>
-                      <span className="text-sm font-extrabold text-foreground">
-                        {plan.stats.nextVisit.title}
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        ({plan.stats.nextVisit.subtitle})
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {plan.stats.nextVisit.doses.map((d) => (
-                        <span
-                          key={d.id}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-card border border-border text-xs font-semibold shadow-2xs"
+                        <AlertTriangle className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Em Atraso</p>
+                        <p
+                          className={cn(
+                            'text-xl font-black tabular-nums leading-tight',
+                            plan.stats.overdueCount > 0
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          )}
                         >
-                          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: d.accent }} />
-                          <span>{d.shortName}</span>
-                          <span className="text-[10px] text-muted-foreground font-bold">({d.doseLabel})</span>
-                        </span>
-                      ))}
-                    </div>
-                  </div>
+                          {plan.stats.overdueCount}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          {plan.stats.overdueCount > 0 ? 'pendentes de regularização' : 'tudo em dia! 🎉'}
+                        </p>
+                      </div>
+                    </button>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => scheduleCalendarMutation.mutate(plan.stats.nextVisit!)}
-                      disabled={scheduleCalendarMutation.isPending}
-                      className="gap-1.5 font-bold"
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('schedule')}
+                      className="p-4 flex items-center gap-3 text-left hover:bg-muted/40 transition-colors cursor-pointer"
                     >
-                      <CalendarPlus className="w-3.5 h-3.5 text-teal-600" /> Agenda CasaPlan
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => openGoogleCalendarVisit(plan.stats.nextVisit!)}
-                      className="gap-1.5 font-bold"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5 text-sky-600" /> Google Calendar
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
+                      <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                        <Clock className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Próx. 30 dias</p>
+                        <p className="text-xl font-black tabular-nums leading-tight">{plan.stats.dueSoonCount}</p>
+                        <p className="text-[11px] text-muted-foreground">doses para agendar</p>
+                      </div>
+                    </button>
 
-            {/* ABAS PRINCIPAIS */}
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('schedule')}
+                      className="p-4 flex items-center gap-3 text-left hover:bg-muted/40 transition-colors cursor-pointer"
+                    >
+                      <div className="w-10 h-10 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                        <CalendarClock className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Próxima Ida</p>
+                        {plan.stats.nextVisit ? (
+                          <>
+                            <p className="text-base font-black tabular-nums leading-tight truncate">
+                              {plan.stats.nextVisit.urgency === 'overdue'
+                                ? 'O quanto antes'
+                                : formatDateBR(plan.stats.nextVisit.date)}
+                            </p>
+                            <p className="text-[11px] text-muted-foreground truncate">
+                              {plan.stats.nextVisit.doses.length}{' '}
+                              {plan.stats.nextVisit.doses.length === 1 ? 'vacina' : 'vacinas'} •{' '}
+                              {plan.stats.nextVisit.urgency === 'overdue'
+                                ? 'em atraso'
+                                : formatRelativeDaysBR(plan.stats.nextVisit.daysUntil)}
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <p className="text-base font-black text-emerald-600 leading-tight">Completo!</p>
+                            <p className="text-[11px] text-muted-foreground">Esquema concluído</p>
+                          </>
+                        )}
+                      </div>
+                    </button>
+                  </div>
+                </>
+              )}
+            </Card>
+
+            {/* ABAS PRINCIPAIS (3 ABAS LIMPAS SEM SOBREPOSIÇÃO) */}
             <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <TabsList className="flex overflow-x-auto no-scrollbar sm:inline-grid sm:grid-cols-4 h-auto gap-1 p-1">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <TabsList className="grid grid-cols-3 w-full sm:w-auto sm:inline-grid h-auto gap-1 p-1">
                   <TabsTrigger value="schedule" className="gap-1.5 py-2 text-xs font-bold">
-                    <CalendarClock className="w-4 h-4" /> Próximas & Agenda
+                    <CalendarClock className="w-4 h-4" /> Próximas
                     {plan.plannedVisits.length > 0 && (
                       <Badge variant="secondary" className="ml-0.5 text-[10px] px-1.5 py-0 h-4">
                         {plan.plannedVisits.length}
@@ -1483,20 +1598,45 @@ export default function VaccinesPage({
                     )}
                   </TabsTrigger>
                   <TabsTrigger value="booklet" className="gap-1.5 py-2 text-xs font-bold">
-                    <BookOpen className="w-4 h-4" /> Caderneta PNI
-                  </TabsTrigger>
-                  <TabsTrigger value="series" className="gap-1.5 py-2 text-xs font-bold">
-                    <Layers className="w-4 h-4" /> Esquemas por Vacina
+                    <BookOpen className="w-4 h-4" /> Caderneta
                   </TabsTrigger>
                   <TabsTrigger value="history" className="gap-1.5 py-2 text-xs font-bold">
-                    <History className="w-4 h-4" /> Histórico & Extras ({doses.length})
+                    <History className="w-4 h-4" /> Histórico ({doses.length})
                   </TabsTrigger>
                 </TabsList>
 
-                <div className="flex items-center gap-3 self-end sm:self-auto">
+                <div className="flex flex-wrap items-center gap-3">
+                  {/* Seletor de Escopo do Calendário: SUS (PNI) vs Completo (+ SBIm Privada) */}
+                  <div className="inline-flex items-center rounded-xl border bg-card p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => togglePrivateSbim(false)}
+                      className={cn(
+                        'px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer',
+                        !includePrivateSbim
+                          ? 'bg-teal-600 text-white shadow-2xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      SUS (PNI)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => togglePrivateSbim(true)}
+                      className={cn(
+                        'px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer',
+                        includePrivateSbim
+                          ? 'bg-violet-600 text-white shadow-2xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      + Privada (SBIm)
+                    </button>
+                  </div>
+
                   <label className="flex items-center gap-2 text-xs font-semibold text-muted-foreground cursor-pointer select-none">
                     <Switch checked={includePreadolescent} onCheckedChange={setIncludePreadolescent} />
-                    <span>Incluir 9 a 14 anos (HPV/Dengue/ACWY)</span>
+                    <span>9–14 anos</span>
                   </label>
                 </div>
               </div>
@@ -1515,533 +1655,695 @@ export default function VaccinesPage({
                   </Card>
                 ) : (
                   <div className="space-y-4">
-                    {plan.plannedVisits.map((visit) => {
-                      const isOverdue = visit.urgency === 'overdue';
-                      const isSoon = visit.urgency === 'due_soon';
+                    {(() => {
+                      const immediateCount = plan.plannedVisits.some((v) => v.urgency === 'overdue') ? 3 : 2;
+                      const visibleVisits = showAllFutureVisits
+                        ? plan.plannedVisits
+                        : plan.plannedVisits.slice(0, immediateCount);
+                      const hiddenCount = plan.plannedVisits.length - visibleVisits.length;
 
                       return (
-                        <Card
-                          key={visit.id}
-                          className={cn(
-                            'overflow-hidden border-b-[3px] transition-all',
-                            isOverdue
-                              ? 'border-rose-500/40'
-                              : isSoon
-                                ? 'border-amber-500/40'
-                                : 'border-border'
-                          )}
-                        >
-                          <div
-                            className={cn(
-                              'px-4 sm:px-5 py-3.5 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3',
-                              isOverdue
-                                ? 'bg-rose-500/10'
-                                : isSoon
-                                  ? 'bg-amber-500/10'
-                                  : 'bg-muted/40'
-                            )}
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div
+                        <>
+                          {visibleVisits.map((visit) => {
+                            const isOverdue = visit.urgency === 'overdue';
+                            const isSoon = visit.urgency === 'due_soon';
+
+                            return (
+                              <Card
+                                key={visit.id}
                                 className={cn(
-                                  'px-3 py-2 rounded-xl text-center shrink-0 min-w-[82px] border',
+                                  'overflow-hidden border-b-[3px] transition-all',
                                   isOverdue
-                                    ? 'bg-rose-600 text-white border-rose-700'
+                                    ? 'border-rose-500/40'
                                     : isSoon
-                                      ? 'bg-amber-500 text-amber-950 border-amber-600/30'
-                                      : 'bg-card text-foreground border-border'
+                                      ? 'border-amber-500/40'
+                                      : 'border-border'
                                 )}
                               >
-                                <p className="text-[10px] font-extrabold uppercase tracking-wider opacity-85">
-                                  {isOverdue ? 'Atraso' : 'Data'}
-                                </p>
-                                <p className="text-xs sm:text-sm font-black tabular-nums leading-tight mt-0.5">
-                                  {isOverdue ? 'Agora' : formatDateBR(visit.date)}
-                                </p>
+                                <div
+                                  className={cn(
+                                    'px-4 sm:px-5 py-3.5 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3',
+                                    isOverdue
+                                      ? 'bg-rose-500/10'
+                                      : isSoon
+                                        ? 'bg-amber-500/10'
+                                        : 'bg-muted/40'
+                                  )}
+                                >
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <div
+                                      className={cn(
+                                        'px-3 py-2 rounded-xl text-center shrink-0 min-w-[82px] border',
+                                        isOverdue
+                                          ? 'bg-rose-600 text-white border-rose-700'
+                                          : isSoon
+                                            ? 'bg-amber-500 text-amber-950 border-amber-600/30'
+                                            : 'bg-card text-foreground border-border'
+                                      )}
+                                    >
+                                      <p className="text-[10px] font-extrabold uppercase tracking-wider opacity-85">
+                                        {isOverdue ? 'Atraso' : 'Data'}
+                                      </p>
+                                      <p className="text-xs sm:text-sm font-black tabular-nums leading-tight mt-0.5">
+                                        {isOverdue ? 'Agora' : formatDateBR(visit.date)}
+                                      </p>
+                                    </div>
+                                    <div className="min-w-0">
+                                      <h3 className="text-sm sm:text-base font-extrabold text-foreground leading-tight">
+                                        {visit.title}
+                                      </h3>
+                                      <p className="text-xs text-muted-foreground mt-0.5">{visit.subtitle}</p>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => scheduleCalendarMutation.mutate(visit)}
+                                      className="h-8 text-xs font-bold gap-1"
+                                    >
+                                      <CalendarPlus className="w-3.5 h-3.5 text-teal-600" /> Agenda
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => openGoogleCalendarVisit(visit)}
+                                      className="h-8 text-xs font-bold gap-1"
+                                    >
+                                      <ExternalLink className="w-3.5 h-3.5 text-sky-600" /> Google
+                                    </Button>
+                                  </div>
+                                </div>
+
+                                <CardContent className="p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+                                  {visit.doses.map((dose) => {
+                                    const fullComputed = dose.scheduleCode
+                                      ? plan.items.find((i) => i.schedule.code === dose.scheduleCode)
+                                      : null;
+
+                                    return (
+                                      <div
+                                        key={dose.id}
+                                        className="p-3.5 rounded-xl border bg-background/60 hover:bg-card transition-colors flex flex-col justify-between gap-2.5 relative overflow-hidden"
+                                      >
+                                        <div
+                                          className="absolute left-0 top-0 bottom-0 w-1"
+                                          style={{ backgroundColor: dose.accent }}
+                                        />
+                                        <div className="pl-2 space-y-1.5">
+                                          <div className="flex items-start justify-between gap-2">
+                                            <div>
+                                              <p className="text-sm font-extrabold text-foreground leading-tight">
+                                                {dose.vaccineName}
+                                              </p>
+                                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                                <Badge variant="secondary" className="text-[10px] font-bold">
+                                                  {dose.doseLabel}
+                                                </Badge>
+                                                <Badge variant="outline" className="text-[10px]">
+                                                  {dose.milestoneLabel}
+                                                </Badge>
+                                                {fullComputed?.schedule.networkScope === 'sbim_extra' && (
+                                                  <Badge className="bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30 text-[10px]">
+                                                    SBIm Privada
+                                                  </Badge>
+                                                )}
+                                                {fullComputed?.wasRecalculatedByInterval && (
+                                                  <Badge className="bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30 text-[10px] gap-1">
+                                                    <Sparkles className="w-2.5 h-2.5" /> Intervalo recalculado
+                                                  </Badge>
+                                                )}
+                                              </div>
+                                            </div>
+                                            <div className="text-right shrink-0">
+                                              <p className="text-xs font-black tabular-nums">
+                                                {formatDateBR(dose.scheduledDate)}
+                                              </p>
+                                              <p
+                                                className={cn(
+                                                  'text-[10px] font-bold',
+                                                  dose.status === 'overdue'
+                                                    ? 'text-rose-600 dark:text-rose-400'
+                                                    : dose.status === 'due_soon'
+                                                      ? 'text-amber-600 dark:text-amber-400'
+                                                      : 'text-muted-foreground'
+                                                )}
+                                              >
+                                                {formatRelativeDaysBR(dose.daysUntilDue)}
+                                              </p>
+                                            </div>
+                                          </div>
+
+                                          <p className="text-[11px] text-muted-foreground leading-snug">
+                                            <strong className="text-foreground/80">Previne:</strong> {dose.diseasesPrevented}
+                                          </p>
+                                          <p className="text-[11px] text-teal-700 dark:text-teal-400 font-medium flex items-start gap-1">
+                                            <CalendarClock className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                            <span>{dose.dateReason}</span>
+                                          </p>
+                                        </div>
+
+                                        <div className="pl-2 pt-1 flex items-center justify-end gap-2 border-t border-border/50">
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            onClick={() =>
+                                              fullComputed
+                                                ? openRegisterPniDose(fullComputed)
+                                                : openRegisterFollowUpExtra(dose)
+                                            }
+                                            className="h-7 text-xs font-bold gap-1 border-teal-500/40 text-teal-700 dark:text-teal-300 hover:bg-teal-500/10"
+                                          >
+                                            <Syringe className="w-3.5 h-3.5" /> Registrar aplicação
+                                          </Button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </CardContent>
+                              </Card>
+                            );
+                          })}
+
+                          {plan.plannedVisits.length > immediateCount && (
+                            <div className="flex justify-center pt-1">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setShowAllFutureVisits((v) => !v)}
+                                className="h-8 text-xs font-bold gap-1.5"
+                              >
+                                <ChevronDown
+                                  className={cn('w-3.5 h-3.5 transition-transform', showAllFutureVisits && 'rotate-180')}
+                                />
+                                {showAllFutureVisits
+                                  ? 'Recolher visitas dos próximos anos'
+                                  : `Ver mais ${hiddenCount} ${hiddenCount === 1 ? 'visita futura' : 'visitas futuras'} do calendário`}
+                              </Button>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
+                )}
+              </TabsContent>
+
+              {/* ==================== ABA 2: CADERNETA UNIFICADA (POR IDADE | POR VACINA) ==================== */}
+              <TabsContent value="booklet" className="space-y-4">
+                <Card>
+                  <CardContent className="p-3.5 space-y-3">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2 flex-1">
+                        {/* Alternador Por Idade | Por Vacina */}
+                        <div className="inline-flex items-center rounded-xl border bg-muted/40 p-0.5 text-xs shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setBookletMode('age')}
+                            className={cn(
+                              'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-bold transition-colors cursor-pointer',
+                              bookletMode === 'age'
+                                ? 'bg-card text-foreground shadow-2xs border border-border/60'
+                                : 'text-muted-foreground hover:text-foreground'
+                            )}
+                          >
+                            <BookOpen className="w-3.5 h-3.5 text-teal-600" /> Por Idade
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setBookletMode('series')}
+                            className={cn(
+                              'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-bold transition-colors cursor-pointer',
+                              bookletMode === 'series'
+                                ? 'bg-card text-foreground shadow-2xs border border-border/60'
+                                : 'text-muted-foreground hover:text-foreground'
+                            )}
+                          >
+                            <Layers className="w-3.5 h-3.5 text-cyan-600" /> Por Vacina
+                          </button>
+                        </div>
+
+                        {bookletMode === 'age' && (
+                          <div className="relative flex-1 min-w-[200px] max-w-md">
+                            <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+                            <Input
+                              value={searchQuery}
+                              onChange={(e) => setSearchQuery(e.target.value)}
+                              placeholder="Buscar vacina ou doença (ex: meningite, sarampo)..."
+                              className="pl-9 h-9 text-xs"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {bookletMode === 'age' &&
+                        filteredMilestones.some((m) => m.appliedCount === m.totalCount && m.totalCount > 0) &&
+                        statusFilter === 'all' &&
+                        !searchQuery.trim() && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              const next = !expandAllCompleted;
+                              setExpandAllCompleted(next);
+                              setExpandedCompletedKeys({});
+                            }}
+                            className="h-8 text-xs font-bold text-muted-foreground hover:text-foreground gap-1 self-start md:self-auto"
+                          >
+                            <ChevronDown
+                              className={cn('w-3.5 h-3.5 transition-transform', expandAllCompleted && 'rotate-180')}
+                            />
+                            {expandAllCompleted ? 'Recolher concluídos' : 'Expandir concluídos'}
+                          </Button>
+                        )}
+                    </div>
+
+                    {bookletMode === 'age' && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                          [
+                            { id: 'all', label: `Todas (${plan.items.length})` },
+                            { id: 'applied', label: `Aplicadas (${plan.stats.appliedPni})` },
+                            { id: 'overdue', label: `Em atraso (${plan.items.filter((i) => i.status === 'overdue').length})` },
+                            { id: 'due_soon', label: `Próximas (${plan.items.filter((i) => i.status === 'due_soon').length})` },
+                            { id: 'upcoming', label: `Previstas (${plan.items.filter((i) => i.status === 'upcoming').length})` },
+                          ] as const
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setStatusFilter(f.id)}
+                            className={cn(
+                              'px-2.5 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer border',
+                              statusFilter === f.id
+                                ? 'bg-teal-600 text-white border-teal-700 shadow-2xs'
+                                : 'bg-background text-muted-foreground hover:text-foreground border-border'
+                            )}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+
+                {bookletMode === 'age' ? (
+                  <div className="space-y-3.5">
+                    {filteredMilestones.map((milestone) => {
+                      const allDone = milestone.appliedCount === milestone.totalCount && milestone.totalCount > 0;
+                      const forceOpen = statusFilter !== 'all' || Boolean(searchQuery.trim());
+                      const isExpanded =
+                        !allDone ||
+                        forceOpen ||
+                        (expandedCompletedKeys[milestone.key] ?? expandAllCompleted);
+
+                      return (
+                        <Card key={milestone.key} className="overflow-hidden border-b-[3px]">
+                          <div
+                            role={allDone && !forceOpen ? 'button' : undefined}
+                            tabIndex={allDone && !forceOpen ? 0 : undefined}
+                            onClick={() => {
+                              if (!allDone || forceOpen) return;
+                              setExpandedCompletedKeys((prev) => ({
+                                ...prev,
+                                [milestone.key]: !(prev[milestone.key] ?? expandAllCompleted),
+                              }));
+                            }}
+                            onKeyDown={(e) => {
+                              if ((e.key === 'Enter' || e.key === ' ') && allDone && !forceOpen) {
+                                e.preventDefault();
+                                setExpandedCompletedKeys((prev) => ({
+                                  ...prev,
+                                  [milestone.key]: !(prev[milestone.key] ?? expandAllCompleted),
+                                }));
+                              }
+                            }}
+                            className={cn(
+                              'px-4 sm:px-5 py-3 bg-muted/40 flex flex-wrap items-center justify-between gap-2 transition-colors',
+                              isExpanded && 'border-b',
+                              allDone && !forceOpen && 'cursor-pointer hover:bg-muted/70 select-none'
+                            )}
+                          >
+                            <div className="flex items-center gap-3">
+                              <div
+                                className={cn(
+                                  'w-9 h-9 rounded-xl flex items-center justify-center font-black text-xs shrink-0 border',
+                                  allDone
+                                    ? 'bg-emerald-600 text-white border-emerald-700'
+                                    : milestone.overdueCount > 0
+                                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                                      : 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30'
+                                )}
+                              >
+                                {allDone ? <CheckCircle2 className="w-4.5 h-4.5" /> : milestone.key.toUpperCase()}
                               </div>
-                              <div className="min-w-0">
-                                <h3 className="text-sm sm:text-base font-extrabold text-foreground leading-tight">
-                                  {visit.title}
-                                </h3>
-                                <p className="text-xs text-muted-foreground mt-0.5">{visit.subtitle}</p>
+                              <div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <h3 className="text-sm sm:text-base font-black text-foreground">
+                                    {milestone.label}
+                                  </h3>
+                                  <Badge variant="outline" className="text-[10px] font-bold tabular-nums">
+                                    Ref.: {formatDateBR(milestone.targetDate)}
+                                  </Badge>
+                                </div>
+                                <p className="text-xs text-muted-foreground">{milestone.subtitle}</p>
                               </div>
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => scheduleCalendarMutation.mutate(visit)}
-                                className="h-8 text-xs font-bold gap-1"
+                            <div className="flex items-center gap-2">
+                              <Badge
+                                className={cn(
+                                  'font-extrabold text-xs tabular-nums',
+                                  allDone
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                                    : 'bg-secondary text-secondary-foreground'
+                                )}
                               >
-                                <CalendarPlus className="w-3.5 h-3.5 text-teal-600" /> Agenda
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => openGoogleCalendarVisit(visit)}
-                                className="h-8 text-xs font-bold gap-1"
-                              >
-                                <ExternalLink className="w-3.5 h-3.5 text-sky-600" /> Google
-                              </Button>
+                                {milestone.appliedCount}/{milestone.totalCount} concluídas
+                              </Badge>
+                              {allDone && !forceOpen && (
+                                <ChevronDown
+                                  className={cn(
+                                    'w-4 h-4 text-muted-foreground transition-transform duration-200',
+                                    isExpanded && 'rotate-180'
+                                  )}
+                                />
+                              )}
                             </div>
                           </div>
 
-                          <CardContent className="p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
-                            {visit.doses.map((dose) => {
-                              const fullComputed = dose.scheduleCode
-                                ? plan.items.find((i) => i.schedule.code === dose.scheduleCode)
-                                : null;
+                          {isExpanded && (
+                            <CardContent className="p-4 grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                              {milestone.items.map((item) => {
+                                const rec = item.record;
+                                const appliedAge = rec ? getAppliedAgeText(activeProfile.birth_date, rec.applied_date) : null;
+                                const daysSinceApplied = rec ? diffDaysDateOnly(rec.applied_date, plan.today) : null;
+                                const isRecentPostVaccine = daysSinceApplied !== null && daysSinceApplied >= 0 && daysSinceApplied <= 2;
 
-                              return (
-                                <div
-                                  key={dose.id}
-                                  className="p-3.5 rounded-xl border bg-background/60 hover:bg-card transition-colors flex flex-col justify-between gap-2.5 relative overflow-hidden"
-                                >
+                                return (
                                   <div
-                                    className="absolute left-0 top-0 bottom-0 w-1"
-                                    style={{ backgroundColor: dose.accent }}
-                                  />
-                                  <div className="pl-2 space-y-1.5">
-                                    <div className="flex items-start justify-between gap-2">
-                                      <div>
-                                        <p className="text-sm font-extrabold text-foreground leading-tight">
-                                          {dose.vaccineName}
-                                        </p>
-                                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                                          <Badge variant="secondary" className="text-[10px] font-bold">
-                                            {dose.doseLabel}
-                                          </Badge>
-                                          <Badge variant="outline" className="text-[10px]">
-                                            {dose.milestoneLabel}
-                                          </Badge>
-                                          {fullComputed?.wasRecalculatedByInterval && (
-                                            <Badge className="bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30 text-[10px] gap-1">
-                                              <Sparkles className="w-2.5 h-2.5" /> Intervalo recalculado
+                                    key={item.schedule.code}
+                                    className={cn(
+                                      'rounded-2xl border p-4 flex flex-col justify-between gap-3 relative overflow-hidden transition-all',
+                                      item.status === 'applied'
+                                        ? 'bg-emerald-500/[0.03] border-emerald-500/30'
+                                        : item.status === 'overdue'
+                                          ? 'bg-rose-500/[0.03] border-rose-500/35'
+                                          : 'bg-card border-border hover:border-teal-500/40'
+                                    )}
+                                  >
+                                    <div
+                                      className="absolute left-0 top-0 bottom-0 w-1.5"
+                                      style={{ backgroundColor: item.schedule.accent }}
+                                    />
+
+                                    <div className="pl-2 space-y-2">
+                                      <div className="flex items-start justify-between gap-2">
+                                        <div>
+                                          <h4 className="text-sm font-extrabold text-foreground leading-snug">
+                                            {item.schedule.vaccineName}
+                                          </h4>
+                                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                            <Badge variant="secondary" className="text-[10px] font-bold">
+                                              {item.schedule.doseLabel}
                                             </Badge>
+                                            <Badge variant="outline" className="text-[10px]">
+                                              Via {item.schedule.route}
+                                            </Badge>
+                                            {item.schedule.networkScope === 'sbim_extra' && (
+                                              <Badge className="text-[10px] font-bold bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-500/30">
+                                                SBIm Privada
+                                              </Badge>
+                                            )}
+                                            {isRecentPostVaccine && (
+                                              <Badge className="text-[10px] font-bold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30">
+                                                Pós-vacina (48h)
+                                              </Badge>
+                                            )}
+                                          </div>
+                                        </div>
+                                        {rec ? (
+                                          <Badge
+                                            variant="outline"
+                                            className={cn(
+                                              'text-[10px] font-bold shrink-0',
+                                              rec.network_type === 'private'
+                                                ? 'border-violet-500/40 text-violet-700 dark:text-violet-300 bg-violet-500/10'
+                                                : 'border-teal-500/40 text-teal-700 dark:text-teal-300 bg-teal-500/10'
+                                            )}
+                                          >
+                                            {rec.network_type === 'private' ? 'Rede Privada' : 'SUS'}
+                                          </Badge>
+                                        ) : (
+                                          statusBadge(item.status)
+                                        )}
+                                      </div>
+
+                                      <p className="text-xs text-muted-foreground leading-relaxed">
+                                        <strong className="text-foreground/80">Previne:</strong>{' '}
+                                        {item.schedule.diseasesPrevented}
+                                      </p>
+
+                                      {rec ? (
+                                        <div className="rounded-xl bg-emerald-500/10 border border-dashed border-emerald-600/35 p-2.5 space-y-1">
+                                          <span className="text-[11px] font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-300 flex flex-wrap items-center gap-1">
+                                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                            <span>Aplicada em {formatDateBR(rec.applied_date)}</span>
+                                            {appliedAge && (
+                                              <span className="font-normal normal-case tracking-normal text-muted-foreground">
+                                                ({appliedAge})
+                                              </span>
+                                            )}
+                                          </span>
+
+                                          {item.coveredByEquivalent && (
+                                            <p className="text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                                              ✓ Coberta via {rec.vaccine_name} ({rec.dose_label})
+                                            </p>
+                                          )}
+
+                                          <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-foreground/85">
+                                            {rec.lot_number && (
+                                              <span className="truncate">
+                                                <strong>Lote:</strong> {rec.lot_number}
+                                              </span>
+                                            )}
+                                            {rec.manufacturer && (
+                                              <span className="truncate">
+                                                <strong>Fabricante:</strong> {rec.manufacturer}
+                                              </span>
+                                            )}
+                                            {rec.location_name && (
+                                              <span className="truncate col-span-2">
+                                                <strong>Local:</strong> {rec.location_name}
+                                              </span>
+                                            )}
+                                            {rec.professional_name && (
+                                              <span className="truncate">
+                                                <strong>Prof.:</strong> {rec.professional_name}
+                                              </span>
+                                            )}
+                                            {rec.application_site && (
+                                              <span className="truncate">
+                                                <strong>Local apl.:</strong> {rec.application_site}
+                                              </span>
+                                            )}
+                                            {rec.reactions && rec.reactions !== 'Sem reações' && (
+                                              <span className="col-span-2 text-amber-700 dark:text-amber-300 font-medium">
+                                                <strong>Reação:</strong> {rec.reactions}
+                                              </span>
+                                            )}
+                                          </div>
+
+                                          {rec.attachment_url && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setPreviewPhotoUrl(rec.attachment_url!)}
+                                              className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-700 dark:text-teal-300 hover:underline pt-1 cursor-pointer"
+                                            >
+                                              <ImageIcon className="w-3.5 h-3.5" /> Ver foto do carimbo/etiqueta
+                                            </button>
                                           )}
                                         </div>
-                                      </div>
-                                      <div className="text-right shrink-0">
-                                        <p className="text-xs font-black tabular-nums">
-                                          {formatDateBR(dose.scheduledDate)}
+                                      ) : (
+                                        <div className="rounded-xl bg-muted/50 border border-border/70 p-2.5 space-y-1">
+                                          <div className="flex items-center justify-between text-xs">
+                                            <span className="font-bold text-foreground">
+                                              Data prevista:{' '}
+                                              <span className="tabular-nums">{formatDateBR(item.scheduledDate)}</span>
+                                            </span>
+                                            <span
+                                              className={cn(
+                                                'text-[11px] font-bold',
+                                                item.status === 'overdue'
+                                                  ? 'text-rose-600 dark:text-rose-400'
+                                                  : item.status === 'due_soon'
+                                                    ? 'text-amber-600 dark:text-amber-400'
+                                                    : 'text-muted-foreground'
+                                              )}
+                                            >
+                                              {formatRelativeDaysBR(item.daysUntilDue)}
+                                            </span>
+                                          </div>
+                                          <p className="text-[11px] text-muted-foreground leading-snug">{item.dateReason}</p>
+                                        </div>
+                                      )}
+
+                                      {!rec && (
+                                        <p className="text-[11px] text-muted-foreground/90 italic leading-snug">
+                                          💡 {item.schedule.clinicalNote}
                                         </p>
-                                        <p
-                                          className={cn(
-                                            'text-[10px] font-bold',
-                                            dose.status === 'overdue'
-                                              ? 'text-rose-600 dark:text-rose-400'
-                                              : dose.status === 'due_soon'
-                                                ? 'text-amber-600 dark:text-amber-400'
-                                                : 'text-muted-foreground'
-                                          )}
-                                        >
-                                          {formatRelativeDaysBR(dose.daysUntilDue)}
-                                        </p>
-                                      </div>
+                                      )}
                                     </div>
 
-                                    <p className="text-[11px] text-muted-foreground leading-snug">
-                                      <strong className="text-foreground/80">Previne:</strong> {dose.diseasesPrevented}
-                                    </p>
-                                    <p className="text-[11px] text-teal-700 dark:text-teal-400 font-medium flex items-start gap-1">
-                                      <CalendarClock className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                                      <span>{dose.dateReason}</span>
-                                    </p>
+                                    <div className="pl-2 pt-2 border-t border-border/50 flex flex-wrap items-center justify-between gap-1.5">
+                                      {rec ? (
+                                        <>
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            onClick={() => openPostVaccineModal(rec)}
+                                            className="h-7 text-xs gap-1 border-rose-500/35 text-rose-700 dark:text-rose-300 hover:bg-rose-500/10"
+                                            title="Registrar reação pós-vacinal ou febre/antitérmico"
+                                          >
+                                            <Thermometer className="w-3 h-3" /> Reação / Febre
+                                          </Button>
+                                          <div className="flex items-center gap-1 ml-auto">
+                                            <Button
+                                              size="sm"
+                                              variant="ghost"
+                                              onClick={() => openEditRecord(rec)}
+                                              className="h-7 text-xs gap-1"
+                                            >
+                                              <Pencil className="w-3 h-3" /> Editar
+                                            </Button>
+                                            <Button
+                                              size="sm"
+                                              variant="ghost"
+                                              onClick={async () => {
+                                                const ok = await confirmDialog({
+                                                  title: 'Remover registro de vacina?',
+                                                  description: `Isso apagará o registro de ${rec.vaccine_name} (${rec.dose_label}) e recalculará o cronograma.`,
+                                                  confirmText: 'Remover',
+                                                  variant: 'destructive',
+                                                });
+                                                if (ok) deleteDoseMutation.mutate(rec.id);
+                                              }}
+                                              className="h-7 text-xs gap-1 text-rose-600 hover:text-rose-700 hover:bg-rose-500/10"
+                                            >
+                                              <Trash2 className="w-3 h-3" /> Excluir
+                                            </Button>
+                                          </div>
+                                        </>
+                                      ) : (
+                                        <Button
+                                          size="sm"
+                                          onClick={() => openRegisterPniDose(item)}
+                                          className="h-8 text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white gap-1.5 ml-auto"
+                                        >
+                                          <Syringe className="w-3.5 h-3.5" /> Registrar aplicação
+                                        </Button>
+                                      )}
+                                    </div>
                                   </div>
-
-                                  <div className="pl-2 pt-1 flex items-center justify-end gap-2 border-t border-border/50">
-                                    {fullComputed ? (
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        onClick={() => openRegisterPniDose(fullComputed)}
-                                        className="h-7 text-xs font-bold gap-1 border-teal-500/40 text-teal-700 dark:text-teal-300 hover:bg-teal-500/10"
-                                      >
-                                        <CheckCircle2 className="w-3.5 h-3.5" /> Marcar como tomada
-                                      </Button>
-                                    ) : (
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        onClick={() => openRegisterFollowUpExtra(dose)}
-                                        className="h-7 text-xs font-bold gap-1 border-violet-500/40 text-violet-700 dark:text-violet-300 hover:bg-violet-500/10"
-                                      >
-                                        <CheckCircle2 className="w-3.5 h-3.5" /> Registrar dose
-                                      </Button>
-                                    )}
-                                  </div>
+                                );
+                              })}
+                            </CardContent>
+                          )}
+                        </Card>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {plan.series.map((s) => {
+                      const isComplete = s.appliedCount === s.totalCount;
+                      return (
+                        <Card key={s.groupId} className="overflow-hidden border-b-[3px]">
+                          <CardHeader className="pb-3 pt-4 px-4">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span
+                                  className="w-3.5 h-3.5 rounded-full shrink-0 ring-4 ring-black/5 dark:ring-white/10"
+                                  style={{ backgroundColor: s.accent }}
+                                />
+                                <div className="min-w-0">
+                                  <CardTitle className="text-sm font-black truncate">{s.groupName}</CardTitle>
+                                  <CardDescription className="text-[11px] line-clamp-1 mt-0.5">
+                                    {s.diseasesPrevented}
+                                  </CardDescription>
                                 </div>
-                              );
-                            })}
+                              </div>
+                              <Badge
+                                className={cn(
+                                  'text-[11px] font-extrabold tabular-nums shrink-0',
+                                  isComplete
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                                    : 'bg-muted text-foreground'
+                                )}
+                              >
+                                {s.appliedCount}/{s.totalCount}
+                              </Badge>
+                            </div>
+                          </CardHeader>
+
+                          <CardContent className="px-4 pb-4 space-y-2.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {s.doses.map((dose, idx) => (
+                                <div key={dose.schedule.code} className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => openRegisterPniDose(dose)}
+                                    className={cn(
+                                      'px-3 py-2 rounded-xl border text-left transition-all cursor-pointer hover:scale-[1.02] active:scale-[0.98]',
+                                      dose.status === 'applied'
+                                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-900 dark:text-emerald-200'
+                                        : dose.status === 'overdue'
+                                          ? 'bg-rose-500/10 border-rose-500/40 text-rose-900 dark:text-rose-200'
+                                          : dose.status === 'due_soon'
+                                            ? 'bg-amber-500/10 border-amber-500/40 text-amber-900 dark:text-amber-200'
+                                            : 'bg-muted/50 border-border text-foreground'
+                                    )}
+                                  >
+                                    <div className="flex items-center gap-1 text-[11px] font-extrabold">
+                                      {dose.status === 'applied' ? (
+                                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                      ) : dose.status === 'overdue' ? (
+                                        <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                                      ) : (
+                                        <Clock className="w-3.5 h-3.5 text-muted-foreground" />
+                                      )}
+                                      <span>{dose.schedule.doseLabel}</span>
+                                    </div>
+                                    <p className="text-[10px] opacity-80 tabular-nums mt-0.5 font-semibold">
+                                      {dose.record
+                                        ? formatDateBR(dose.record.applied_date)
+                                        : `${dose.schedule.milestoneLabel} • ${formatDateBR(dose.scheduledDate)}`}
+                                    </p>
+                                  </button>
+                                  {idx < s.doses.length - 1 && (
+                                    <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+
+                            {s.nextPending && (
+                              <p className="text-[11px] text-muted-foreground bg-muted/40 rounded-lg px-2.5 py-1.5">
+                                <strong>Próxima ({s.nextPending.schedule.doseLabel}):</strong>{' '}
+                                {formatDateBR(s.nextPending.scheduledDate)} — {s.nextPending.dateReason}
+                              </p>
+                            )}
                           </CardContent>
                         </Card>
                       );
                     })}
                   </div>
                 )}
-              </TabsContent>
-
-              {/* ==================== ABA 2: CADERNETA COMPLETA POR IDADE (PNI) ==================== */}
-              <TabsContent value="booklet" className="space-y-4">
-                <Card>
-                  <CardContent className="p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
-                    <div className="relative flex-1 max-w-md">
-                      <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
-                      <Input
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Buscar por vacina ou doença (ex: meningite, sarampo, pólio)..."
-                        className="pl-9 h-9 text-xs"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(
-                        [
-                          { id: 'all', label: `Todas (${plan.items.length})` },
-                          { id: 'applied', label: `Aplicadas (${plan.stats.appliedPni})` },
-                          { id: 'overdue', label: `Em atraso (${plan.items.filter((i) => i.status === 'overdue').length})` },
-                          { id: 'due_soon', label: `Próximas (${plan.items.filter((i) => i.status === 'due_soon').length})` },
-                          { id: 'upcoming', label: `Previstas (${plan.items.filter((i) => i.status === 'upcoming').length})` },
-                        ] as const
-                      ).map((f) => (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => setStatusFilter(f.id)}
-                          className={cn(
-                            'px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer border',
-                            statusFilter === f.id
-                              ? 'bg-teal-600 text-white border-teal-700 shadow-2xs'
-                              : 'bg-background text-muted-foreground hover:text-foreground border-border'
-                          )}
-                        >
-                          {f.label}
-                        </button>
-                      ))}
-                    </div>
-                  </CardContent>
-                </Card>
-
-                <div className="space-y-5">
-                  {filteredMilestones.map((milestone) => {
-                    const allDone = milestone.appliedCount === milestone.totalCount && milestone.totalCount > 0;
-
-                    return (
-                      <Card key={milestone.key} className="overflow-hidden border-b-[3px]">
-                        <div className="px-4 sm:px-5 py-3.5 bg-muted/40 border-b flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-3">
-                            <div
-                              className={cn(
-                                'w-10 h-10 rounded-xl flex items-center justify-center font-black text-xs shrink-0 border',
-                                allDone
-                                  ? 'bg-emerald-600 text-white border-emerald-700'
-                                  : milestone.overdueCount > 0
-                                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
-                                    : 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30'
-                              )}
-                            >
-                              {allDone ? <CheckCircle2 className="w-5 h-5" /> : milestone.key.toUpperCase()}
-                            </div>
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <h3 className="text-sm sm:text-base font-black text-foreground">
-                                  {milestone.label}
-                                </h3>
-                                <Badge variant="outline" className="text-[10px] font-bold tabular-nums">
-                                  Ref.: {formatDateBR(milestone.targetDate)}
-                                </Badge>
-                              </div>
-                              <p className="text-xs text-muted-foreground">{milestone.subtitle}</p>
-                            </div>
-                          </div>
-
-                          <Badge
-                            className={cn(
-                              'font-extrabold text-xs tabular-nums',
-                              allDone
-                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
-                                : 'bg-secondary text-secondary-foreground'
-                            )}
-                          >
-                            {milestone.appliedCount}/{milestone.totalCount} concluídas
-                          </Badge>
-                        </div>
-
-                        <CardContent className="p-4 grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                          {milestone.items.map((item) => {
-                            const rec = item.record;
-                            return (
-                              <div
-                                key={item.schedule.code}
-                                className={cn(
-                                  'rounded-2xl border p-4 flex flex-col justify-between gap-3 relative overflow-hidden transition-all',
-                                  item.status === 'applied'
-                                    ? 'bg-emerald-500/[0.03] border-emerald-500/30'
-                                    : item.status === 'overdue'
-                                      ? 'bg-rose-500/[0.03] border-rose-500/35'
-                                      : 'bg-card border-border hover:border-teal-500/40'
-                                )}
-                              >
-                                <div
-                                  className="absolute left-0 top-0 bottom-0 w-1.5"
-                                  style={{ backgroundColor: item.schedule.accent }}
-                                />
-
-                                <div className="pl-2 space-y-2">
-                                  <div className="flex items-start justify-between gap-2">
-                                    <div>
-                                      <h4 className="text-sm font-extrabold text-foreground leading-snug">
-                                        {item.schedule.vaccineName}
-                                      </h4>
-                                      <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                                        <Badge variant="secondary" className="text-[10px] font-bold">
-                                          {item.schedule.doseLabel}
-                                        </Badge>
-                                        <Badge variant="outline" className="text-[10px]">
-                                          Via {item.schedule.route}
-                                        </Badge>
-                                      </div>
-                                    </div>
-                                    {statusBadge(item.status)}
-                                  </div>
-
-                                  <p className="text-xs text-muted-foreground leading-relaxed">
-                                    <strong className="text-foreground/80">Previne:</strong>{' '}
-                                    {item.schedule.diseasesPrevented}
-                                  </p>
-
-                                  {rec ? (
-                                    <div className="rounded-xl bg-emerald-500/10 border border-dashed border-emerald-600/35 p-3 space-y-1.5">
-                                      <div className="flex items-center justify-between gap-2">
-                                        <span className="text-[11px] font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-300 flex items-center gap-1">
-                                          <ShieldCheck className="w-3.5 h-3.5" /> Aplicada em {formatDateBR(rec.applied_date)}
-                                        </span>
-                                        <Badge
-                                          variant="outline"
-                                          className={cn(
-                                            'text-[10px] font-bold',
-                                            rec.network_type === 'private'
-                                              ? 'border-violet-500/40 text-violet-700 dark:text-violet-300 bg-violet-500/10'
-                                              : 'border-teal-500/40 text-teal-700 dark:text-teal-300 bg-teal-500/10'
-                                          )}
-                                        >
-                                          {rec.network_type === 'private' ? 'Rede Privada' : 'SUS'}
-                                        </Badge>
-                                      </div>
-
-                                      {item.coveredByEquivalent && (
-                                        <p className="text-[10px] font-bold text-violet-700 dark:text-violet-300">
-                                          ✓ Coberta via {rec.vaccine_name} ({rec.dose_label})
-                                        </p>
-                                      )}
-
-                                      <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-foreground/85">
-                                        {rec.lot_number && (
-                                          <span className="truncate">
-                                            <strong>Lote:</strong> {rec.lot_number}
-                                          </span>
-                                        )}
-                                        {rec.manufacturer && (
-                                          <span className="truncate">
-                                            <strong>Fabricante:</strong> {rec.manufacturer}
-                                          </span>
-                                        )}
-                                        {rec.location_name && (
-                                          <span className="truncate col-span-2">
-                                            <strong>Local:</strong> {rec.location_name}
-                                          </span>
-                                        )}
-                                        {rec.professional_name && (
-                                          <span className="truncate">
-                                            <strong>Prof.:</strong> {rec.professional_name}
-                                          </span>
-                                        )}
-                                        {rec.application_site && (
-                                          <span className="truncate">
-                                            <strong>Local apl.:</strong> {rec.application_site}
-                                          </span>
-                                        )}
-                                        {rec.reactions && rec.reactions !== 'Sem reações' && (
-                                          <span className="col-span-2 text-amber-700 dark:text-amber-300 font-medium">
-                                            <strong>Reação:</strong> {rec.reactions}
-                                          </span>
-                                        )}
-                                      </div>
-
-                                      {rec.attachment_url && (
-                                        <button
-                                          type="button"
-                                          onClick={() => setPreviewPhotoUrl(rec.attachment_url!)}
-                                          className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-700 dark:text-teal-300 hover:underline pt-1 cursor-pointer"
-                                        >
-                                          <ImageIcon className="w-3.5 h-3.5" /> Ver foto do carimbo/etiqueta
-                                        </button>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    <div className="rounded-xl bg-muted/50 border border-border/70 p-2.5 space-y-1">
-                                      <div className="flex items-center justify-between text-xs">
-                                        <span className="font-bold text-foreground">
-                                          Data prevista:{' '}
-                                          <span className="tabular-nums">{formatDateBR(item.scheduledDate)}</span>
-                                        </span>
-                                        <span
-                                          className={cn(
-                                            'text-[11px] font-bold',
-                                            item.status === 'overdue'
-                                              ? 'text-rose-600 dark:text-rose-400'
-                                              : item.status === 'due_soon'
-                                                ? 'text-amber-600 dark:text-amber-400'
-                                                : 'text-muted-foreground'
-                                          )}
-                                        >
-                                          {formatRelativeDaysBR(item.daysUntilDue)}
-                                        </span>
-                                      </div>
-                                      <p className="text-[11px] text-muted-foreground leading-snug">{item.dateReason}</p>
-                                    </div>
-                                  )}
-
-                                  <p className="text-[11px] text-muted-foreground/90 italic leading-snug">
-                                    💡 {item.schedule.clinicalNote}
-                                  </p>
-                                </div>
-
-                                <div className="pl-2 pt-2 border-t border-border/50 flex items-center justify-end gap-1.5">
-                                  {rec ? (
-                                    <>
-                                      <Button
-                                        size="sm"
-                                        variant="ghost"
-                                        onClick={() => openEditRecord(rec)}
-                                        className="h-7 text-xs gap-1"
-                                      >
-                                        <Pencil className="w-3 h-3" /> Editar
-                                      </Button>
-                                      <Button
-                                        size="sm"
-                                        variant="ghost"
-                                        onClick={async () => {
-                                          const ok = await confirmDialog({
-                                            title: 'Remover registro de vacina?',
-                                            description: `Isso apagará o registro de ${rec.vaccine_name} (${rec.dose_label}) e recalculará o cronograma.`,
-                                            confirmText: 'Remover',
-                                            variant: 'destructive',
-                                          });
-                                          if (ok) deleteDoseMutation.mutate(rec.id);
-                                        }}
-                                        className="h-7 text-xs gap-1 text-rose-600 hover:text-rose-700 hover:bg-rose-500/10"
-                                      >
-                                        <Trash2 className="w-3 h-3" /> Excluir
-                                      </Button>
-                                    </>
-                                  ) : (
-                                    <Button
-                                      size="sm"
-                                      onClick={() => openRegisterPniDose(item)}
-                                      className="h-8 text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white gap-1.5"
-                                    >
-                                      <Syringe className="w-3.5 h-3.5" /> Registrar Dose Tomada
-                                    </Button>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </CardContent>
-                      </Card>
-                    );
-                  })}
-                </div>
-              </TabsContent>
-
-              {/* ==================== ABA 3: MATRIZ POR VACINA (ESQUEMAS VACINAIS) ==================== */}
-              <TabsContent value="series" className="space-y-3.5">
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  {plan.series.map((s) => {
-                    const isComplete = s.appliedCount === s.totalCount;
-                    return (
-                      <Card key={s.groupId} className="overflow-hidden border-b-[3px]">
-                        <CardHeader className="pb-3 pt-4 px-4">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <span
-                                className="w-3.5 h-3.5 rounded-full shrink-0 ring-4 ring-black/5 dark:ring-white/10"
-                                style={{ backgroundColor: s.accent }}
-                              />
-                              <div className="min-w-0">
-                                <CardTitle className="text-sm font-black truncate">{s.groupName}</CardTitle>
-                                <CardDescription className="text-[11px] line-clamp-1 mt-0.5">
-                                  {s.diseasesPrevented}
-                                </CardDescription>
-                              </div>
-                            </div>
-                            <Badge
-                              className={cn(
-                                'text-[11px] font-extrabold tabular-nums shrink-0',
-                                isComplete
-                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
-                                  : 'bg-muted text-foreground'
-                              )}
-                            >
-                              {s.appliedCount}/{s.totalCount}
-                            </Badge>
-                          </div>
-                        </CardHeader>
-
-                        <CardContent className="px-4 pb-4 space-y-2.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            {s.doses.map((dose, idx) => (
-                              <div key={dose.schedule.code} className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => openRegisterPniDose(dose)}
-                                  className={cn(
-                                    'px-3 py-2 rounded-xl border text-left transition-all cursor-pointer hover:scale-[1.02] active:scale-[0.98]',
-                                    dose.status === 'applied'
-                                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-900 dark:text-emerald-200'
-                                      : dose.status === 'overdue'
-                                        ? 'bg-rose-500/10 border-rose-500/40 text-rose-900 dark:text-rose-200'
-                                        : dose.status === 'due_soon'
-                                          ? 'bg-amber-500/10 border-amber-500/40 text-amber-900 dark:text-amber-200'
-                                          : 'bg-muted/50 border-border text-foreground'
-                                  )}
-                                >
-                                  <div className="flex items-center gap-1 text-[11px] font-extrabold">
-                                    {dose.status === 'applied' ? (
-                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                                    ) : dose.status === 'overdue' ? (
-                                      <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-                                    ) : (
-                                      <Clock className="w-3.5 h-3.5 text-muted-foreground" />
-                                    )}
-                                    <span>{dose.schedule.doseLabel}</span>
-                                  </div>
-                                  <p className="text-[10px] opacity-80 tabular-nums mt-0.5 font-semibold">
-                                    {dose.record
-                                      ? formatDateBR(dose.record.applied_date)
-                                      : `${dose.schedule.milestoneLabel} • ${formatDateBR(dose.scheduledDate)}`}
-                                  </p>
-                                </button>
-                                {idx < s.doses.length - 1 && (
-                                  <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
-                                )}
-                              </div>
-                            ))}
-                          </div>
-
-                          {s.nextPending && (
-                            <p className="text-[11px] text-muted-foreground bg-muted/40 rounded-lg px-2.5 py-1.5">
-                              <strong>Próxima ({s.nextPending.schedule.doseLabel}):</strong>{' '}
-                              {formatDateBR(s.nextPending.scheduledDate)} — {s.nextPending.dateReason}
-                            </p>
-                          )}
-                        </CardContent>
-                      </Card>
-                    );
-                  })}
-                </div>
               </TabsContent>
 
               {/* ==================== ABA 4: HISTÓRICO & VACINAS EXTRAS / REDE PRIVADA ==================== */}
@@ -2092,7 +2394,9 @@ export default function VaccinesPage({
                   </Card>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                    {filteredHistory.map((d) => (
+                    {filteredHistory.map((d) => {
+                      const appliedAge = getAppliedAgeText(activeProfile.birth_date, d.applied_date);
+                      return (
                       <Card key={d.id} className="border-b-[3px] overflow-hidden">
                         <CardContent className="p-4 space-y-2.5">
                           <div className="flex items-start justify-between gap-2">
@@ -2105,6 +2409,9 @@ export default function VaccinesPage({
                               </div>
                               <p className="text-xs text-muted-foreground mt-0.5">
                                 Aplicada em <strong className="text-foreground">{formatDateBR(d.applied_date)}</strong>
+                                {appliedAge && (
+                                  <span className="font-normal text-muted-foreground"> ({appliedAge})</span>
+                                )}
                                 {d.next_due_date && (
                                   <>
                                     {' '}
@@ -2160,8 +2467,16 @@ export default function VaccinesPage({
                             {d.notes && <span className="col-span-2 italic">"{d.notes}"</span>}
                           </div>
 
-                          <div className="flex items-center justify-between pt-1">
-                            <div>
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+                            <div className="flex items-center gap-2">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => openPostVaccineModal(d)}
+                                className="h-7 text-xs gap-1 border-rose-500/35 text-rose-700 dark:text-rose-300 hover:bg-rose-500/10"
+                              >
+                                <Thermometer className="w-3 h-3" /> Reação / Febre
+                              </Button>
                               {d.attachment_url && (
                                 <Button
                                   size="sm"
@@ -2169,7 +2484,7 @@ export default function VaccinesPage({
                                   onClick={() => setPreviewPhotoUrl(d.attachment_url!)}
                                   className="h-7 px-0 text-xs text-teal-700 dark:text-teal-300 gap-1"
                                 >
-                                  <ImageIcon className="w-3.5 h-3.5" /> Ver etiqueta/carimbo
+                                  <ImageIcon className="w-3.5 h-3.5" /> Etiqueta
                                 </Button>
                               )}
                             </div>
@@ -2202,7 +2517,8 @@ export default function VaccinesPage({
                           </div>
                         </CardContent>
                       </Card>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </TabsContent>
@@ -2674,134 +2990,134 @@ export default function VaccinesPage({
               </div>
               )}
 
-              {/* 6. LOTE E FABRICANTE */}
-              <div className="space-y-1.5">
-                <Label>Número do Lote</Label>
-                <Input
-                  value={doseForm.lot_number}
-                  onChange={(e) => setDoseForm((p) => ({ ...p, lot_number: e.target.value }))}
-                  placeholder="Ex: 240182B"
-                />
-              </div>
+              {/* 6. CAMADA OPCIONAL RECOLHÍVEL (Lote, Local/UBS, Fabricante, Foto, Observações) */}
+              <div className="sm:col-span-2 border rounded-xl overflow-hidden bg-muted/20">
+                <button
+                  type="button"
+                  onClick={() => setShowOptionalDetails((v) => !v)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-bold text-foreground hover:bg-muted/50 transition-colors cursor-pointer select-none"
+                >
+                  <span>
+                    {showOptionalDetails
+                      ? 'Ocultar detalhes do comprovante (opcional)'
+                      : '+ Detalhes do comprovante, lote, local e foto (opcional)'}
+                  </span>
+                  <ChevronDown
+                    className={cn('w-4 h-4 text-muted-foreground transition-transform', showOptionalDetails && 'rotate-180')}
+                  />
+                </button>
 
-              <div className="space-y-1.5">
-                <Label>Local (UBS / Posto / Clínica)</Label>
-                <Input
-                  value={doseForm.location_name}
-                  onChange={(e) => setDoseForm((p) => ({ ...p, location_name: e.target.value }))}
-                  placeholder="Ex: UBS Centro, Clínica Vacinar"
-                />
-              </div>
+                {showOptionalDetails && (
+                  <div className="p-3.5 pt-2 border-t grid grid-cols-1 sm:grid-cols-2 gap-3 bg-card">
+                    <div className="space-y-1.5">
+                      <Label>Número do Lote</Label>
+                      <Input
+                        value={doseForm.lot_number}
+                        onChange={(e) => setDoseForm((p) => ({ ...p, lot_number: e.target.value }))}
+                        placeholder="Ex: 240182B"
+                      />
+                    </div>
 
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label>Fabricante</Label>
-                <Input
-                  value={doseForm.manufacturer}
-                  onChange={(e) => setDoseForm((p) => ({ ...p, manufacturer: e.target.value }))}
-                  placeholder="Ex: Fiocruz, Butantan, GSK, Sanofi..."
-                />
-                <div className="flex flex-wrap gap-1 pt-0.5">
-                  {QUICK_MANUFACTURERS.map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setDoseForm((p) => ({ ...p, manufacturer: m }))}
-                      className="px-2 py-0.5 rounded-md bg-muted/80 hover:bg-muted text-[10px] font-semibold cursor-pointer"
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
-              </div>
+                    <div className="space-y-1.5">
+                      <Label>Local (UBS / Posto / Clínica)</Label>
+                      <Input
+                        value={doseForm.location_name}
+                        onChange={(e) => setDoseForm((p) => ({ ...p, location_name: e.target.value }))}
+                        placeholder="Ex: UBS Centro, Clínica Vacinar"
+                      />
+                    </div>
 
-              <div className="space-y-1.5">
-                <Label>Profissional / Coren</Label>
-                <Input
-                  value={doseForm.professional_name}
-                  onChange={(e) => setDoseForm((p) => ({ ...p, professional_name: e.target.value }))}
-                  placeholder="Nome do vacinador"
-                />
-              </div>
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <Label>Fabricante</Label>
+                      <Input
+                        value={doseForm.manufacturer}
+                        onChange={(e) => setDoseForm((p) => ({ ...p, manufacturer: e.target.value }))}
+                        placeholder="Ex: Fiocruz, Butantan, GSK, Sanofi..."
+                      />
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {QUICK_MANUFACTURERS.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setDoseForm((p) => ({ ...p, manufacturer: m }))}
+                            className="px-2 py-0.5 rounded-md bg-muted/80 hover:bg-muted text-[10px] font-semibold cursor-pointer"
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
-              <div className="space-y-1.5">
-                <Label>Local de Aplicação / Via</Label>
-                <Input
-                  value={doseForm.application_site}
-                  onChange={(e) => setDoseForm((p) => ({ ...p, application_site: e.target.value }))}
-                  placeholder="Ex: Coxa esquerda, Via oral"
-                />
-              </div>
+                    <div className="space-y-1.5">
+                      <Label>Profissional / Coren</Label>
+                      <Input
+                        value={doseForm.professional_name}
+                        onChange={(e) => setDoseForm((p) => ({ ...p, professional_name: e.target.value }))}
+                        placeholder="Nome do vacinador"
+                      />
+                    </div>
 
-              <div className="sm:col-span-2 flex flex-wrap gap-1 -mt-1.5">
-                {QUICK_SITES.map((site) => (
-                  <button
-                    key={site}
-                    type="button"
-                    onClick={() => setDoseForm((p) => ({ ...p, application_site: site }))}
-                    className="px-2 py-0.5 rounded-md bg-muted/80 hover:bg-muted text-[10px] font-semibold cursor-pointer"
-                  >
-                    {site}
-                  </button>
-                ))}
-              </div>
+                    <div className="space-y-1.5">
+                      <Label>Local de Aplicação / Via</Label>
+                      <Input
+                        value={doseForm.application_site}
+                        onChange={(e) => setDoseForm((p) => ({ ...p, application_site: e.target.value }))}
+                        placeholder="Ex: Coxa esquerda, Via oral"
+                      />
+                    </div>
 
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label>Reações Pós-Vacinais</Label>
-                <Input
-                  value={doseForm.reactions}
-                  onChange={(e) => setDoseForm((p) => ({ ...p, reactions: e.target.value }))}
-                  placeholder="Ex: Sem reações, febre leve à noite..."
-                />
-                <div className="flex flex-wrap gap-1 pt-0.5">
-                  {QUICK_REACTIONS.map((rx) => (
-                    <button
-                      key={rx}
-                      type="button"
-                      onClick={() => setDoseForm((p) => ({ ...p, reactions: rx }))}
-                      className="px-2 py-0.5 rounded-md bg-muted/80 hover:bg-muted text-[10px] font-semibold cursor-pointer"
-                    >
-                      {rx}
-                    </button>
-                  ))}
-                </div>
-              </div>
+                    <div className="sm:col-span-2 flex flex-wrap gap-1 -mt-1.5">
+                      {QUICK_SITES.map((site) => (
+                        <button
+                          key={site}
+                          type="button"
+                          onClick={() => setDoseForm((p) => ({ ...p, application_site: site }))}
+                          className="px-2 py-0.5 rounded-md bg-muted/80 hover:bg-muted text-[10px] font-semibold cursor-pointer"
+                        >
+                          {site}
+                        </button>
+                      ))}
+                    </div>
 
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label>Foto da Etiqueta / Carimbo da Caderneta (opcional)</Label>
-                <div className="flex items-center gap-2">
-                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-input bg-background hover:bg-muted text-xs font-bold cursor-pointer transition-colors">
-                    <Upload className="w-3.5 h-3.5 text-teal-600" />
-                    <span>
-                      {uploadingPhoto ? 'Enviando...' : doseForm.attachment_url ? 'Trocar foto' : 'Anexar foto'}
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={handleUploadPhoto}
-                      disabled={uploadingPhoto}
-                    />
-                  </label>
-                  {doseForm.attachment_url && (
-                    <button
-                      type="button"
-                      onClick={() => setPreviewPhotoUrl(doseForm.attachment_url)}
-                      className="text-xs font-bold text-teal-700 dark:text-teal-300 hover:underline flex items-center gap-1 cursor-pointer"
-                    >
-                      <ImageIcon className="w-3.5 h-3.5" /> Visualizar anexo
-                    </button>
-                  )}
-                </div>
-              </div>
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <Label>Foto da Etiqueta / Carimbo da Caderneta</Label>
+                      <div className="flex items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-input bg-background hover:bg-muted text-xs font-bold cursor-pointer transition-colors">
+                          <Upload className="w-3.5 h-3.5 text-teal-600" />
+                          <span>
+                            {uploadingPhoto ? 'Enviando...' : doseForm.attachment_url ? 'Trocar foto' : 'Anexar foto'}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={handleUploadPhoto}
+                            disabled={uploadingPhoto}
+                          />
+                        </label>
+                        {doseForm.attachment_url && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewPhotoUrl(doseForm.attachment_url)}
+                            className="text-xs font-bold text-teal-700 dark:text-teal-300 hover:underline flex items-center gap-1 cursor-pointer"
+                          >
+                            <ImageIcon className="w-3.5 h-3.5" /> Visualizar anexo
+                          </button>
+                        )}
+                      </div>
+                    </div>
 
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label>Observações</Label>
-                <Textarea
-                  rows={2}
-                  value={doseForm.notes}
-                  onChange={(e) => setDoseForm((p) => ({ ...p, notes: e.target.value }))}
-                  placeholder="Observações extras sobre esta aplicação..."
-                />
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <Label>Observações</Label>
+                      <Textarea
+                        rows={2}
+                        value={doseForm.notes}
+                        onChange={(e) => setDoseForm((p) => ({ ...p, notes: e.target.value }))}
+                        placeholder="Observações extras sobre esta aplicação..."
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -2821,6 +3137,146 @@ export default function VaccinesPage({
               className="bg-teal-600 hover:bg-teal-700 text-white font-bold"
             >
               {saveDoseMutation.isPending ? 'Salvando...' : 'Salvar Registro'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ==================== MODAL: PÓS-VACINA (REAÇÃO & DIÁRIO DE FEBRE) ==================== */}
+      <Dialog open={Boolean(reactionTarget)} onOpenChange={(o) => !o && setReactionTarget(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Thermometer className="w-5 h-5 text-rose-600" />
+              Pós-Vacina: Reação ou Febre
+            </DialogTitle>
+            <DialogDescription>
+              {reactionTarget
+                ? `${reactionTarget.vaccine_name} (${reactionTarget.dose_label}) • aplicada em ${formatDateBR(reactionTarget.applied_date)}`
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-1">
+            <div className="space-y-1.5">
+              <Label>Reação observada na criança</Label>
+              <Input
+                value={reactionForm.reactions}
+                onChange={(e) => setReactionForm((p) => ({ ...p, reactions: e.target.value }))}
+                placeholder="Ex: Febre 38.2°C, dor local na coxa..."
+              />
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {QUICK_REACTIONS.map((rx) => (
+                  <button
+                    key={rx}
+                    type="button"
+                    onClick={() =>
+                      setReactionForm((p) => ({
+                        ...p,
+                        reactions: rx,
+                        logToFeverDiary: rx.toLowerCase().includes('febre') ? true : p.logToFeverDiary,
+                      }))
+                    }
+                    className={cn(
+                      'px-2 py-0.5 rounded-md text-[10.5px] font-semibold cursor-pointer border transition-colors',
+                      reactionForm.reactions === rx
+                        ? 'bg-rose-600 text-white border-rose-700'
+                        : 'bg-muted/80 hover:bg-muted border-transparent'
+                    )}
+                  >
+                    {rx}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl border bg-rose-500/[0.04] border-rose-500/20 space-y-3">
+              <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+                <span className="text-xs font-bold text-foreground">
+                  Registrar temperatura / antitérmico no Diário de Febre
+                </span>
+                <Switch
+                  checked={reactionForm.logToFeverDiary}
+                  onCheckedChange={(v) => setReactionForm((p) => ({ ...p, logToFeverDiary: v }))}
+                />
+              </label>
+
+              {reactionForm.logToFeverDiary && (
+                <div className="space-y-2.5 pt-1 border-t border-rose-500/15">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <Label className="text-xs">Temperatura (°C)</Label>
+                      <Input
+                        type="number"
+                        step="0.1"
+                        value={reactionForm.temperature}
+                        onChange={(e) => setReactionForm((p) => ({ ...p, temperature: e.target.value }))}
+                        placeholder="Ex: 38.1"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Intervalo próx. dose</Label>
+                      <Select
+                        value={reactionForm.interval_hours}
+                        onValueChange={(v) => setReactionForm((p) => ({ ...p, interval_hours: v }))}
+                      >
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="4">A cada 4h</SelectItem>
+                          <SelectItem value="6">A cada 6h</SelectItem>
+                          <SelectItem value="8">A cada 8h</SelectItem>
+                          <SelectItem value="12">A cada 12h</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <Label className="text-xs">Antitérmico (opcional)</Label>
+                      <Input
+                        value={reactionForm.medication_name}
+                        onChange={(e) => setReactionForm((p) => ({ ...p, medication_name: e.target.value }))}
+                        placeholder="Dipirona / Paracetamol"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Dose dada</Label>
+                      <Input
+                        value={reactionForm.medication_dose}
+                        onChange={(e) => setReactionForm((p) => ({ ...p, medication_dose: e.target.value }))}
+                        placeholder="Ex: 10 gotas / 3 mL"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1">
+                    {['Dipirona', 'Paracetamol', 'Ibuprofeno'].map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setReactionForm((p) => ({ ...p, medication_name: m }))}
+                        className="px-2 py-0.5 rounded-md bg-background border text-[10px] font-semibold hover:bg-muted cursor-pointer"
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setReactionTarget(null)}>
+              Cancelar
+            </Button>
+            <Button
+              onClick={() => savePostVaccineMutation.mutate()}
+              disabled={savePostVaccineMutation.isPending}
+              className="bg-rose-600 hover:bg-rose-700 text-white font-bold"
+            >
+              {savePostVaccineMutation.isPending ? 'Salvando...' : 'Salvar Pós-Vacina'}
             </Button>
           </DialogFooter>
         </DialogContent>

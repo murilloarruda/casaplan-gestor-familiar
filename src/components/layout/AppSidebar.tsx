@@ -32,6 +32,8 @@ import {
   HeartHandshake,
   HeartPulse,
   Thermometer,
+  Pill,
+  Phone,
   Car,
   Sparkles,
   Syringe,
@@ -87,50 +89,64 @@ const NAV_SECTIONS: NavSection[] = [
         iconColor: 'text-sky-600 dark:text-sky-400',
         keywords: 'agenda calendario compromissos eventos google feriados',
       },
+      {
+        id: 'tarefas',
+        title: 'Tarefas & Recados',
+        path: '/tarefas',
+        icon: CheckSquare,
+        iconColor: 'text-sky-600 dark:text-sky-400',
+        keywords: 'tarefas afazeres rotina limpeza mural recados avisos postit',
+      },
     ],
   },
   {
-    title: 'Casa',
+    title: 'Casa & Manutenção',
     icon: Home,
     items: [
       {
         id: 'casa',
-        title: 'Mercado & Cozinha',
+        title: 'Mercado & Cardápio',
         path: '/casa',
         icon: ShoppingCart,
         iconColor: 'text-orange-600 dark:text-orange-400',
         keywords: 'mercado lista compras dispensa acougue cardapio janta almoco receitas cozinha',
       },
       {
-        id: 'tarefas',
-        title: 'Tarefas & Família',
-        path: '/tarefas',
-        icon: CheckSquare,
-        iconColor: 'text-sky-600 dark:text-sky-400',
-        keywords: 'tarefas afazeres rotina limpeza mural recados pontos recompensas mesada enquetes votacao resumo contatos prestadores',
-      },
-      {
-        id: 'patrimonio-casa',
-        title: 'Casa, Carro & Cofre',
-        path: '/patrimonio-casa',
-        icon: ShieldCheck,
-        iconColor: 'text-teal-600 dark:text-teal-400',
-        keywords: 'projetos reforma obra planos garagem carro manutencao oleo revisao cofre documentos garantias notas fiscais',
+        id: 'casa-veiculos',
+        title: 'Casa & Veículos',
+        path: '/casa-veiculos',
+        icon: Car,
+        iconColor: 'text-amber-600 dark:text-amber-400',
+        keywords: 'carro veiculo garagem manutencao oleo revisao projetos reforma obra contatos prestadores eletricista encanador oficina',
       },
     ],
   },
   {
-    title: 'Filhos & Saúde',
-    icon: HeartHandshake,
+    title: 'Saúde',
+    icon: HeartPulse,
     items: [
       {
         id: 'saude',
-        title: 'Saúde',
+        title: 'Prontuário & Vacinas',
         path: '/saude',
         icon: HeartPulse,
         iconColor: 'text-rose-600 dark:text-rose-400',
-        keywords: 'saude vacina vacinacao carteira caderneta sus pni crianca febre remedios temperatura dipirona consultas exames pets sos emergencia alergias pediatra hospital',
+        keywords: 'saude prontuario vacina vacinacao carteira caderneta sus pni crianca adulto pet febre temperatura consultas exames imc treino crescimento',
       },
+      {
+        id: 'farmacinha-sos',
+        title: 'Farmacinha & S.O.S.',
+        path: '/farmacinha-sos',
+        icon: Pill,
+        iconColor: 'text-rose-500 dark:text-rose-400',
+        keywords: 'farmacinha remedios estoque validade dipirona paracetamol sos emergencia alergias sangue samu bombeiros hospital',
+      },
+    ],
+  },
+  {
+    title: 'Família & Rotina',
+    icon: HeartHandshake,
+    items: [
       {
         id: 'escola',
         title: 'Escola',
@@ -145,12 +161,12 @@ const NAV_SECTIONS: NavSection[] = [
         path: '/viagens-datas',
         icon: Plane,
         iconColor: 'text-pink-600 dark:text-pink-400',
-        keywords: 'viagens malas ferias aniversarios datas presentes desejos wishlist',
+        keywords: 'viagens malas ferias aniversarios datas presentes desejos wishlist pontos mesada recompensas enquetes votacao resumo',
       },
     ],
   },
   {
-    title: 'Financeiro',
+    title: 'Financeiro & Documentos',
     icon: Wallet,
     items: [
       {
@@ -169,6 +185,14 @@ const NAV_SECTIONS: NavSection[] = [
         iconColor: 'text-cyan-600 dark:text-cyan-400',
         keywords: 'metas cofrinho orcamento teto patrimonio contas bancarias previsao 12 meses assinaturas csv',
       },
+      {
+        id: 'cofre',
+        title: 'Cofre & Garantias',
+        path: '/cofre',
+        icon: ShieldCheck,
+        iconColor: 'text-teal-600 dark:text-teal-400',
+        keywords: 'cofre documentos garantias notas fiscais contratos rg cpf passaporte escritura',
+      },
     ],
   },
 ];
@@ -176,14 +200,14 @@ const NAV_SECTIONS: NavSection[] = [
 // Atalhos diretos exibidos somente ao digitar na busca rápida da sidebar
 const SEARCH_SHORTCUTS: NavItem[] = [
   { id: 'sh-vacinas', title: 'Carteira de Vacinação', path: '/saude?tab=vacinas', icon: Syringe, iconColor: 'text-cyan-600', keywords: 'vacina vacinacao carteira caderneta pni sus doses' },
-  { id: 'sh-febre', title: 'Diário de Febre & Remédios', path: '/saude?tab=febre', icon: Thermometer, iconColor: 'text-rose-600', keywords: 'febre temperatura remedio dipirona paracetamol pediatra' },
-  { id: 'sh-sos', title: 'S.O.S. Emergência', path: '/saude?tab=sos', icon: ShieldAlert, iconColor: 'text-rose-600', keywords: 'sos emergencia alergia sangue samu bombeiros hospital', isEmergency: true },
+  { id: 'sh-febre', title: 'Diário de Febre & Doses', path: '/saude?tab=febre', icon: Thermometer, iconColor: 'text-rose-600', keywords: 'febre temperatura remedio dipirona paracetamol pediatra' },
+  { id: 'sh-sos', title: 'Cartão S.O.S. Emergência', path: '/farmacinha-sos?tab=sos', icon: ShieldAlert, iconColor: 'text-rose-600', keywords: 'sos emergencia alergia sangue samu bombeiros hospital', isEmergency: true },
   { id: 'sh-cartoes', title: 'Cartões & Faturas', path: '/financas?tab=cartoes', icon: CreditCard, iconColor: 'text-amber-600', keywords: 'cartoes credito fatura limite' },
-  { id: 'sh-rateio', title: 'Rateio Familiar', path: '/financas?tab=rateio', icon: Scale, iconColor: 'text-indigo-600', keywords: 'rateio divisao acerto proporcional' },
-  { id: 'sh-garagem', title: 'Garagem & Manutenção', path: '/patrimonio-casa?tab=garagem', icon: Car, iconColor: 'text-amber-600', keywords: 'carro veiculo garagem revisao oleo km' },
-  { id: 'sh-cofre', title: 'Cofre & Garantias', path: '/patrimonio-casa?tab=cofre', icon: ShieldCheck, iconColor: 'text-teal-600', keywords: 'cofre documento garantia nota fiscal' },
-  { id: 'sh-projetos', title: 'Projetos & Obras', path: '/patrimonio-casa?tab=projetos', icon: FolderKanban, iconColor: 'text-fuchsia-600', keywords: 'projetos obra reforma' },
-  { id: 'sh-engajamento', title: 'Pontos, Mesada & Enquetes', path: '/tarefas?tab=engajamento', icon: Trophy, iconColor: 'text-amber-500', keywords: 'pontos recompensas mesada enquetes votacao resumo' },
+  { id: 'sh-rateio', title: 'Equilíbrio & Rateio', path: '/financas?tab=rateio', icon: Scale, iconColor: 'text-indigo-600', keywords: 'rateio divisao acerto proporcional' },
+  { id: 'sh-garagem', title: 'Garagem & Manutenção', path: '/casa-veiculos?tab=garagem', icon: Car, iconColor: 'text-amber-600', keywords: 'carro veiculo garagem revisao oleo km' },
+  { id: 'sh-projetos', title: 'Projetos & Obras', path: '/casa-veiculos?tab=projetos', icon: FolderKanban, iconColor: 'text-fuchsia-600', keywords: 'projetos obra reforma' },
+  { id: 'sh-contatos', title: 'Contatos & Prestadores', path: '/casa-veiculos?tab=contatos', icon: Phone, iconColor: 'text-teal-600', keywords: 'contatos prestadores eletricista encanador chaveiro oficina' },
+  { id: 'sh-engajamento', title: 'Pontos, Mesada & Enquetes', path: '/viagens-datas?tab=familia', icon: Trophy, iconColor: 'text-amber-500', keywords: 'pontos recompensas mesada enquetes votacao resumo' },
   { id: 'sh-membros', title: 'Membros da Família', path: '/configuracoes?tab=membros', icon: Users, iconColor: 'text-indigo-600', keywords: 'membros usuarios familia renda' },
   { id: 'sh-whatsapp', title: 'Bot WhatsApp', path: '/configuracoes?tab=whatsapp', icon: Bot, iconColor: 'text-emerald-600', keywords: 'whatsapp bot qr code automacao' },
   { id: 'sh-config', title: 'Configurações & Backup', path: '/configuracoes', icon: Settings, iconColor: 'text-slate-600', keywords: 'configuracoes backup pin categorias perfil google' },
@@ -264,12 +288,13 @@ export const AppSidebar = () => {
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(() => {
     const defaults: Record<string, boolean> = {
       'Meus Favoritos': true,
-      Casa: true,
-      'Filhos & Saúde': true,
-      Financeiro: true,
+      'Casa & Manutenção': true,
+      Saúde: true,
+      'Família & Rotina': true,
+      'Financeiro & Documentos': true,
     };
     try {
-      const saved = JSON.parse(localStorage.getItem('casaplan_sidebar_expanded_v3') || '{}');
+      const saved = JSON.parse(localStorage.getItem('casaplan_sidebar_expanded_v4') || '{}');
       return { ...defaults, ...saved };
     } catch {
       return defaults;
@@ -280,7 +305,7 @@ export const AppSidebar = () => {
     setExpandedSections((prev) => {
       const next = { ...prev, [title]: !prev[title] };
       try {
-        localStorage.setItem('casaplan_sidebar_expanded_v3', JSON.stringify(next));
+        localStorage.setItem('casaplan_sidebar_expanded_v4', JSON.stringify(next));
       } catch {
         // ignore
       }
@@ -297,7 +322,7 @@ export const AppSidebar = () => {
     });
     setExpandedSections(next);
     try {
-      localStorage.setItem('casaplan_sidebar_expanded_v3', JSON.stringify(next));
+      localStorage.setItem('casaplan_sidebar_expanded_v4', JSON.stringify(next));
     } catch {
       // ignore
     }
@@ -326,7 +351,8 @@ export const AppSidebar = () => {
 
   const isItemActive = (item: NavItem) => {
     const basePath = item.path.split('?')[0];
-    return basePath === '/' ? location.pathname === '/' : location.pathname.startsWith(basePath);
+    if (basePath === '/') return location.pathname === '/';
+    return location.pathname === basePath || location.pathname.startsWith(`${basePath}/`);
   };
 
   const allItemsFlat = useMemo(() => NAV_SECTIONS.flatMap((s) => s.items), []);

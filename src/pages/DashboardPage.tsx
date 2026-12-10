@@ -34,17 +34,24 @@ import {
   Thermometer,
   Pill,
   HeartPulse,
+  Plus,
+  Eye,
+  EyeOff,
+  Lock,
+  MonitorSmartphone,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { api, CalendarEvent, TaskItem } from '@/lib/api';
 import { formatDateBR } from '@/lib/format';
 import { useAuth } from '@/hooks/useAuth';
 import { useAppSidebar } from '@/contexts/SidebarContext';
+import { isPinCurrentlyUnlocked, lockParentalPin } from '@/components/PinGuard';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
 import { GuidedPeaceBar } from '@/components/GuidedPeaceBar';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 
 function WeatherIcon({ icon, className }: { icon?: string; className?: string }) {
@@ -65,11 +72,29 @@ function daysUntilNextOccurrence(dateStr: string): number {
 
 export default function DashboardPage() {
   const { user, familyName } = useAuth();
-  const { isKioskMode, setIsKioskMode } = useAppSidebar();
+  const {
+    isKioskMode,
+    setIsKioskMode,
+    isPrivacyMode,
+    togglePrivacyMode,
+    setIsStandbyClock,
+    openQuickAction,
+  } = useAppSidebar();
   const { theme, setTheme } = useTheme();
   const queryClient = useQueryClient();
 
   const [now, setNow] = useState(new Date());
+  const [schoolLens, setSchoolLens] = useState<'today' | 'tomorrow'>(() =>
+    new Date().getHours() >= 17 ? 'tomorrow' : 'today'
+  );
+  const [quickTaskTitle, setQuickTaskTitle] = useState('');
+  const [pinUnlocked, setPinUnlocked] = useState(() => isPinCurrentlyUnlocked());
+
+  useEffect(() => {
+    const sync = () => setPinUnlocked(isPinCurrentlyUnlocked());
+    window.addEventListener('casaplan-pin-change', sync);
+    return () => window.removeEventListener('casaplan-pin-change', sync);
+  }, []);
   const wakeLockRef = useRef<any>(null);
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => {
     try {
@@ -174,6 +199,12 @@ export default function DashboardPage() {
   const { data: backpackData } = useQuery({
     queryKey: ['backpack-today'],
     queryFn: () => api.get<{ items: any[] }>('/api/school/backpack-today'),
+    ...refreshOpts,
+  });
+
+  const { data: peaceHubData } = useQuery({
+    queryKey: ['peace-hub'],
+    queryFn: () => api.get<any>('/api/routine/peace-hub'),
     ...refreshOpts,
   });
 
@@ -282,9 +313,27 @@ export default function DashboardPage() {
     },
   });
 
+  const quickAddTaskMutation = useMutation({
+    mutationFn: () =>
+      api.post('/api/tasks', {
+        title: quickTaskTitle.trim(),
+        priority: 'medium',
+        visibility: 'family',
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['tasks-dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      setQuickTaskTitle('');
+      toast.success('Tarefa adicionada!');
+    },
+    onError: (err: any) => toast.error(err.message),
+  });
+
   const pendingTasks = (tasksData?.tasks || []).filter((t) => t.status !== 'done').slice(0, 6);
   const upcomingEvents = (calendarData?.events || []).slice(0, 6);
   const backpackItems = backpackData?.items || [];
+  const tomorrowSchedule: any[] = peaceHubData?.tomorrow?.schedule || [];
+  const tomorrowAssignments: any[] = peaceHubData?.tomorrow?.assignments || [];
   const todayLunch = (mealsData?.meals || []).find((m) => m.day_of_week === todayDow && m.meal_type === 'lunch');
   const todayDinner = (mealsData?.meals || []).find((m) => m.day_of_week === todayDow && m.meal_type === 'dinner');
   const pendingShopCount = (shopData?.items || []).filter((i) => !i.is_checked).length;
@@ -316,31 +365,81 @@ export default function DashboardPage() {
               {timeFormatted}
             </span>
             <div className="border-l border-slate-700 pl-4">
-              <p className="text-base md:text-lg font-extrabold leading-tight">Painel Digital — {familyName}</p>
+              <p className="text-base md:text-lg font-extrabold leading-tight">
+                {greetingText}, {familyName}
+              </p>
               <p className="text-xs text-slate-400 capitalize">{dateLabel}</p>
             </div>
+            {weather?.temperature !== undefined && weather?.temperature !== null && (
+              <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs">
+                <WeatherIcon icon={weather?.icon} className="w-4 h-4 text-teal-300" />
+                <span className="font-black tabular-nums">{weather.temperature}°C</span>
+                <span className="text-slate-400">{weather?.condition}</span>
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" className="bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800" onClick={() => queryClient.invalidateQueries()} title="Atualizar agora">
-              <RefreshCw className={`w-4 h-4 ${isFetching ? 'animate-spin' : ''}`} />
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <Button
+              size="sm"
+              onClick={openQuickAction}
+              className="h-9 bg-teal-600 hover:bg-teal-700 text-white font-extrabold gap-1.5"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Lançar</span>
             </Button>
-            <Button variant="outline" size="sm" className="bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 gap-1.5" onClick={toggleSpeakBriefing} title="Ouvir Briefing Matinal">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={togglePrivacyMode}
+              title="Modo Visitas: ocultar valores em R$ e boletos no Painel"
+              className={`h-9 border-slate-700 gap-1.5 ${
+                isPrivacyMode
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                  : 'bg-slate-900 text-slate-200 hover:bg-slate-800'
+              }`}
+            >
+              {isPrivacyMode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              <span className="hidden lg:inline text-xs">Visitas</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsStandbyClock(true)}
+              title="Modo Relógio Noturno OLED (descanso de tela)"
+              className="h-9 bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 gap-1.5"
+            >
+              <Moon className="w-4 h-4 text-indigo-400" />
+              <span className="hidden xl:inline text-xs">Relógio</span>
+            </Button>
+            <Button variant="outline" size="sm" className="h-9 bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 gap-1.5" onClick={toggleSpeakBriefing} title="Ouvir Briefing Matinal">
               {speaking ? <VolumeX className="w-4 h-4 text-amber-400" /> : <Volume2 className="w-4 h-4 text-teal-400" />}
-              <span className="hidden md:inline text-xs">{speaking ? 'Parar' : 'Briefing'}</span>
+              <span className="hidden xl:inline text-xs">{speaking ? 'Parar' : 'Briefing'}</span>
             </Button>
-            <Button variant="outline" size="sm" className="bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} title="Alternar tema">
+            <Button variant="outline" size="sm" className="h-9 bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} title="Alternar tema">
               {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-sky-400" />}
             </Button>
-            <Link to="/saude?tab=sos">
-              <Button size="sm" className="gap-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold">
+            {pinUnlocked && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => lockParentalPin()}
+                title="Trancar Finanças e Cofre agora"
+                className="h-9 bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25 gap-1"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline text-xs font-bold">Trancar</span>
+              </Button>
+            )}
+            <Link to="/farmacinha-sos?tab=sos">
+              <Button size="sm" className="h-9 gap-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold">
                 <ShieldAlert className="w-4 h-4" />
                 <span className="hidden sm:inline">S.O.S.</span>
               </Button>
             </Link>
-            <Button size="sm" onClick={toggleTabletFullscreen} className="bg-teal-600 hover:bg-teal-700 text-white font-bold gap-1.5">
+            <Button size="sm" variant="outline" onClick={toggleTabletFullscreen} className="h-9 bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 font-bold gap-1.5">
               <Minimize2 className="w-4 h-4" />
-              <span>Sair Tela Cheia</span>
+              <span className="hidden md:inline">Sair Tablet</span>
             </Button>
           </div>
         </header>
@@ -353,6 +452,16 @@ export default function DashboardPage() {
               <Button
                 size="sm"
                 variant="outline"
+                onClick={togglePrivacyMode}
+                title="Modo Visitas: ocultar valores em R$ e contadores financeiros no Painel"
+                className={`gap-1.5 h-8 text-xs font-bold ${isPrivacyMode ? 'border-amber-500/50 text-amber-700 dark:text-amber-300 bg-amber-500/10' : ''}`}
+              >
+                {isPrivacyMode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                <span className="hidden xl:inline">{isPrivacyMode ? 'Visitas ON' : 'Modo Visitas'}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
                 onClick={toggleSpeakBriefing}
                 title="Ouvir Briefing do Dia em voz alta"
                 className="gap-1.5 h-8 text-xs font-bold"
@@ -360,14 +469,14 @@ export default function DashboardPage() {
                 {speaking ? <VolumeX className="w-3.5 h-3.5 text-amber-600" /> : <Volume2 className="w-3.5 h-3.5 text-teal-600" />}
                 <span className="hidden md:inline">{speaking ? 'Parar Voz' : 'Ouvir Briefing'}</span>
               </Button>
-              <Link to="/saude?tab=sos">
+              <Link to="/farmacinha-sos?tab=sos">
                 <Button size="sm" className="gap-1.5 h-8 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-2xs">
                   <ShieldAlert className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">S.O.S.</span>
                 </Button>
               </Link>
               <Button size="sm" onClick={toggleTabletFullscreen} className="gap-1.5 h-8 text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-2xs">
-                <Maximize2 className="w-3.5 h-3.5" />
+                <MonitorSmartphone className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Modo Tablet</span>
               </Button>
             </div>
@@ -483,7 +592,7 @@ export default function DashboardPage() {
             </Link>
 
             <Link
-              to="/patrimonio-casa?tab=garagem"
+              to="/casa-veiculos?tab=garagem"
               className="group rounded-2xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 p-3 transition-all flex items-center justify-between"
             >
               <div>
@@ -563,7 +672,7 @@ export default function DashboardPage() {
                       ))}
                     {healthPulse.cabinetAlerts.length > 0 && (
                       <Link
-                        to="/saude?tab=farmacinha"
+                        to="/farmacinha-sos?tab=farmacinha"
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-900 dark:text-amber-200 font-bold hover:bg-amber-500/25"
                       >
                         <Pill className="w-3.5 h-3.5 text-amber-600" />
@@ -839,7 +948,7 @@ export default function DashboardPage() {
                 <StickyNote className="w-4 h-4 text-amber-500" />
                 Mural de Recados da Família
               </CardTitle>
-              <Link to="/casa" className="text-xs text-teal-600 hover:underline">Ver mural →</Link>
+              <Link to="/tarefas?tab=recados" className="text-xs font-bold text-teal-600 hover:underline">Ver mural →</Link>
             </CardHeader>
             <CardContent className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {notes.map((n) => (

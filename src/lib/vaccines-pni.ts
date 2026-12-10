@@ -57,6 +57,8 @@ export interface PniScheduleItem {
   milestoneOrder: number;
   targetMonths: number;
   stage: 'child' | 'preadolescent';
+  networkScope?: 'pni' | 'sbim_extra';
+  catalogId?: string;
   dependsOnCode?: string;
   recommendedIntervalDays?: number;
   minIntervalDays?: number;
@@ -612,8 +614,10 @@ export const PNI_MILESTONES = [
   { key: '9m', label: '9 meses', subtitle: 'Febre Amarela e 3ª dose Covid-19', targetMonths: 9, order: 8 },
   { key: '12m', label: '12 meses (1 ano)', subtitle: 'Tríplice Viral e reforços de 1 ano', targetMonths: 12, order: 9 },
   { key: '15m', label: '15 meses', subtitle: 'Reforços DTP/VIP, Hepatite A e Tetra Viral', targetMonths: 15, order: 10 },
+  { key: '18m', label: '18 meses', subtitle: '2ª dose Hepatite A (Rede Privada / SBIm)', targetMonths: 18, order: 10.5 },
   { key: '48m', label: '4 anos', subtitle: 'Reforços pré-escolares', targetMonths: 48, order: 11 },
-  { key: '108m', label: '9 a 14 anos', subtitle: 'Transição pré-adolescência (PNI)', targetMonths: 108, order: 12 },
+  { key: '60m', label: '5 a 6 anos', subtitle: 'Reforço Meningocócica ACWY (Rede Privada / SBIm)', targetMonths: 60, order: 11.5 },
+  { key: '108m', label: '9 a 14 anos', subtitle: 'Transição pré-adolescência', targetMonths: 108, order: 12 },
 ] as const;
 
 export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
@@ -1302,6 +1306,192 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
   },
 ];
 
+// Doses exclusivas recomendadas pela Rede Privada (SBIm / SBP) quando o modo "+ SBIm Privada" está ativo
+export const SBIM_PRIVATE_EXTRA_SCHEDULE: PniScheduleItem[] = [
+  {
+    code: 'menb_d1',
+    vaccineGroupId: 'meningo_b',
+    vaccineGroupName: 'Meningocócica B (Rede Privada)',
+    vaccineName: 'Meningocócica B (Bexsero)',
+    shortName: 'Meningo B',
+    doseLabel: '1ª dose',
+    milestoneKey: '3m',
+    milestoneLabel: '3 meses',
+    milestoneOrder: 3,
+    targetMonths: 3,
+    stage: 'child',
+    networkScope: 'sbim_extra',
+    catalogId: 'meningo_b_priv',
+    diseasesPrevented: 'Doença meningocócica invasiva pelo sorogrupo B',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa esquerda (vasto lateral)',
+    clinicalNote: 'Recomendada pela SBIm/SBP aos 3 e 5 meses + reforço entre 12 e 15 meses (exclusiva rede privada).',
+    accent: '#a21caf',
+  },
+  {
+    code: 'menb_d2',
+    vaccineGroupId: 'meningo_b',
+    vaccineGroupName: 'Meningocócica B (Rede Privada)',
+    vaccineName: 'Meningocócica B (Bexsero)',
+    shortName: 'Meningo B',
+    doseLabel: '2ª dose',
+    milestoneKey: '5m',
+    milestoneLabel: '5 meses',
+    milestoneOrder: 5,
+    targetMonths: 5,
+    stage: 'child',
+    networkScope: 'sbim_extra',
+    catalogId: 'meningo_b_priv',
+    dependsOnCode: 'menb_d1',
+    recommendedIntervalDays: 60,
+    minIntervalDays: 60,
+    diseasesPrevented: 'Doença meningocócica invasiva pelo sorogrupo B',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa esquerda (vasto lateral)',
+    clinicalNote: '2ª dose recomendada 60 dias após a 1ª dose.',
+    accent: '#a21caf',
+  },
+  {
+    code: 'ppriv_d3',
+    vaccineGroupId: 'pneumo10',
+    vaccineGroupName: 'Pneumocócica (10/15/20)',
+    vaccineName: 'Pneumocócica 15 ou 20-valente (VPC15/20)',
+    shortName: 'Pneumo 15/20',
+    doseLabel: '3ª dose',
+    milestoneKey: '6m',
+    milestoneLabel: '6 meses',
+    milestoneOrder: 6,
+    targetMonths: 6,
+    stage: 'child',
+    networkScope: 'sbim_extra',
+    catalogId: 'pneumo15_20_priv',
+    dependsOnCode: 'pneumo10_d2',
+    recommendedIntervalDays: 60,
+    minIntervalDays: 60,
+    diseasesPrevented: 'Pneumonias, meningites e otites por 15 ou 20 sorotipos de pneumococos',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa esquerda (vasto lateral)',
+    clinicalNote: 'No esquema 3+1 da rede privada (VPC15/VPC20), aplica-se a 3ª dose aos 6 meses antes do reforço de 12m.',
+    accent: '#0e7490',
+  },
+  {
+    code: 'rv5_d3',
+    vaccineGroupId: 'rotavirus',
+    vaccineGroupName: 'Rotavírus Humano',
+    vaccineName: 'Rotavírus Pentavalente (RV5)',
+    shortName: 'Rotavírus Penta',
+    doseLabel: '3ª dose',
+    milestoneKey: '6m',
+    milestoneLabel: '6 meses',
+    milestoneOrder: 6,
+    targetMonths: 6,
+    stage: 'child',
+    networkScope: 'sbim_extra',
+    catalogId: 'rotavirus_priv',
+    dependsOnCode: 'rotavirus_d2',
+    recommendedIntervalDays: 60,
+    minIntervalDays: 30,
+    maxAgeMonths: 8,
+    diseasesPrevented: 'Diarreia grave e gastroenterite por 5 sorotipos de rotavírus',
+    route: 'Oral',
+    defaultSite: 'Via oral (gotinhas)',
+    clinicalNote: 'A vacina pentavalente da rede privada (RV5) possui 3ª dose aos 6 meses (idade máxima 7m 29d).',
+    accent: '#c2410c',
+  },
+  {
+    code: 'menb_ref',
+    vaccineGroupId: 'meningo_b',
+    vaccineGroupName: 'Meningocócica B (Rede Privada)',
+    vaccineName: 'Meningocócica B (Bexsero)',
+    shortName: 'Meningo B',
+    doseLabel: 'Reforço',
+    milestoneKey: '12m',
+    milestoneLabel: '12 meses (1 ano)',
+    milestoneOrder: 9,
+    targetMonths: 12,
+    stage: 'child',
+    networkScope: 'sbim_extra',
+    catalogId: 'meningo_b_priv',
+    dependsOnCode: 'menb_d2',
+    recommendedIntervalDays: 180,
+    minIntervalDays: 60,
+    diseasesPrevented: 'Doença meningocócica invasiva pelo sorogrupo B',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa ou braço esquerdo',
+    clinicalNote: 'Reforço da Meningocócica B entre 12 e 15 meses.',
+    accent: '#a21caf',
+  },
+  {
+    code: 'hepa_priv_d2',
+    vaccineGroupId: 'hepa',
+    vaccineGroupName: 'Hepatite A',
+    vaccineName: 'Hepatite A (Inativada — 2ª dose SBIm)',
+    shortName: 'Hepatite A (2ª)',
+    doseLabel: '2ª dose',
+    milestoneKey: '18m',
+    milestoneLabel: '18 meses',
+    milestoneOrder: 10.5,
+    targetMonths: 18,
+    stage: 'child',
+    networkScope: 'sbim_extra',
+    catalogId: 'hepa_priv',
+    dependsOnCode: 'hepa_du',
+    recommendedIntervalDays: 180,
+    minIntervalDays: 180,
+    diseasesPrevented: 'Infecção pelo vírus da Hepatite A',
+    route: 'Intramuscular',
+    defaultSite: 'Coxa ou braço',
+    clinicalNote: 'Na rede privada (SBIm), o esquema de Hepatite A contempla 2 doses com intervalo de 6 meses.',
+    accent: '#0f766e',
+  },
+  {
+    code: 'acwy_ref5',
+    vaccineGroupId: 'meningo',
+    vaccineGroupName: 'Meningocócica C / ACWY',
+    vaccineName: 'Meningocócica ACWY (Conjugada)',
+    shortName: 'Meningo ACWY',
+    doseLabel: '2º reforço (5–6 anos)',
+    milestoneKey: '60m',
+    milestoneLabel: '5 a 6 anos',
+    milestoneOrder: 11.5,
+    targetMonths: 60,
+    stage: 'child',
+    networkScope: 'sbim_extra',
+    catalogId: 'meningo_acwy_priv',
+    dependsOnCode: 'meningo_ref',
+    recommendedIntervalDays: 1460,
+    minIntervalDays: 365,
+    diseasesPrevented: 'Meningite e meningococcemia pelos sorogrupos A, C, W e Y',
+    route: 'Intramuscular',
+    defaultSite: 'Braço direito (deltoide)',
+    clinicalNote: 'SBIm recomenda reforço adicional de Meningo ACWY entre 5 e 6 anos de idade.',
+    accent: '#7e22ce',
+  },
+  {
+    code: 'hpv9_d2',
+    vaccineGroupId: 'hpv',
+    vaccineGroupName: 'HPV (HPV4 / HPV9)',
+    vaccineName: 'HPV Nonavalente (HPV9 — Gardasil 9)',
+    shortName: 'HPV9',
+    doseLabel: '2ª dose',
+    milestoneKey: '108m',
+    milestoneLabel: '9 a 14 anos',
+    milestoneOrder: 12,
+    targetMonths: 114,
+    stage: 'preadolescent',
+    networkScope: 'sbim_extra',
+    catalogId: 'hpv9_priv',
+    dependsOnCode: 'hpv_du',
+    recommendedIntervalDays: 180,
+    minIntervalDays: 180,
+    diseasesPrevented: 'Cânceres e lesões por 9 tipos de HPV',
+    route: 'Intramuscular',
+    defaultSite: 'Braço esquerdo (deltoide)',
+    clinicalNote: 'Na rede privada (SBIm), a HPV9 é aplicada em 2 doses (0 e 6 meses) dos 9 aos 14 anos.',
+    accent: '#6d28d9',
+  },
+];
+
 export const QUICK_MANUFACTURERS = [
   'Fiocruz / Bio-Manguinhos',
   'Instituto Butantan',
@@ -1449,7 +1639,7 @@ export function findCatalogEntryByScheduleCode(scheduleCode: string | null): {
 } | null {
   if (!scheduleCode) return null;
   for (const entry of VACCINE_CATALOG) {
-    const found = entry.doses.find((d) => d.scheduleCode === scheduleCode);
+    const found = entry.doses.find((d) => d.scheduleCode === scheduleCode || d.id === scheduleCode);
     if (found) return { entry, dose: found };
   }
   return null;
@@ -1626,38 +1816,57 @@ function formatDateBRShort(dateStr: string): string {
 export function computeVaccinationPlan(
   birthDate: string,
   doses: VaccineDoseRecord[],
-  options?: { today?: string; includePreadolescent?: boolean }
+  options?: { today?: string; includePreadolescent?: boolean; includePrivateSbim?: boolean }
 ): VaccinationPlanResult {
   const today = options?.today || getTodayDateOnly();
   const includePreadolescent = options?.includePreadolescent ?? true;
+  const includePrivateSbim = options?.includePrivateSbim ?? false;
   const ageMonths = getAgeInMonths(birthDate, today);
   const ageFormatted = formatChildAge(birthDate, today);
 
-  const scheduleList = includePreadolescent
-    ? PNI_CHILD_SCHEDULE
-    : PNI_CHILD_SCHEDULE.filter((s) => s.stage === 'child');
+  const mergedBase = includePrivateSbim
+    ? [...PNI_CHILD_SCHEDULE, ...SBIM_PRIVATE_EXTRA_SCHEDULE].sort(
+        (a, b) => a.milestoneOrder - b.milestoneOrder || a.targetMonths - b.targetMonths
+      )
+    : PNI_CHILD_SCHEDULE;
 
-  // Indexar doses aplicadas por schedule_code + equivalências da Rede Privada (ex: Hexavalente -> Penta + VIP)
+  const scheduleList = includePreadolescent
+    ? mergedBase
+    : mergedBase.filter((s) => s.stage === 'child');
+
+  const activeScheduleCodes = new Set(scheduleList.map((s) => s.code));
+
+  // Indexar doses aplicadas por schedule_code + equivalências da Rede Privada (ex: Hexavalente -> Penta + VIP, Meningo B -> menb_d1)
   const recordByCode = new Map<string, { record: VaccineDoseRecord; equivalent: boolean }>();
   const extraDoses: VaccineDoseRecord[] = [];
 
   for (const d of doses) {
-    if (d.schedule_code) {
+    let boundToActiveSchedule = false;
+    if (d.schedule_code && activeScheduleCodes.has(d.schedule_code)) {
+      boundToActiveSchedule = true;
       if (!recordByCode.has(d.schedule_code)) {
         recordByCode.set(d.schedule_code, { record: d, equivalent: false });
       }
-    } else {
-      extraDoses.push(d);
     }
 
-    // Verificar equivalências no catálogo (ex: Hexavalente Acelular 1ª dose cobre penta_d1 e vip_d1)
+    // Verificar equivalências e IDs do catálogo (ex: Hexavalente Acelular 1ª dose cobre penta_d1 e vip_d1; Meningo B D1 cobre menb_d1)
     const match = findCatalogEntryByNameAndDose(d.vaccine_name, d.dose_label, d.network_type);
+    if (match?.dose?.id && activeScheduleCodes.has(match.dose.id)) {
+      boundToActiveSchedule = true;
+      if (!recordByCode.has(match.dose.id)) {
+        recordByCode.set(match.dose.id, { record: d, equivalent: false });
+      }
+    }
     if (match?.dose?.satisfiesPniCodes) {
       for (const pniCode of match.dose.satisfiesPniCodes) {
-        if (!recordByCode.has(pniCode)) {
+        if (activeScheduleCodes.has(pniCode) && !recordByCode.has(pniCode)) {
           recordByCode.set(pniCode, { record: d, equivalent: d.schedule_code !== pniCode });
         }
       }
+    }
+
+    if (!boundToActiveSchedule && !d.schedule_code) {
+      extraDoses.push(d);
     }
   }
 
@@ -1824,17 +2033,24 @@ export function computeVaccinationPlan(
       if (hasPniDependentPending) continue;
     }
 
-    // Verificar catálogo para nome da próxima dose e evitar duplicar se a próxima dose equivalente já está no PNI pendente
+    // Verificar catálogo para nome da próxima dose e evitar duplicar se a próxima dose equivalente já está pendente no plano ativo
     const match = findCatalogEntryByNameAndDose(rec.vaccine_name, rec.dose_label, rec.network_type);
     const nextLabel = match?.dose?.nextDoseLabel || 'Próxima dose / Reforço';
 
-    // Se a próxima dose do catálogo (ex: Hexavalente D2) já está representada pelas doses PNI pendentes (penta_d2),
-    // ainda mostramos a dose da rede privada se for específica (ex: Pneumo 20 3ª dose, Rotavírus RV5 3ª dose, Meningo B, HepA 2ª dose, HPV9 2ª dose, Gripe anual),
-    // e evitamos duplicar se for idêntica a uma PNI já listada no mesmo dia.
+    if (match?.dose?.id && activeScheduleCodes.has(match.dose.id)) {
+      const hasActiveDepPending = computedItems.some(
+        (ci) => ci.schedule.dependsOnCode === match.dose!.id && pniPendingCodes.has(ci.schedule.code)
+      );
+      if (hasActiveDepPending) continue;
+    }
+
     if (match?.entry && match?.dose?.nextDoseLabel) {
       const nextDoseDef = match.entry.doses.find((d) =>
         match.dose!.nextDoseLabel!.toLowerCase().includes(d.label.toLowerCase())
       );
+      if (nextDoseDef?.id && pniPendingCodes.has(nextDoseDef.id)) {
+        continue;
+      }
       if (
         nextDoseDef?.satisfiesPniCodes?.length &&
         nextDoseDef.satisfiesPniCodes.every((c) => pniPendingCodes.has(c))
@@ -2047,6 +2263,9 @@ export function buildPrintableBookletRows(
   const hepaD2Extra = findExtra(/hepatite\s*a/i, /2ª|2a|segunda/i);
   const hpvD2Extra = findExtra(/hpv/i, /2ª|2a|segunda/i);
   const acwy5yExtra = findExtra(/acwy/i, /5|6|2º/i);
+  const menbD1Extra = findExtra(/meningo.*b|bexsero/i, /1ª|1a|primeira/i);
+  const menbD2Extra = findExtra(/meningo.*b|bexsero/i, /2ª|2a|segunda/i);
+  const menbRefExtra = findExtra(/meningo.*b|bexsero/i, /refor/i);
 
   const matrixRows: PrintableMatrixRow[] = [
     {
@@ -2090,7 +2309,7 @@ export function buildPrintableBookletRows(
       ageHint: '2, 4m (6m Priv.) • 12m',
       d1: itemToPrintCell(byCode.get('pneumo10_d1')),
       d2: itemToPrintCell(byCode.get('pneumo10_d2')),
-      d3: extraToCell(pneumoD3Extra, 'Priv.'),
+      d3: byCode.has('ppriv_d3') ? itemToPrintCell(byCode.get('ppriv_d3'), 'Priv.') : extraToCell(pneumoD3Extra, 'Priv.'),
       ref1: itemToPrintCell(byCode.get('pneumo10_ref'), '12m'),
       ref2: NA_CELL,
     },
@@ -2099,7 +2318,7 @@ export function buildPrintableBookletRows(
       ageHint: '2, 4m (6m Priv.)',
       d1: itemToPrintCell(byCode.get('rotavirus_d1')),
       d2: itemToPrintCell(byCode.get('rotavirus_d2')),
-      d3: extraToCell(rotaD3Extra, 'RV5'),
+      d3: byCode.has('rv5_d3') ? itemToPrintCell(byCode.get('rv5_d3'), 'RV5') : extraToCell(rotaD3Extra, 'RV5'),
       ref1: NA_CELL,
       ref2: NA_CELL,
     },
@@ -2145,7 +2364,7 @@ export function buildPrintableBookletRows(
       vaccineLabel: 'Hepatite A',
       ageHint: '15m (12/18m Priv.)',
       d1: itemToPrintCell(byCode.get('hepa_du'), '1ª/Ún.'),
-      d2: extraToCell(hepaD2Extra, 'Priv.'),
+      d2: byCode.has('hepa_priv_d2') ? itemToPrintCell(byCode.get('hepa_priv_d2'), 'Priv.') : extraToCell(hepaD2Extra, 'Priv.'),
       d3: NA_CELL,
       ref1: NA_CELL,
       ref2: NA_CELL,
@@ -2170,13 +2389,25 @@ export function buildPrintableBookletRows(
     },
   ];
 
+  if (byCode.has('menb_d1') || menbD1Extra || menbD2Extra || menbRefExtra) {
+    matrixRows.splice(7, 0, {
+      vaccineLabel: 'Meningocócica B (Priv.)',
+      ageHint: '3, 5m • 12–15m',
+      d1: byCode.has('menb_d1') ? itemToPrintCell(byCode.get('menb_d1')) : extraToCell(menbD1Extra),
+      d2: byCode.has('menb_d2') ? itemToPrintCell(byCode.get('menb_d2')) : extraToCell(menbD2Extra),
+      d3: NA_CELL,
+      ref1: byCode.has('menb_ref') ? itemToPrintCell(byCode.get('menb_ref'), '12m') : extraToCell(menbRefExtra, '12m'),
+      ref2: NA_CELL,
+    });
+  }
+
   // Incluir HPV e Dengue se presentes no plano (faixa 9-14a) ou se já aplicadas
   if (byCode.has('hpv_du')) {
     matrixRows.push({
       vaccineLabel: 'HPV (HPV4 / HPV9)',
       ageHint: '9 a 14 anos',
       d1: itemToPrintCell(byCode.get('hpv_du'), '1ª/Ún.'),
-      d2: extraToCell(hpvD2Extra, 'HPV9'),
+      d2: byCode.has('hpv9_d2') ? itemToPrintCell(byCode.get('hpv9_d2'), 'HPV9') : extraToCell(hpvD2Extra, 'HPV9'),
       d3: NA_CELL,
       ref1: NA_CELL,
       ref2: NA_CELL,

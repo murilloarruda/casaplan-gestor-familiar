@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useState, lazy, Suspense } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Plane,
   Cake,
   Gift,
+  Trophy,
   Plus,
   Trash2,
   CheckCircle2,
@@ -34,8 +36,14 @@ function daysUntilNext(dateStr: string): number {
   return Math.round((target.getTime() - today.getTime()) / 86400000);
 }
 
+const FamilyHubExtrasPage = lazy(() => import('@/pages/FamilyHubExtrasPage'));
+const VALID_LIFESTYLE_TABS = ['trips', 'dates', 'wishlist', 'familia'] as const;
+
 export default function LifestylePage() {
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get('tab') || 'trips';
+  const activeTab = VALID_LIFESTYLE_TABS.includes(rawTab as any) ? rawTab : 'trips';
 
   // Viagens
   const [tripOpen, setTripOpen] = useState(false);
@@ -128,16 +136,21 @@ export default function LifestylePage() {
   return (
     <div className="min-h-screen">
       <PageHeader
-        title="Viagens, Aniversários & Desejos"
-        subtitle="Modo Viagem com checklist de malas por pessoa, contagem regressiva de aniversários e wishlists da família"
+        title="Viagens & Datas"
+        subtitle="Roteiros com checklist de malas, aniversários, lista de presentes e enquetes/pontos da família"
       />
 
       <div className="max-w-7xl mx-auto p-4 sm:p-6">
-        <Tabs defaultValue="trips" className="space-y-5">
-          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-3 w-full h-auto gap-1 p-1">
-            <TabsTrigger value="trips" className="gap-1.5 py-2"><Plane className="w-4 h-4" /> Viagens & Malas</TabsTrigger>
-            <TabsTrigger value="dates" className="gap-1.5 py-2"><Cake className="w-4 h-4" /> Aniversários</TabsTrigger>
-            <TabsTrigger value="wishlist" className="gap-1.5 py-2"><Gift className="w-4 h-4" /> Lista de Desejos</TabsTrigger>
+        <Tabs
+          value={activeTab}
+          onValueChange={(v) => setSearchParams({ tab: v }, { replace: true })}
+          className="space-y-5"
+        >
+          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-4 w-full h-auto gap-1 p-1">
+            <TabsTrigger value="trips" className="gap-1.5 py-2 text-xs sm:text-sm font-bold"><Plane className="w-4 h-4 text-pink-600 dark:text-pink-400" /> Viagens &amp; Malas</TabsTrigger>
+            <TabsTrigger value="dates" className="gap-1.5 py-2 text-xs sm:text-sm font-bold"><Cake className="w-4 h-4 text-rose-500" /> Aniversários</TabsTrigger>
+            <TabsTrigger value="wishlist" className="gap-1.5 py-2 text-xs sm:text-sm font-bold"><Gift className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Lista de Desejos</TabsTrigger>
+            <TabsTrigger value="familia" className="gap-1.5 py-2 text-xs sm:text-sm font-bold"><Trophy className="w-4 h-4 text-amber-500" /> Pontos &amp; Enquetes</TabsTrigger>
           </TabsList>
 
           {/* ABA 1: VIAGENS & MALAS */}
@@ -301,6 +314,13 @@ export default function LifestylePage() {
                 </Card>
               ))}
             </div>
+          </TabsContent>
+
+          {/* ABA 4: PONTOS, MESADA, ENQUETES & RESUMO */}
+          <TabsContent value="familia" className="mt-0">
+            <Suspense fallback={<div className="py-12 text-center text-xs text-muted-foreground">Carregando...</div>}>
+              <FamilyHubExtrasPage embedded />
+            </Suspense>
           </TabsContent>
         </Tabs>
       </div>
