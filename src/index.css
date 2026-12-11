@@ -210,3 +210,21 @@ input[type="number"],
     break-inside: avoid;
   }
 }
+
+/* Ergonomia de toque para Tablets e Celulares (sem alterar layout do PC com mouse) */
+@media screen and (pointer: coarse) {
+  button,
+  a,
+  [role="tab"],
+  [role="menuitem"] {
+    touch-action: manipulation;
+  }
+
+  button:not([role="switch"]):not([role="checkbox"]):not(.touch-compact),
+  [role="tab"]:not(.touch-compact),
+  [role="combobox"]:not(.touch-compact),
+  select:not(.touch-compact),
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.touch-compact) {
+    min-height: 44px;
+  }
+}

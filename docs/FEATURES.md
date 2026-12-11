@@ -125,3 +125,17 @@
     - **Modo Visitas (👁️)**: oculta valores em R$ e contadores de contas no Painel (semáforo vira mensagem qualitativa).
     - **Painel enxuto**: relógio não repete no Modo Tablet; card único **Escola & Mochila (Hoje | Amanhã)**, alterna para Amanhã após as 17h; balcão rápido `+ Faltou em casa` / `+ Recado` e `+ Nova tarefa rápida` direto no Painel; alvos de toque maiores.
     - **Computador**: botão **`+ Lançar`** em todos os cabeçalhos e atalho **`Alt + N`** abrem o Lançamento Rápido de qualquer tela.
+    - **Ergonomia de Toque (`@media screen and (pointer: coarse)`)**: alvos mínimos de `44px` e `touch-action: manipulation` automáticos em tablets/celulares sem alterar a densidade do computador com mouse.
+    - **Agenda Adaptativa (`/calendario`)**: visões **`Hoje | Semana | Mês`** com padrão automático em **Semana** no Tablet da Casa e **Mês** no Computador, cobrindo semanas que cruzam virada de mês.
+    - **Modo Carrinho & Grade Rápida (`/casa`)**: botão **`Modo Carrinho`** na Lista de Compras com linhas grandes de toque (`60px`) sem botões de editar/excluir para uso no supermercado; e visão **`Cards | Grade Rápida (PC)`** no Cardápio Semanal com edição inline em tabela (7 dias × Almoço/Jantar), autocomplete das receitas da família e salvamento automático ao sair do campo/pressionar `Enter`.
+    - **Cache Offline & Banner de Conexão (`src/lib/offline-cache.ts`, `AppLayout.tsx`)**: persiste no navegador o último snapshot sincronizado das consultas operacionais do painel (até 48h), exibe aviso *"Sem internet — exibindo últimos dados sincronizados às HH:MM"* quando o Wi-Fi cai e atualiza automaticamente ao reconectar.
+
+32. **Fase 16 — Experiência Mobile-First no Celular (Rua ↔ Tablet ↔ Computador)**:
+    - **Barra Inferior de Polegar (`MobileBottomNav`)**: 5 pilares reais no alcance do polegar (`Painel | Mercado | + Lançar | Finanças | Menu`), onde **`Menu`** abre um drawer inferior com todas as áreas da casa (Agenda, Tarefas, Saúde, Farmacinha, Modo Carrinho, Escola, Casa & Veículos, Viagens, Cofre e Configurações) sem precisar esticar o dedo até o topo da tela.
+    - **Painel limpo no Celular (`DashboardPage`)**: oculta controles exclusivos de bancada/parede (`Modo Tablet`, `Modo Visitas`, `Briefing`) em telas de celular e adiciona no topo uma faixa de **4 atalhos de rua** (`Carrinho`, `Agenda`, `S.O.S.`, `Recado`).
+    - **`+ Lançar` (`QuickActionSheet`) turbinado**:
+      - **Recado p/ Casa**: envia recados direto do celular para o mural do Tablet (com cor de post-it e suporte a voz `"recado ..."`).
+      - **Papel Médico por Membro**: seletor do membro da família antes de fotografar/enviar exames ou receitas (corrigindo o vínculo fixo anterior).
+      - **Lista de Compras com Corredores**: chips rápidos (`Mercado`, `Hortifruti`, `Açougue`, `Padaria`, `Farmácia`, `Limpeza`, `Outros`).
+    - **PWA Shortcuts & URLs diretas (`vite.config.ts`)**: atalhos ao segurar o ícone do app instalado no celular para abrir direto **Modo Carrinho** (`/casa?tab=shopping&cart=1`), **Lançar Gasto** (`/?quick=expense`), **Agenda de Hoje** (`/calendario?view=day`) e **S.O.S. & Farmacinha** (`/farmacinha-sos`).
+    - **Ficha Rápida de Consulta / S.O.S. (`QuickMedicalCardModal`)**: modal unificado por membro acessível em `/saude` e `/farmacinha-sos` reunindo idade, tipo sanguíneo, peso/altura, alergias em destaque, carteirinha do convênio e SUS com cópia em 1 toque, médico/telefone clicável, histórico recente de febre/doses, medicações em uso e estoque da Farmacinha de Casa.

@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -11,12 +12,14 @@ import {
   MapPin,
   CalendarCheck2,
   Unlink,
+  Clock,
 } from 'lucide-react';
 import { api, CalendarEvent } from '@/lib/api';
 import { buildGoogleCalendarUrl, formatDateBR, formatMonthLabel, getCurrentMonth, shiftMonth } from '@/lib/format';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
 import { useConfirm } from '@/components/ConfirmDialog';
+import { useAppSidebar } from '@/contexts/SidebarContext';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -28,12 +31,50 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 const WEEKDAYS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+const WEEKDAYS_FULL = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'];
+
+function toLocalISO(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function parseLocalISO(iso: string): Date {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+}
+
+function addDaysISO(iso: string, delta: number): string {
+  const d = parseLocalISO(iso);
+  d.setDate(d.getDate() + delta);
+  return toLocalISO(d);
+}
+
+function getWeekDaysISO(anchorISO: string): string[] {
+  const d = parseLocalISO(anchorISO);
+  const start = new Date(d);
+  start.setDate(d.getDate() - d.getDay()); // Domingo
+  return Array.from({ length: 7 }, (_, idx) => {
+    const curr = new Date(start);
+    curr.setDate(start.getDate() + idx);
+    return toLocalISO(curr);
+  });
+}
 
 export default function CalendarPage() {
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
+  const [searchParams] = useSearchParams();
+  const { isKioskMode, isTabletDevice } = useAppSidebar();
+  const todayISO = toLocalISO(new Date());
+  const [viewMode, setViewMode] = useState<'day' | 'week' | 'month'>(() => {
+    const urlView = searchParams.get('view');
+    if (urlView === 'day' || urlView === 'week' || urlView === 'month') return urlView;
+    return isKioskMode || isTabletDevice ? 'week' : 'month';
+  });
   const [month, setMonth] = useState(getCurrentMonth());
-  const [selectedDay, setSelectedDay] = useState<string>(new Date().toISOString().slice(0, 10));
+  const [selectedDay, setSelectedDay] = useState<string>(todayISO);
   const [showBills, setShowBills] = useState(true);
   const [showTasks, setShowTasks] = useState(true);
   const [open, setOpen] = useState(false);
@@ -42,7 +83,7 @@ export default function CalendarPage() {
     title: '',
     description: '',
     location: '',
-    date: new Date().toISOString().slice(0, 10),
+    date: todayISO,
     startTime: '09:00',
     endTime: '10:00',
     all_day: false,
@@ -53,11 +94,18 @@ export default function CalendarPage() {
 
   const [yearNum, monthNum] = month.split('-').map(Number);
   const lastDay = new Date(yearNum, monthNum, 0).getDate();
-  const startStr = `${month}-01`;
-  const endStr = `${month}-${String(lastDay).padStart(2, '0')}`;
+  const weekDays = useMemo(() => getWeekDaysISO(selectedDay), [selectedDay]);
+
+  const startStr = viewMode === 'month' ? `${month}-01` : viewMode === 'week' ? weekDays[0] : selectedDay;
+  const endStr =
+    viewMode === 'month'
+      ? `${month}-${String(lastDay).padStart(2, '0')}`
+      : viewMode === 'week'
+      ? weekDays[6]
+      : selectedDay;
 
   const { data } = useQuery({
-    queryKey: ['calendar-unified', month],
+    queryKey: ['calendar-unified', startStr, endStr],
     queryFn: () =>
       api.get<{ events: CalendarEvent[]; billEvents: CalendarEvent[]; taskEvents: CalendarEvent[] }>(
         `/api/calendar/unified?start=${startStr}&end=${endStr}`
@@ -151,6 +199,36 @@ export default function CalendarPage() {
 
   const selectedDayItems = itemsByDay.get(selectedDay) || [];
 
+  const handleStep = (delta: -1 | 1) => {
+    if (viewMode === 'month') {
+      const nextMonth = shiftMonth(month, delta);
+      setMonth(nextMonth);
+      return;
+    }
+    const nextDay = addDaysISO(selectedDay, viewMode === 'week' ? delta * 7 : delta);
+    setSelectedDay(nextDay);
+    setMonth(nextDay.slice(0, 7));
+  };
+
+  const handleGoToday = () => {
+    const nowToday = toLocalISO(new Date());
+    setSelectedDay(nowToday);
+    setMonth(nowToday.slice(0, 7));
+  };
+
+  const openNewOnDate = (isoDate: string) => {
+    setSelectedDay(isoDate);
+    setForm((p) => ({ ...p, date: isoDate }));
+    setOpen(true);
+  };
+
+  const periodTitle =
+    viewMode === 'month'
+      ? formatMonthLabel(month)
+      : viewMode === 'week'
+      ? `Semana de ${formatDateBR(weekDays[0]).slice(0, 5)} a ${formatDateBR(weekDays[6])}`
+      : `${WEEKDAYS_FULL[parseLocalISO(selectedDay).getDay()]}, ${formatDateBR(selectedDay)}`;
+
   return (
     <div className="min-h-screen">
       <PageHeader
@@ -225,26 +303,246 @@ export default function CalendarPage() {
           </CardContent>
         </Card>
 
+        {/* Seletor de Visão (Hoje | Semana | Mês) & Navegação */}
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-card/80 border border-border/70 rounded-2xl p-3">
+          <div className="inline-flex rounded-xl bg-muted/60 p-1 gap-1">
+            {(
+              [
+                { id: 'day', label: 'Hoje' },
+                { id: 'week', label: 'Semana' },
+                { id: 'month', label: 'Mês' },
+              ] as const
+            ).map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => {
+                  setViewMode(mode.id);
+                  if (mode.id === 'day' && selectedDay.slice(0, 7) !== month) {
+                    setMonth(selectedDay.slice(0, 7));
+                  }
+                }}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                  viewMode === mode.id
+                    ? 'bg-teal-600 text-white shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-sm sm:text-base font-bold capitalize text-foreground mr-1">
+              {periodTitle}
+            </span>
+            <div className="flex items-center gap-1">
+              <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => handleStep(-1)} title="Anterior">
+                <ChevronLeft className="w-4 h-4" />
+              </Button>
+              <Button variant="outline" size="sm" className="h-8 text-xs font-semibold" onClick={handleGoToday}>
+                Hoje
+              </Button>
+              <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => handleStep(1)} title="Próximo">
+                <ChevronRight className="w-4 h-4" />
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        {/* VISÃO HOJE (Dia focado — ideal para leitura rápida no Tablet) */}
+        {viewMode === 'day' && (
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between pb-3">
+              <div className="flex items-center gap-2">
+                <CardTitle className="text-lg">
+                  {WEEKDAYS_FULL[parseLocalISO(selectedDay).getDay()]} • {formatDateBR(selectedDay)}
+                </CardTitle>
+                {selectedDay === todayISO && (
+                  <Badge className="bg-teal-600 text-white">Hoje</Badge>
+                )}
+              </div>
+              <Button size="sm" variant="outline" className="gap-1.5" onClick={() => openNewOnDate(selectedDay)}>
+                <Plus className="w-4 h-4" /> Adicionar neste dia
+              </Button>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {selectedDayItems.length === 0 ? (
+                <div className="text-center py-12 text-muted-foreground">
+                  <p className="text-base font-medium">Dia livre! Nenhum compromisso, conta ou tarefa para {formatDateBR(selectedDay)}.</p>
+                </div>
+              ) : (
+                selectedDayItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-4 rounded-2xl border bg-card flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-teal-500/40 transition-colors"
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
+                      <span
+                        className="w-3 h-10 rounded-full shrink-0 mt-0.5"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded-md bg-muted text-foreground">
+                            <Clock className="w-3 h-3" />
+                            {item.all_day ? 'Dia inteiro' : `${item.start_at.slice(11, 16)} – ${item.end_at.slice(11, 16)}`}
+                          </span>
+                          <Badge variant="outline" className="text-[11px]">{item.category}</Badge>
+                        </div>
+                        <p className="text-base font-bold leading-snug">{item.title}</p>
+                        {item.location && (
+                          <p className="text-xs text-muted-foreground flex items-center gap-1">
+                            <MapPin className="w-3.5 h-3.5" /> {item.location}
+                          </p>
+                        )}
+                        {item.description && <p className="text-xs text-muted-foreground">{item.description}</p>}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                      <a
+                        href={
+                          item.google_html_link ||
+                          buildGoogleCalendarUrl({
+                            title: item.title,
+                            start: item.start_at,
+                            end: item.end_at,
+                            allDay: item.all_day,
+                            description: item.description,
+                            location: item.location,
+                          })
+                        }
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-xs text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 font-medium px-2 py-1"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Google
+                      </a>
+                      {item.source === 'event' && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 text-destructive shrink-0"
+                          onClick={async () => {
+                            if (await confirmDialog({ title: `Remover "${item.title}"?`, confirmText: 'Excluir' })) {
+                              deleteMutation.mutate(item.id);
+                            }
+                          }}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        {/* VISÃO SEMANA (7 cards legíveis — padrão no Tablet da Casa) */}
+        {viewMode === 'week' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {weekDays.map((dayStr, idx) => {
+              const dayItems = itemsByDay.get(dayStr) || [];
+              const isToday = dayStr === todayISO;
+              const isSelected = dayStr === selectedDay;
+              return (
+                <Card
+                  key={dayStr}
+                  onClick={() => setSelectedDay(dayStr)}
+                  className={`cursor-pointer transition-all flex flex-col ${
+                    isToday
+                      ? 'border-teal-500 ring-1 ring-teal-500/40 bg-teal-500/[0.03]'
+                      : isSelected
+                      ? 'border-primary/50'
+                      : 'border-border/70 hover:border-border'
+                  }`}
+                >
+                  <CardHeader className="p-3 pb-2 flex flex-row items-center justify-between space-y-0">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center text-sm font-black ${
+                          isToday ? 'bg-teal-600 text-white' : 'bg-muted text-foreground'
+                        }`}
+                      >
+                        {Number(dayStr.slice(8, 10))}
+                      </span>
+                      <div>
+                        <p className="text-xs font-bold leading-none">
+                          {WEEKDAYS[idx]} {isToday ? '• Hoje' : ''}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground mt-0.5">
+                          {formatDateBR(dayStr).slice(0, 5)}
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 text-muted-foreground hover:text-teal-600"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openNewOnDate(dayStr);
+                      }}
+                      title={`Novo compromisso em ${formatDateBR(dayStr)}`}
+                    >
+                      <Plus className="w-4 h-4" />
+                    </Button>
+                  </CardHeader>
+                  <CardContent className="p-3 pt-1 space-y-2 flex-1">
+                    {dayItems.length === 0 ? (
+                      <p className="text-xs text-muted-foreground/70 py-4 text-center">Dia livre</p>
+                    ) : (
+                      dayItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className="p-2.5 rounded-xl border bg-background/90 space-y-1 group"
+                          style={{ borderLeftWidth: '3px', borderLeftColor: item.color }}
+                        >
+                          <div className="flex items-start justify-between gap-1.5">
+                            <p className="text-xs font-bold leading-snug line-clamp-2">{item.title}</p>
+                            {item.source === 'event' && (
+                              <button
+                                type="button"
+                                className="touch-compact text-muted-foreground hover:text-destructive shrink-0 p-0.5"
+                                onClick={async (e) => {
+                                  e.stopPropagation();
+                                  if (await confirmDialog({ title: `Remover "${item.title}"?`, confirmText: 'Excluir' })) {
+                                    deleteMutation.mutate(item.id);
+                                  }
+                                }}
+                                title="Excluir"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            {item.all_day ? 'Dia inteiro' : item.start_at.slice(11, 16)} • {item.category}
+                          </p>
+                        </div>
+                      ))
+                    )}
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        )}
+
+        {/* VISÃO MÊS (Grade mensal completa + painel lateral — padrão no PC) */}
+        {viewMode === 'month' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Grade Mensal */}
           <Card className="lg:col-span-2">
             <CardHeader className="flex flex-row items-center justify-between pb-3">
               <CardTitle className="text-base capitalize">{formatMonthLabel(month)}</CardTitle>
-              <div className="flex items-center gap-1">
-                <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setMonth(shiftMonth(month, -1))}>
-                  <ChevronLeft className="w-4 h-4" />
-                </Button>
-                <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => {
-                  const nowMonth = getCurrentMonth();
-                  setMonth(nowMonth);
-                  setSelectedDay(new Date().toISOString().slice(0, 10));
-                }}>
-                  Hoje
-                </Button>
-                <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setMonth(shiftMonth(month, 1))}>
-                  <ChevronRight className="w-4 h-4" />
-                </Button>
-              </div>
+              <span className="text-xs text-muted-foreground">Clique em um dia para ver detalhes</span>
             </CardHeader>
 
             <CardContent>
@@ -257,7 +555,7 @@ export default function CalendarPage() {
                   if (!dayStr) return <div key={`empty-${idx}`} className="h-20 sm:h-24 rounded-lg bg-muted/15" />;
                   const dayItems = itemsByDay.get(dayStr) || [];
                   const isSelected = dayStr === selectedDay;
-                  const isToday = dayStr === new Date().toISOString().slice(0, 10);
+                  const isToday = dayStr === todayISO;
 
                   return (
                     <button
@@ -372,6 +670,7 @@ export default function CalendarPage() {
             </CardContent>
           </Card>
         </div>
+        )}
       </div>
 
       {/* Modal Novo Compromisso */}

@@ -13,6 +13,7 @@ import {
   Thermometer,
   Shirt,
   Camera,
+  StickyNote,
 } from 'lucide-react';
 import { api, Category, Member } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
@@ -24,16 +25,21 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
-type QuickMode = 'menu' | 'expense' | 'income' | 'task' | 'event' | 'shopping' | 'fever';
+export type QuickMode = 'menu' | 'expense' | 'income' | 'task' | 'event' | 'shopping' | 'fever' | 'note' | 'photo';
+
+const QUICK_SHOP_CATS = ['Mercado', 'Hortifruti', 'Açougue', 'Padaria', 'Farmácia', 'Limpeza', 'Outros'];
+const QUICK_NOTE_COLORS = ['#fef08a', '#bfdbfe', '#bbf7d0', '#fbcfe8', '#fed7aa'];
 
 interface QuickActionSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialMode?: QuickMode;
 }
 
-export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) => {
+export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActionSheetProps) => {
   const { user } = useAuth();
   const { isKioskMode, isTabletDevice } = useAppSidebar();
   const queryClient = useQueryClient();
@@ -59,7 +65,18 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
   const [mode, setMode] = useState<QuickMode>('menu');
   const [listening, setListening] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [photoSubject, setPhotoSubject] = useState('');
   const medicalPhotoRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (open && initialMode) {
+      if ((initialMode === 'expense' || initialMode === 'income') && hideFinanceOnLockedTablet) {
+        setMode('menu');
+      } else {
+        setMode(initialMode);
+      }
+    }
+  }, [open, initialMode, hideFinanceOnLockedTablet]);
 
   const handleQuickLaundry = async () => {
     try {
@@ -75,6 +92,7 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
   const handleQuickMedicalPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const chosenSubject = (photoSubject || members[0]?.name || user?.name || 'Família').trim();
     setUploadingPhoto(true);
     try {
       const fd = new FormData();
@@ -82,11 +100,11 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
       const uploaded = await api.post<{ url: string }>('/api/uploads', fd);
       await api.post('/api/health-records/quick-photo', {
         file_url: uploaded.url,
-        subject_name: 'Filha',
+        subject_name: chosenSubject,
       });
       queryClient.invalidateQueries({ queryKey: ['vault'] });
       queryClient.invalidateQueries({ queryKey: ['health-records'] });
-      toast.success('📸 Papel médico guardado no Cofre e na Saúde da Filha!');
+      toast.success(`📸 Papel médico guardado na Saúde de ${chosenSubject}!`);
       resetAndClose();
     } catch (err: any) {
       toast.error(err.message || 'Falha ao salvar foto.');
@@ -140,6 +158,13 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
         return;
       }
 
+      if (lower.startsWith('recado ') || lower.startsWith('avisar ') || lower.startsWith('aviso ')) {
+        setMode('note');
+        setNoteText(transcript.replace(/^(recado|avisar|aviso)\s+/i, '').trim());
+        toast.info('🎙️ Recado pro Tablet preenchido por voz!');
+        return;
+      }
+
       if (lower.includes('tarefa') || lower.includes('lembrar')) {
         setMode('task');
         setTitle(transcript.replace(/^(tarefa|lembrar de|lembrar)\s+/i, '').trim());
@@ -184,8 +209,11 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
   const [endTime, setEndTime] = useState('10:00');
   const [location, setLocation] = useState('');
 
-  // Compras & Febre rápidos
+  // Compras, Recado & Febre rápidos
   const [shopQty, setShopQty] = useState('1 un');
+  const [shopCategory, setShopCategory] = useState('Mercado');
+  const [noteText, setNoteText] = useState('');
+  const [noteColor, setNoteColor] = useState('#fef08a');
   const [feverPatient, setFeverPatient] = useState('');
   const [feverTemp, setFeverTemp] = useState('');
   const [feverMed, setFeverMed] = useState('');
@@ -216,6 +244,8 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
     setCategoryId('');
     setAlreadyPaid(false);
     setLocation('');
+    setNoteText('');
+    setShopCategory('Mercado');
     onOpenChange(false);
   };
 
@@ -257,7 +287,10 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
         });
       }
       if (mode === 'shopping') {
-        return api.post('/api/shopping', { name: title, quantity: shopQty || '1 un', category: 'Mercado' });
+        return api.post('/api/shopping', { name: title, quantity: shopQty || '1 un', category: shopCategory || 'Mercado' });
+      }
+      if (mode === 'note') {
+        return api.post('/api/notes', { content: noteText.trim(), color: noteColor });
       }
       if (mode === 'fever') {
         return api.post('/api/fever-logs', {
@@ -276,6 +309,8 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
       queryClient.invalidateQueries({ queryKey: ['calendar-unified'] });
       queryClient.invalidateQueries({ queryKey: ['shopping'] });
       queryClient.invalidateQueries({ queryKey: ['fever-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['notes'] });
+      queryClient.invalidateQueries({ queryKey: ['wallboard'] });
       toast.success('Registrado com sucesso!');
       resetAndClose();
     },
@@ -299,6 +334,8 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
             {mode === 'task' && 'Nova Tarefa da Casa'}
             {mode === 'event' && 'Novo Compromisso'}
             {mode === 'shopping' && 'Adicionar à Lista de Compras'}
+            {mode === 'note' && 'Recado pro Mural / Tablet'}
+            {mode === 'photo' && 'Foto de Papel Médico / Exame'}
             {mode === 'fever' && 'Registrar Febre / Remédio'}
           </DrawerTitle>
           {mode !== 'menu' && (
@@ -407,19 +444,80 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
 
               <button
                 type="button"
-                disabled={uploadingPhoto}
-                onClick={() => medicalPhotoRef.current?.click()}
-                className="flex flex-col items-center justify-center gap-2 p-4 rounded-2xl border bg-violet-500/5 hover:bg-violet-500/10 border-violet-500/20 active:scale-[0.98] transition-all disabled:opacity-60"
+                onClick={() => setMode('note')}
+                className="flex flex-col items-center justify-center gap-2 p-4 rounded-2xl border bg-amber-500/5 hover:bg-amber-500/10 border-amber-500/25 active:scale-[0.98] transition-all"
               >
-                {uploadingPhoto ? (
-                  <Loader2 className="w-7 h-7 text-violet-600 animate-spin" />
-                ) : (
-                  <Camera className="w-7 h-7 text-violet-600" />
-                )}
+                <StickyNote className="w-7 h-7 text-amber-600" />
+                <span className="text-sm font-semibold">Recado p/ Casa</span>
+                <span className="text-[11px] text-muted-foreground">Aparece no Tablet</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (!photoSubject && members.length > 0) setPhotoSubject(members[0].name);
+                  setMode('photo');
+                }}
+                className="flex flex-col items-center justify-center gap-2 p-4 rounded-2xl border bg-violet-500/5 hover:bg-violet-500/10 border-violet-500/20 active:scale-[0.98] transition-all"
+              >
+                <Camera className="w-7 h-7 text-violet-600" />
                 <span className="text-sm font-semibold">Papel Médico</span>
-                <span className="text-[11px] text-muted-foreground">Foto 1 toque</span>
+                <span className="text-[11px] text-muted-foreground">Escolher membro & foto</span>
               </button>
               </div>
+              <input
+                ref={medicalPhotoRef}
+                type="file"
+                accept="image/*,application/pdf"
+                capture="environment"
+                onChange={handleQuickMedicalPhoto}
+                className="hidden"
+              />
+            </div>
+          ) : mode === 'photo' ? (
+            <div className="space-y-4 pt-2">
+              <div className="space-y-2">
+                <Label>De quem é este exame / receita?</Label>
+                {members.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {members.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setPhotoSubject(m.name)}
+                        className={`px-3.5 py-2 rounded-xl border text-sm font-semibold transition-all ${
+                          (photoSubject || members[0]?.name) === m.name
+                            ? 'bg-violet-600 text-white border-violet-600 shadow-sm'
+                            : 'bg-background hover:bg-muted border-border'
+                        }`}
+                      >
+                        {m.name}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <Input
+                    className="h-11"
+                    value={photoSubject}
+                    onChange={(e) => setPhotoSubject(e.target.value)}
+                    placeholder="Nome do membro da família"
+                  />
+                )}
+              </div>
+
+              <Button
+                type="button"
+                disabled={uploadingPhoto}
+                onClick={() => medicalPhotoRef.current?.click()}
+                className="w-full h-12 text-base bg-violet-600 hover:bg-violet-700 text-white gap-2"
+              >
+                {uploadingPhoto ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Camera className="w-5 h-5" />
+                )}
+                {uploadingPhoto ? 'Enviando documento...' : 'Tirar Foto ou Escolher PDF'}
+              </Button>
               <input
                 ref={medicalPhotoRef}
                 type="file"
@@ -437,7 +535,7 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
               }}
               className="space-y-4 pt-2"
             >
-              {mode !== 'fever' && (
+              {mode !== 'fever' && mode !== 'note' && (
                 <div className="space-y-1.5">
                   <Label>{mode === 'shopping' ? 'Item para Comprar' : 'Título'}</Label>
                   <Input
@@ -458,9 +556,62 @@ export const QuickActionSheet = ({ open, onOpenChange }: QuickActionSheetProps) 
               )}
 
               {mode === 'shopping' && (
-                <div className="space-y-1.5">
-                  <Label>Quantidade</Label>
-                  <Input className="h-11" value={shopQty} onChange={(e) => setShopQty(e.target.value)} placeholder="Ex: 2 un, 1 kg" />
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <Label>Quantidade</Label>
+                    <Input className="h-11" value={shopQty} onChange={(e) => setShopQty(e.target.value)} placeholder="Ex: 2 un, 1 kg" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Corredor / Setor</Label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {QUICK_SHOP_CATS.map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setShopCategory(cat)}
+                          className={`touch-compact px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all ${
+                            shopCategory === cat
+                              ? 'bg-orange-600 text-white border-orange-600'
+                              : 'bg-background hover:bg-muted border-border text-muted-foreground'
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {mode === 'note' && (
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <Label>Mensagem para o Mural da Casa</Label>
+                    <Textarea
+                      rows={3}
+                      value={noteText}
+                      onChange={(e) => setNoteText(e.target.value)}
+                      placeholder="Ex: Chego às 19h • Já comprei pão • Deixei almoço pronto na geladeira"
+                      className="text-base"
+                      required
+                      autoFocus
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium text-muted-foreground">Cor do post-it:</span>
+                    {QUICK_NOTE_COLORS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setNoteColor(c)}
+                        className={`touch-compact w-7 h-7 rounded-full border-2 transition-transform ${
+                          noteColor === c ? 'border-foreground scale-110' : 'border-black/15'
+                        }`}
+                        style={{ backgroundColor: c }}
+                        aria-label={`Cor ${c}`}
+                      />
+                    ))}
+                  </div>
                 </div>
               )}
 

@@ -1,8 +1,11 @@
 import { ReactNode, useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { ArrowLeft, Plus } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, Plus, WifiOff, RefreshCw } from 'lucide-react';
+import { toast } from 'sonner';
 import { useAppSidebar } from '@/contexts/SidebarContext';
 import { useAuth } from '@/hooks/useAuth';
+import { formatSyncTimeLabel, getLastSyncTimestamp } from '@/lib/offline-cache';
 import { AppSidebar } from './AppSidebar';
 import { MobileBottomNav } from './MobileBottomNav';
 import { QuickActionSheet } from '@/components/QuickActionSheet';
@@ -18,10 +21,39 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
     setIsStandbyClock,
     quickActionOpen,
     setQuickActionOpen,
+    quickActionMode,
     openQuickAction,
   } = useAppSidebar();
   const { familyName } = useAuth();
   const location = useLocation();
+  const queryClient = useQueryClient();
+
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [lastSyncAt, setLastSyncAt] = useState<number | null>(() => getLastSyncTimestamp());
+
+  useEffect(() => {
+    const handleOffline = () => {
+      setIsOffline(true);
+      setLastSyncAt(getLastSyncTimestamp());
+    };
+    const handleOnline = () => {
+      setIsOffline(false);
+      toast.success('Conexão restabelecida — atualizando painel!');
+      queryClient.invalidateQueries();
+    };
+    const handleSyncUpdated = () => setLastSyncAt(getLastSyncTimestamp());
+
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('casaplan-sync-updated', handleSyncUpdated);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('casaplan-sync-updated', handleSyncUpdated);
+    };
+  }, [queryClient]);
 
   // Atalho global de computador Alt + N para Lançamento Rápido de qualquer tela
   useEffect(() => {
@@ -72,6 +104,37 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
           !isKioskMode && (isCollapsed ? 'lg:pl-[70px]' : 'lg:pl-64')
         )}
       >
+        {/* Aviso de Sem Internet com último horário sincronizado (Tablet & PC) */}
+        {isOffline && (
+          <div className="sticky top-0 z-50 bg-amber-500 text-amber-950 border-b border-amber-600/40 px-4 py-2 flex flex-wrap items-center justify-between gap-2 print:hidden shadow-sm">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold">
+              <WifiOff className="w-4 h-4 shrink-0" />
+              <span>
+                Sem internet — exibindo{' '}
+                {formatSyncTimeLabel(lastSyncAt)
+                  ? `últimos dados sincronizados às ${formatSyncTimeLabel(lastSyncAt)}`
+                  : 'últimos dados em cache'}
+              </span>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                if (navigator.onLine) {
+                  setIsOffline(false);
+                  queryClient.invalidateQueries();
+                  toast.success('Conectado! Atualizando dados...');
+                } else {
+                  toast.error('Ainda sem conexão com a internet.');
+                }
+              }}
+              className="h-7 px-2.5 text-xs font-bold bg-amber-100 hover:bg-white border-amber-700/30 text-amber-950 gap-1"
+            >
+              <RefreshCw className="w-3 h-3" /> Tentar agora
+            </Button>
+          </div>
+        )}
+
         {/* Barra persistente do Modo Tablet ao abrir telas secundárias (Mercado, Tarefas, Escola...) */}
         {isKioskMode && location.pathname !== '/' && (
           <div className="sticky top-0 z-40 bg-slate-950 text-white border-b border-slate-800 px-4 py-2.5 flex items-center justify-between gap-3 print:hidden shadow-md">
@@ -89,7 +152,7 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
             <Button
               size="sm"
               variant="outline"
-              onClick={openQuickAction}
+              onClick={() => openQuickAction()}
               className="h-10 px-3.5 bg-slate-900 border-slate-700 text-white hover:bg-slate-800 font-bold gap-1.5 rounded-xl"
             >
               <Plus className="w-4 h-4 text-teal-400" /> Lançar
@@ -108,10 +171,14 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
         </main>
       </div>
 
-      {!isKioskMode && <MobileBottomNav onOpenQuickAction={openQuickAction} />}
+      {!isKioskMode && <MobileBottomNav onOpenQuickAction={() => openQuickAction()} />}
 
       {/* Lançamento Rápido disponível em todos os dispositivos (Celular, Tablet e Desktop via Alt+N / Cabeçalho) */}
-      <QuickActionSheet open={quickActionOpen} onOpenChange={setQuickActionOpen} />
+      <QuickActionSheet
+        open={quickActionOpen}
+        onOpenChange={setQuickActionOpen}
+        initialMode={quickActionMode}
+      />
 
       {/* Modo Relógio Noturno OLED para Tablet de Parede/Bancada */}
       {isStandbyClock && (

@@ -47,6 +47,7 @@ import { HealthExamsPanel } from '@/components/health/HealthExamsPanel';
 import { HealthMedsVitalsPanel } from '@/components/health/HealthMedsVitalsPanel';
 import { HealthGrowthCheckupsPanel } from '@/components/health/HealthGrowthCheckupsPanel';
 import { HealthBodyFitnessPanel } from '@/components/health/HealthBodyFitnessPanel';
+import { QuickMedicalCardModal } from '@/components/health/QuickMedicalCardModal';
 
 const VaccinesPage = lazy(() => import('@/pages/VaccinesPage'));
 
@@ -109,8 +110,9 @@ export default function HealthHubPage() {
     notes: '',
   });
 
-  // Modal Dossiê da Consulta
+  // Modal Dossiê da Consulta & Ficha Rápida S.O.S.
   const [dossierOpen, setDossierOpen] = useState(false);
+  const [quickCardOpen, setQuickCardOpen] = useState(false);
 
   const { data: profilesData, isLoading: loadingProfiles } = useQuery({
     queryKey: ['vaccine-profiles'],
@@ -316,6 +318,16 @@ export default function HealthHubPage() {
         subtitle="Saúde individual por membro (adulto, criança e pet): linha do tempo, vacinas, exames, medicações e evolução"
         actions={
           <div className="flex items-center gap-1.5 print:hidden">
+            {profiles.length > 0 && (
+              <Button
+                size="sm"
+                onClick={() => setQuickCardOpen(true)}
+                className="gap-1.5 h-8 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white"
+              >
+                <Stethoscope className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Ficha S.O.S.</span>
+              </Button>
+            )}
             <Link to="/farmacinha-sos">
               <Button
                 size="sm"
@@ -823,6 +835,12 @@ export default function HealthHubPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <QuickMedicalCardModal
+        open={quickCardOpen}
+        onOpenChange={setQuickCardOpen}
+        initialProfileId={activeProfile?.id}
+      />
     </div>
   );
 }

@@ -74,6 +74,36 @@ export default defineConfig(({ mode }) => ({
           { src: "/icon-512.png", sizes: "512x512", type: "image/png" },
           { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
         ],
+        shortcuts: [
+          {
+            name: "Modo Carrinho (Mercado)",
+            short_name: "Carrinho",
+            description: "Abrir lista de compras no modo supermercado",
+            url: "/casa?tab=shopping&cart=1",
+            icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }],
+          },
+          {
+            name: "Lançar Gasto",
+            short_name: "Lançar Gasto",
+            description: "Registrar nova despesa ou compra rapidamente",
+            url: "/?quick=expense",
+            icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }],
+          },
+          {
+            name: "Agenda de Hoje",
+            short_name: "Agenda Hoje",
+            description: "Ver compromissos, contas e tarefas de hoje",
+            url: "/calendario?view=day",
+            icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }],
+          },
+          {
+            name: "S.O.S. & Farmacinha",
+            short_name: "S.O.S.",
+            description: "Cartão de emergência, febre e remédios da casa",
+            url: "/farmacinha-sos",
+            icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }],
+          },
+        ],
       },
       workbox: {
         cleanupOutdatedCaches: true,

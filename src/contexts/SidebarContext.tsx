@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import type { QuickMode } from '@/components/QuickActionSheet';
 
 interface SidebarContextType {
   isOpenMobile: boolean;
@@ -21,7 +22,8 @@ interface SidebarContextType {
   setIsStandbyClock: (val: boolean) => void;
   quickActionOpen: boolean;
   setQuickActionOpen: (open: boolean) => void;
-  openQuickAction: () => void;
+  quickActionMode: QuickMode;
+  openQuickAction: (mode?: QuickMode) => void;
 }
 
 const SidebarContext = createContext<SidebarContextType | undefined>(undefined);
@@ -35,6 +37,7 @@ export const SidebarProvider = ({ children }: { children: ReactNode }) => {
 
   const [isOpenMobile, setIsOpenMobile] = useState(false);
   const [quickActionOpen, setQuickActionOpen] = useState(false);
+  const [quickActionMode, setQuickActionMode] = useState<QuickMode>('menu');
   const [isStandbyClock, setIsStandbyClock] = useState(false);
 
   const [isTabletDevice, setIsTabletDeviceState] = useState<boolean>(() => {
@@ -98,15 +101,33 @@ export const SidebarProvider = ({ children }: { children: ReactNode }) => {
     setIsPrivacyMode(!isPrivacyMode);
   }, [isPrivacyMode, setIsPrivacyMode]);
 
-  const openQuickAction = useCallback(() => setQuickActionOpen(true), []);
+  const openQuickAction = useCallback((mode: QuickMode = 'menu') => {
+    setQuickActionMode(mode);
+    setQuickActionOpen(true);
+  }, []);
 
   useEffect(() => {
     setIsOpenMobile(false);
-    if (new URLSearchParams(location.search).get('tablet') === '1') {
+    const params = new URLSearchParams(location.search);
+    if (params.get('tablet') === '1') {
       setIsKioskMode(true);
     }
+    const quickParam = params.get('quick');
+    if (
+      quickParam &&
+      ['expense', 'income', 'task', 'event', 'shopping', 'fever', 'note', 'photo'].includes(quickParam)
+    ) {
+      setQuickActionMode(quickParam as QuickMode);
+      setQuickActionOpen(true);
+      params.delete('quick');
+      const nextSearch = params.toString();
+      navigate(
+        { pathname: location.pathname, search: nextSearch ? `?${nextSearch}` : '' },
+        { replace: true }
+      );
+    }
     // Importante: não desmontamos mais o Modo Tablet ao navegar para Mercado/Tarefas!
-  }, [location.pathname, location.search]);
+  }, [location.pathname, location.search, navigate]);
 
   // Auto-retorno ao Painel (2 min sem toque quando fora de '/') e Relógio Noturno OLED (3 min à noite 22h–06h) no Modo Tablet
   useEffect(() => {
@@ -190,6 +211,7 @@ export const SidebarProvider = ({ children }: { children: ReactNode }) => {
         setIsStandbyClock,
         quickActionOpen,
         setQuickActionOpen,
+        quickActionMode,
         openQuickAction,
       }}
     >

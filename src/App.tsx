@@ -11,6 +11,7 @@ import { AppLayout } from '@/components/layout/AppLayout';
 import { PinGuard } from '@/components/PinGuard';
 import { ConfirmProvider } from '@/components/ConfirmDialog';
 import ScrollToTop from '@/components/ScrollToTop';
+import { attachOfflineCache } from '@/lib/offline-cache';
 import LoginPage from '@/pages/LoginPage';
 import DashboardPage from '@/pages/DashboardPage';
 
@@ -31,10 +32,13 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 30_000,
+      gcTime: 24 * 60 * 60 * 1000,
       retry: 1,
     },
   },
 });
+
+attachOfflineCache(queryClient);
 
 const ProtectedRoute = ({
   children,

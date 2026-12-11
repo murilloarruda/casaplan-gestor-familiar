@@ -20,6 +20,9 @@ import {
   Pin,
   MessageCircle,
   Eraser,
+  LayoutGrid,
+  Table2,
+  ShoppingBag,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -74,6 +77,7 @@ export default function HomeRoutinePage({
   const todayDow = new Date().getDay();
 
   // Compras
+  const [cartMode, setCartMode] = useState(() => searchParams.get('cart') === '1');
   const [itemName, setItemName] = useState('');
   const [itemQty, setItemQty] = useState('1 un');
   const [itemCat, setItemCat] = useState('Mercado');
@@ -85,6 +89,9 @@ export default function HomeRoutinePage({
 
   // Cardápio
   const [mealModal, setMealModal] = useState<{ day: number; type: 'lunch' | 'dinner'; title: string; ingredients: string } | null>(null);
+  const [mealsViewMode, setMealsViewMode] = useState<'cards' | 'grid'>('cards');
+  const [gridDrafts, setGridDrafts] = useState<Record<string, string>>({});
+  const [savingMealKey, setSavingMealKey] = useState<string | null>(null);
 
   // Recados
   const [noteContent, setNoteContent] = useState('');
@@ -321,6 +328,54 @@ export default function HomeRoutinePage({
     },
   });
 
+  const quickSaveMealMutation = useMutation({
+    mutationFn: (payload: { day_of_week: number; meal_type: 'lunch' | 'dinner'; title: string; ingredients: string }) =>
+      api.put('/api/meals', payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['meals'] });
+      queryClient.invalidateQueries({ queryKey: ['wallboard'] });
+    },
+  });
+
+  const handleQuickMealCommit = async (dayIdx: number, type: 'lunch' | 'dinner') => {
+    const key = `${dayIdx}-${type}`;
+    if (!(key in gridDrafts)) return;
+    const nextTitle = (gridDrafts[key] || '').trim();
+    const existing = getMeal(dayIdx, type);
+    const prevTitle = (existing?.title || '').trim();
+    if (nextTitle === prevTitle) {
+      setGridDrafts((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      return;
+    }
+
+    const matchedRecipe = recipes.find((r) => r.title.trim().toLowerCase() === nextTitle.toLowerCase());
+    const nextIngredients = matchedRecipe ? matchedRecipe.ingredients || '' : existing?.ingredients || '';
+
+    setSavingMealKey(key);
+    try {
+      await quickSaveMealMutation.mutateAsync({
+        day_of_week: dayIdx,
+        meal_type: type,
+        title: nextTitle,
+        ingredients: nextIngredients,
+      });
+      toast.success(matchedRecipe ? `Salvo com ingredientes de "${matchedRecipe.title}"!` : 'Cardápio salvo!');
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao salvar refeição');
+    } finally {
+      setSavingMealKey(null);
+      setGridDrafts((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+  };
+
   const sendIngredientsMutation = useMutation({
     mutationFn: (ingredients: string) => api.post<{ added: number }>('/api/meals/to-shopping', { ingredients }),
     onSuccess: (res) => {
@@ -415,10 +470,27 @@ export default function HomeRoutinePage({
           title="Mercado & Cozinha"
           subtitle="Lista de compras por corredor integrada ao financeiro, cardápio semanal e livro de receitas da família"
           actions={
-            activeKitchenTab === 'shopping' && openShopItems.length > 0 ? (
-              <Button size="sm" variant="outline" onClick={copyShoppingWhatsApp} className="gap-1.5 h-8 text-xs font-bold">
-                <Copy className="w-3.5 h-3.5" /> Copiar Lista
-              </Button>
+            activeKitchenTab === 'shopping' ? (
+              <div className="flex items-center gap-2">
+                {(openShopItems.length > 0 || checkedCount > 0) && (
+                  <Button
+                    size="sm"
+                    variant={cartMode ? 'default' : 'outline'}
+                    onClick={() => setCartMode((v) => !v)}
+                    className={cn(
+                      'gap-1.5 h-8 text-xs font-bold',
+                      cartMode && 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    )}
+                  >
+                    <ShoppingBag className="w-3.5 h-3.5" /> {cartMode ? 'Sair do Carrinho' : 'Modo Carrinho'}
+                  </Button>
+                )}
+                {openShopItems.length > 0 && (
+                  <Button size="sm" variant="outline" onClick={copyShoppingWhatsApp} className="gap-1.5 h-8 text-xs font-bold">
+                    <Copy className="w-3.5 h-3.5" /> Copiar Lista
+                  </Button>
+                )}
+              </div>
             ) : activeKitchenTab === 'meals' ? (
               <Button size="sm" variant="outline" onClick={sendAllWeekIngredients} className="gap-1.5 h-8 text-xs font-bold">
                 <ShoppingCart className="w-3.5 h-3.5 text-teal-600" /> Enviar Semana p/ Compras
@@ -452,6 +524,29 @@ export default function HomeRoutinePage({
 
           {/* ==================== ABA 1: LISTA DE COMPRAS POR CORREDOR ==================== */}
           <TabsContent value="shopping" className="space-y-4">
+            {cartMode && (
+              <div className="p-4 rounded-2xl bg-emerald-600 text-white flex flex-wrap items-center justify-between gap-3 shadow-sm">
+                <div className="space-y-0.5">
+                  <p className="text-sm font-black flex items-center gap-2">
+                    <ShoppingBag className="w-4 h-4" /> Modo Carrinho Ativo (Supermercado)
+                  </p>
+                  <p className="text-xs text-emerald-100">
+                    Toque em qualquer linha para marcar no carrinho • <strong>{checkedCount}</strong> de{' '}
+                    <strong>{openShopItems.length + checkedCount}</strong> itens pegos
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setCartMode(false)}
+                  className="bg-white/15 hover:bg-white/25 text-white border-0 font-bold"
+                >
+                  Sair do Modo Carrinho
+                </Button>
+              </div>
+            )}
+
+            {!cartMode && (
             <Card className="border-b-[3px]">
               <CardContent className="p-4">
                 <form
@@ -488,8 +583,10 @@ export default function HomeRoutinePage({
                 </form>
               </CardContent>
             </Card>
+            )}
 
             {/* Itens Fixos da Casa — Reposição em 1 Toque */}
+            {!cartMode && (
             <Card className="border-orange-500/25 bg-orange-500/[0.03]">
               <CardContent className="p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -568,6 +665,7 @@ export default function HomeRoutinePage({
                 </div>
               </CardContent>
             </Card>
+            )}
 
             {/* Barra de Carrinho / Finalização */}
             {checkedCount > 0 && (
@@ -618,50 +716,67 @@ export default function HomeRoutinePage({
                           </Badge>
                         </div>
                         <CardContent className="p-0 divide-y divide-border">
-                          {aisle.items.map((it) => (
-                            <div key={it.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-muted/30">
+                          {aisle.items.map((it) =>
+                            cartMode ? (
                               <button
+                                key={it.id}
                                 type="button"
                                 onClick={() => toggleShopMutation.mutate(it)}
-                                className="flex items-center gap-2.5 flex-1 text-left min-w-0 cursor-pointer"
+                                className="w-full min-h-[60px] px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-emerald-500/10 active:bg-emerald-500/15 transition-colors cursor-pointer"
                               >
-                                <Circle className="w-5 h-5 text-muted-foreground hover:text-teal-600 shrink-0" />
-                                <div className="min-w-0">
-                                  <p className="text-sm font-semibold truncate">
-                                    {it.name} <span className="text-xs text-muted-foreground font-normal">({it.quantity})</span>
-                                  </p>
-                                  {it.added_by_name && (
-                                    <p className="text-[10px] text-muted-foreground">por {it.added_by_name}</p>
-                                  )}
+                                <div className="flex items-center gap-3.5 min-w-0">
+                                  <Circle className="w-6 h-6 text-teal-600 shrink-0" />
+                                  <span className="text-base font-bold truncate">{it.name}</span>
                                 </div>
+                                <Badge variant="secondary" className="text-xs font-bold shrink-0 px-2.5 py-1">
+                                  {it.quantity}
+                                </Badge>
                               </button>
-                              <div className="flex items-center gap-0.5 shrink-0">
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-7 w-7 text-muted-foreground"
-                                  onClick={() =>
-                                    setEditingShop({
-                                      id: it.id,
-                                      name: it.name,
-                                      quantity: it.quantity || '1 un',
-                                      category: it.category || 'Mercado',
-                                    })
-                                  }
+                            ) : (
+                              <div key={it.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-muted/30">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleShopMutation.mutate(it)}
+                                  className="flex items-center gap-2.5 flex-1 text-left min-w-0 cursor-pointer"
                                 >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-7 w-7 text-destructive"
-                                  onClick={() => deleteShopMutation.mutate(it.id)}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </Button>
+                                  <Circle className="w-5 h-5 text-muted-foreground hover:text-teal-600 shrink-0" />
+                                  <div className="min-w-0">
+                                    <p className="text-sm font-semibold truncate">
+                                      {it.name} <span className="text-xs text-muted-foreground font-normal">({it.quantity})</span>
+                                    </p>
+                                    {it.added_by_name && (
+                                      <p className="text-[10px] text-muted-foreground">por {it.added_by_name}</p>
+                                    )}
+                                  </div>
+                                </button>
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-7 w-7 text-muted-foreground"
+                                    onClick={() =>
+                                      setEditingShop({
+                                        id: it.id,
+                                        name: it.name,
+                                        quantity: it.quantity || '1 un',
+                                        category: it.category || 'Mercado',
+                                      })
+                                    }
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-7 w-7 text-destructive"
+                                    onClick={() => deleteShopMutation.mutate(it.id)}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </Button>
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            )
+                          )}
                         </CardContent>
                       </Card>
                     ))}
@@ -674,23 +789,37 @@ export default function HomeRoutinePage({
                       <span>✓ Já no Carrinho ({checkedShopItems.length})</span>
                     </div>
                     <CardContent className="p-0 divide-y divide-border">
-                      {checkedShopItems.map((it) => (
-                        <div key={it.id} className="px-3.5 py-2 flex items-center justify-between gap-2">
+                      {checkedShopItems.map((it) =>
+                        cartMode ? (
                           <button
+                            key={it.id}
                             type="button"
                             onClick={() => toggleShopMutation.mutate(it)}
-                            className="flex items-center gap-2.5 flex-1 text-left min-w-0 cursor-pointer"
+                            className="w-full min-h-[52px] px-4 py-3 flex items-center gap-3 text-left hover:bg-muted/40 cursor-pointer"
                           >
-                            <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600 shrink-0" />
-                            <span className="text-xs line-through text-muted-foreground truncate">
+                            <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
+                            <span className="text-sm line-through text-muted-foreground truncate">
                               {it.name} ({it.quantity}) • {it.category}
                             </span>
                           </button>
-                          <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => deleteShopMutation.mutate(it.id)}>
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </Button>
-                        </div>
-                      ))}
+                        ) : (
+                          <div key={it.id} className="px-3.5 py-2 flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleShopMutation.mutate(it)}
+                              className="flex items-center gap-2.5 flex-1 text-left min-w-0 cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600 shrink-0" />
+                              <span className="text-xs line-through text-muted-foreground truncate">
+                                {it.name} ({it.quantity}) • {it.category}
+                              </span>
+                            </button>
+                            <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => deleteShopMutation.mutate(it.id)}>
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </Button>
+                          </div>
+                        )
+                      )}
                     </CardContent>
                   </Card>
                 )}
@@ -700,6 +829,129 @@ export default function HomeRoutinePage({
 
           {/* ==================== ABA 2: CARDÁPIO SEMANAL INTELIGENTE ==================== */}
           <TabsContent value="meals" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-card/80 border border-border/70 rounded-2xl p-3">
+              <div className="inline-flex rounded-xl bg-muted/60 p-1 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setMealsViewMode('cards')}
+                  className={cn(
+                    'px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
+                    mealsViewMode === 'cards' ? 'bg-teal-600 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" /> Cards
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMealsViewMode('grid')}
+                  className={cn(
+                    'px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
+                    mealsViewMode === 'grid' ? 'bg-teal-600 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  <Table2 className="w-3.5 h-3.5" /> Grade Rápida (PC)
+                </button>
+              </div>
+              {mealsViewMode === 'grid' && (
+                <p className="text-xs text-muted-foreground">
+                  Digite o prato ou escolha uma receita da família e aperte <strong>Enter</strong> (ou saia do campo) para salvar na hora.
+                </p>
+              )}
+            </div>
+
+            <datalist id="family-recipes-datalist">
+              {recipes.map((r) => (
+                <option key={r.id} value={r.title} />
+              ))}
+            </datalist>
+
+            {mealsViewMode === 'grid' ? (
+              <Card className="border-b-[3px] overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm border-collapse">
+                    <thead>
+                      <tr className="bg-muted/50 border-b text-xs uppercase tracking-wider text-muted-foreground">
+                        <th className="text-left px-4 py-3 font-bold w-44">Dia da Semana</th>
+                        <th className="text-left px-4 py-3 font-bold">☀️ Almoço</th>
+                        <th className="text-left px-4 py-3 font-bold">🌙 Jantar</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {DAYS_ORDERED.map(({ idx: dayIdx, name: dayName }) => {
+                        const isToday = dayIdx === todayDow;
+                        return (
+                          <tr key={dayIdx} className={cn(isToday && 'bg-teal-500/[0.04]')}>
+                            <td className="px-4 py-2.5 align-middle font-bold whitespace-nowrap">
+                              <div className="flex items-center gap-2">
+                                <span>{dayName}</span>
+                                {isToday && <Badge className="bg-teal-600 text-white text-[10px]">Hoje</Badge>}
+                              </div>
+                            </td>
+                            {(['lunch', 'dinner'] as const).map((type) => {
+                              const meal = getMeal(dayIdx, type);
+                              const key = `${dayIdx}-${type}`;
+                              const val = key in gridDrafts ? gridDrafts[key] : meal?.title || '';
+                              const isSaving = savingMealKey === key;
+                              return (
+                                <td key={type} className="px-3 py-2 align-middle">
+                                  <div className="flex items-center gap-1.5">
+                                    <Input
+                                      list="family-recipes-datalist"
+                                      value={val}
+                                      disabled={isSaving}
+                                      placeholder={type === 'lunch' ? 'Ex: Arroz, feijão e frango...' : 'Ex: Sopa, omelete, pizza...'}
+                                      className="h-9 text-xs bg-background"
+                                      onChange={(e) =>
+                                        setGridDrafts((prev) => ({ ...prev, [key]: e.target.value }))
+                                      }
+                                      onBlur={() => handleQuickMealCommit(dayIdx, type)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.currentTarget.blur();
+                                        }
+                                      }}
+                                    />
+                                    <Button
+                                      type="button"
+                                      size="icon"
+                                      variant="ghost"
+                                      className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
+                                      title="Editar ingredientes / detalhes"
+                                      onClick={() =>
+                                        setMealModal({
+                                          day: dayIdx,
+                                          type,
+                                          title: meal?.title || '',
+                                          ingredients: meal?.ingredients || '',
+                                        })
+                                      }
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </Button>
+                                    {meal?.ingredients && (
+                                      <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="outline"
+                                        className="h-8 w-8 shrink-0 text-teal-600"
+                                        title={`Enviar ingredientes p/ Compras: ${meal.ingredients}`}
+                                        onClick={() => sendIngredientsMutation.mutate(meal.ingredients)}
+                                      >
+                                        <ShoppingCart className="w-3.5 h-3.5" />
+                                      </Button>
+                                    )}
+                                  </div>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {DAYS_ORDERED.map(({ idx: dayIdx, name: dayName }) => {
                 const lunch = getMeal(dayIdx, 'lunch');
@@ -758,6 +1010,7 @@ export default function HomeRoutinePage({
                 );
               })}
             </div>
+            )}
           </TabsContent>
 
           {/* ==================== ABA 3: LIVRO DE RECEITAS (BUSCA + EDIÇÃO + CONFIRMAÇÃO) ==================== */}

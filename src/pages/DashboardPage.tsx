@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Wallet,
   ShoppingCart,
+  ShoppingBag,
   GraduationCap,
   CheckSquare,
   CalendarDays,
@@ -382,7 +383,7 @@ export default function DashboardPage() {
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <Button
               size="sm"
-              onClick={openQuickAction}
+              onClick={() => openQuickAction()}
               className="h-9 bg-teal-600 hover:bg-teal-700 text-white font-extrabold gap-1.5"
             >
               <Plus className="w-4 h-4" />
@@ -454,7 +455,7 @@ export default function DashboardPage() {
                 variant="outline"
                 onClick={togglePrivacyMode}
                 title="Modo Visitas: ocultar valores em R$ e contadores financeiros no Painel"
-                className={`gap-1.5 h-8 text-xs font-bold ${isPrivacyMode ? 'border-amber-500/50 text-amber-700 dark:text-amber-300 bg-amber-500/10' : ''}`}
+                className={`hidden sm:inline-flex gap-1.5 h-8 text-xs font-bold ${isPrivacyMode ? 'border-amber-500/50 text-amber-700 dark:text-amber-300 bg-amber-500/10' : ''}`}
               >
                 {isPrivacyMode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 <span className="hidden xl:inline">{isPrivacyMode ? 'Visitas ON' : 'Modo Visitas'}</span>
@@ -464,7 +465,7 @@ export default function DashboardPage() {
                 variant="outline"
                 onClick={toggleSpeakBriefing}
                 title="Ouvir Briefing do Dia em voz alta"
-                className="gap-1.5 h-8 text-xs font-bold"
+                className="hidden sm:inline-flex gap-1.5 h-8 text-xs font-bold"
               >
                 {speaking ? <VolumeX className="w-3.5 h-3.5 text-amber-600" /> : <Volume2 className="w-3.5 h-3.5 text-teal-600" />}
                 <span className="hidden md:inline">{speaking ? 'Parar Voz' : 'Ouvir Briefing'}</span>
@@ -475,7 +476,7 @@ export default function DashboardPage() {
                   <span className="hidden sm:inline">S.O.S.</span>
                 </Button>
               </Link>
-              <Button size="sm" onClick={toggleTabletFullscreen} className="gap-1.5 h-8 text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-2xs">
+              <Button size="sm" onClick={toggleTabletFullscreen} className="hidden sm:inline-flex gap-1.5 h-8 text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-2xs">
                 <MonitorSmartphone className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Modo Tablet</span>
               </Button>
@@ -485,6 +486,41 @@ export default function DashboardPage() {
       )}
 
       <div className={isKioskMode ? 'w-full p-4 md:p-5 space-y-5' : 'max-w-7xl mx-auto p-3.5 sm:p-6 space-y-5'}>
+        {/* Atalhos Rápidos de Rua (exclusivo Celular) */}
+        {!isKioskMode && (
+          <div className="grid grid-cols-4 gap-2 sm:hidden">
+            <Link
+              to="/casa?tab=shopping&cart=1"
+              className="flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border bg-emerald-500/10 border-emerald-500/25 text-emerald-800 dark:text-emerald-300 active:scale-95 transition-transform"
+            >
+              <ShoppingBag className="w-4 h-4" />
+              <span className="text-[11px] font-bold leading-none">Carrinho</span>
+            </Link>
+            <Link
+              to="/calendario?view=day"
+              className="flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border bg-sky-500/10 border-sky-500/25 text-sky-800 dark:text-sky-300 active:scale-95 transition-transform"
+            >
+              <CalendarDays className="w-4 h-4" />
+              <span className="text-[11px] font-bold leading-none">Agenda</span>
+            </Link>
+            <Link
+              to="/farmacinha-sos"
+              className="flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border bg-rose-500/10 border-rose-500/25 text-rose-800 dark:text-rose-300 active:scale-95 transition-transform"
+            >
+              <ShieldAlert className="w-4 h-4" />
+              <span className="text-[11px] font-bold leading-none">S.O.S.</span>
+            </Link>
+            <button
+              type="button"
+              onClick={() => openQuickAction('note')}
+              className="touch-compact flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border bg-amber-500/10 border-amber-500/25 text-amber-800 dark:text-amber-300 active:scale-95 transition-transform"
+            >
+              <StickyNote className="w-4 h-4" />
+              <span className="text-[11px] font-bold leading-none">Recado</span>
+            </button>
+          </div>
+        )}
+
         {/* Onboarding Guiado (Dispensável — oculto no Modo Tablet Tela Cheia) */}
         {showOnboarding && !isKioskMode && (
           <Card className="border-teal-500/35 bg-gradient-to-r from-teal-500/10 via-card to-card">

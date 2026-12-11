@@ -1,10 +1,11 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Pill, ShieldAlert, HeartPulse } from 'lucide-react';
+import { Pill, ShieldAlert, HeartPulse, Stethoscope } from 'lucide-react';
 import { PageHeader } from '@/components/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { GrowthAndCabinetPanel } from '@/components/health/GrowthAndCabinetPanel';
+import { QuickMedicalCardModal } from '@/components/health/QuickMedicalCardModal';
 
 const EmergencyPage = lazy(() => import('@/pages/EmergencyPage'));
 
@@ -16,6 +17,7 @@ const VALID_TABS = ['farmacinha', 'sos'] as const;
 
 export default function CabinetEmergencyHubPage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const [quickCardOpen, setQuickCardOpen] = useState(false);
   const rawTab = searchParams.get('tab') || 'farmacinha';
   const activeTab = VALID_TABS.includes(rawTab as any) ? rawTab : 'farmacinha';
 
@@ -25,12 +27,22 @@ export default function CabinetEmergencyHubPage() {
         title="Farmacinha & S.O.S."
         subtitle="Estoque e validade dos remédios da casa + fichas médicas e telefones rápidos de emergência"
         actions={
-          <Link to="/saude">
-            <Button size="sm" variant="outline" className="gap-1.5 h-8 text-xs font-bold">
-              <HeartPulse className="w-3.5 h-3.5 text-rose-600" />
-              <span className="hidden sm:inline">Prontuários &amp; Vacinas</span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="sm"
+              onClick={() => setQuickCardOpen(true)}
+              className="gap-1.5 h-8 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white"
+            >
+              <Stethoscope className="w-3.5 h-3.5" />
+              <span>Ficha Consulta / S.O.S.</span>
             </Button>
-          </Link>
+            <Link to="/saude">
+              <Button size="sm" variant="outline" className="gap-1.5 h-8 text-xs font-bold">
+                <HeartPulse className="w-3.5 h-3.5 text-rose-600" />
+                <span className="hidden sm:inline">Prontuários &amp; Vacinas</span>
+              </Button>
+            </Link>
+          </div>
         }
       />
 
@@ -60,6 +72,8 @@ export default function CabinetEmergencyHubPage() {
           </TabsContent>
         </Tabs>
       </div>
+
+      <QuickMedicalCardModal open={quickCardOpen} onOpenChange={setQuickCardOpen} />
     </div>
   );
 }
