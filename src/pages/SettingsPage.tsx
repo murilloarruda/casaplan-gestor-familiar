@@ -5,6 +5,7 @@ import { Switch } from '@/components/ui/switch';
 import { api, Category, getAuthToken } from '@/lib/api';
 import { lockParentalPin } from '@/components/PinGuard';
 import { useAuth } from '@/hooks/useAuth';
+import { useAppSidebar } from '@/contexts/SidebarContext';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
 import { useConfirm } from '@/components/ConfirmDialog';
@@ -19,6 +20,7 @@ export default function SettingsPage({ embedded = false }: { embedded?: boolean 
   const { user, isAdmin, refreshUser } = useAuth();
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
+  const { isTabletDevice, setIsTabletDevice, setIsKioskMode } = useAppSidebar();
 
   const [profileForm, setProfileForm] = useState({
     name: user?.name || '',
@@ -299,6 +301,22 @@ export default function SettingsPage({ embedded = false }: { embedded?: boolean 
                   />
                 </div>
               </div>
+              <div className="flex items-start justify-between gap-3 p-3.5 rounded-xl border bg-teal-500/[0.04] border-teal-500/25">
+                <div className="space-y-0.5">
+                  <p className="text-sm font-bold">Este dispositivo é o Tablet da Casa</p>
+                  <p className="text-xs text-muted-foreground">
+                    Neste navegador: abre sempre no Painel em tela cheia, mantém o Modo Tablet ao navegar, volta ao Painel após 2 min sem toque, entra no Relógio Noturno à noite e oculta valores em R$ (Modo Visitas). No computador, deixe desligado.
+                  </p>
+                </div>
+                <Switch
+                  checked={isTabletDevice}
+                  onCheckedChange={(v) => {
+                    setIsTabletDevice(v);
+                    if (!v) setIsKioskMode(false);
+                    toast.success(v ? 'Este dispositivo agora é o Tablet da Casa.' : 'Modo Tablet da Casa desativado neste dispositivo.');
+                  }}
+                />
+              </div>
               <div className="flex flex-wrap items-center gap-3">
                 <Button onClick={() => updateFamilyMutation.mutate({})} className="bg-teal-600 hover:bg-teal-700 text-white gap-2">
                   <Save className="w-4 h-4" /> Salvar Preferências
@@ -307,7 +325,7 @@ export default function SettingsPage({ embedded = false }: { embedded?: boolean 
                   <Button
                     variant="outline"
                     onClick={() => {
-                      lockParentalPin();
+                      lockParentalPin(false);
                       toast.info('Áreas sensíveis travadas! O PIN será exigido no próximo acesso.');
                     }}
                     className="gap-2"

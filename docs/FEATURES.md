@@ -116,3 +116,12 @@
       4. **Família & Rotina**: *Escola* (`/escola`) e *Viagens & Datas* (`/viagens-datas` — viagens/malas, aniversários, lista de desejos e pontos/enquetes).
       5. **Financeiro & Documentos** *(com PIN 🔒)*: *Finanças do Mês* (`/financas`), *Planejamento* (`/planejamento`) e *Cofre & Garantias* (`/cofre`).
     - Redirecionamentos inteligentes preservando 100% de compatibilidade com URLs e atalhos anteriores.
+
+31. **Fase 15 — Tablet da Casa (bancada/parede) + Gestão pelo Computador**:
+    - **Modo Tablet persistente**: não desmonta mais ao navegar; barra fixa `← Voltar ao Painel da Casa` + `+ Lançar` em todas as telas, e **retorno automático ao Painel após 2 min sem toque**.
+    - **"Este dispositivo é o Tablet da Casa"** (`/configuracoes`): por navegador, abre em tela cheia, mantém Modo Tablet e ativa Modo Visitas por padrão (o computador continua com a interface completa).
+    - **Relógio Noturno OLED** (`TabletStandbyClock`): entra após 3 min parado entre 22h–6h (ou pelo botão), com hora, data, clima, febre ativa/próxima dose e máquina de lavar, com micro-deslocamento anti burn-in; toque para acordar.
+    - **PIN com auto-bloqueio de 3 min** sem interação, botão **🔒 Trancar** no Painel e Lançamento Rápido sem opções financeiras enquanto o tablet estiver trancado.
+    - **Modo Visitas (👁️)**: oculta valores em R$ e contadores de contas no Painel (semáforo vira mensagem qualitativa).
+    - **Painel enxuto**: relógio não repete no Modo Tablet; card único **Escola & Mochila (Hoje | Amanhã)**, alterna para Amanhã após as 17h; balcão rápido `+ Faltou em casa` / `+ Recado` e `+ Nova tarefa rápida` direto no Painel; alvos de toque maiores.
+    - **Computador**: botão **`+ Lançar`** em todos os cabeçalhos e atalho **`Alt + N`** abrem o Lançamento Rápido de qualquer tela.

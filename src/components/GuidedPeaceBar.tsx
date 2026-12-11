@@ -139,7 +139,7 @@ export function GuidedPeaceBar() {
   const [limitInput, setLimitInput] = useState('');
   const [quickBarMode, setQuickBarMode] = useState<'shop' | 'note'>('shop');
   const [quickBarText, setQuickBarText] = useState('');
-  const [, setTick] = useState(0);
+  const [tick, setTick] = useState(0);
 
   const todayKey = `casaplan_defrost_${new Date().toISOString().slice(0, 10)}`;
   const [defrostDismissed, setDefrostDismissed] = useState(

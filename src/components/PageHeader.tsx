@@ -25,6 +25,7 @@ import {
   Users,
   Bot,
   Settings,
+  Plus,
   LucideIcon,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -231,7 +232,7 @@ interface PageHeaderProps {
 }
 
 export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
-  const { toggleSidebar, isCollapsed } = useAppSidebar();
+  const { toggleSidebar, isCollapsed, openQuickAction } = useAppSidebar();
   const { user } = useAuth();
   const location = useLocation();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -310,6 +311,17 @@ export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
               <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono bg-background border border-border rounded">
                 Ctrl + K
               </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={openQuickAction}
+              title="Lançamento Rápido: conta, tarefa, compra, compromisso (Alt + N)"
+              className="inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-2xs transition-all shrink-0 active:scale-95 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline text-[11px]">Lançar</span>
+              <kbd className="hidden xl:inline-flex px-1 text-[9px] font-mono bg-white/20 rounded">Alt+N</kbd>
             </button>
 
             {!isEmergency && !isDashboard && (
