@@ -50,6 +50,7 @@ import { isPinCurrentlyUnlocked, lockParentalPin } from '@/components/PinGuard';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
 import { GuidedPeaceBar } from '@/components/GuidedPeaceBar';
+import { CockpitCluster } from '@/components/dashboard/CockpitCluster';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -330,7 +331,10 @@ export default function DashboardPage() {
     onError: (err: any) => toast.error(err.message),
   });
 
-  const pendingTasks = (tasksData?.tasks || []).filter((t) => t.status !== 'done').slice(0, 6);
+  const allTasks = tasksData?.tasks || [];
+  const pendingTasks = allTasks.filter((t) => t.status !== 'done').slice(0, 6);
+  const totalPendingTasksCount = allTasks.filter((t) => t.status !== 'done').length;
+  const completedTasksCount = allTasks.filter((t) => t.status === 'done').length;
   const upcomingEvents = (calendarData?.events || []).slice(0, 6);
   const backpackItems = backpackData?.items || [];
   const tomorrowSchedule: any[] = peaceHubData?.tomorrow?.schedule || [];
@@ -349,8 +353,11 @@ export default function DashboardPage() {
   const maintAlertsCount = digest?.alerts?.maintenance?.length || 0;
   const healthAlertsCount = digest?.alerts?.health?.length || 0;
   const warrantyAlertsCount = digest?.alerts?.warranties?.length || 0;
+  const activeFeverCount = healthPulse?.activeFever?.length || 0;
+  const overdueVaccinesCount = (healthPulse?.vaccines || []).reduce((acc, v) => acc + (v.overdue_count || 0), 0);
 
   const timeFormatted = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const secondsFormatted = String(now.getSeconds()).padStart(2, '0');
   const dateLabel = now.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
   const hourNow = now.getHours();
   const greetingText = hourNow >= 5 && hourNow < 12 ? 'Bom dia' : hourNow >= 12 && hourNow < 18 ? 'Boa tarde' : 'Boa noite';
@@ -543,115 +550,30 @@ export default function DashboardPage() {
           </Card>
         )}
 
-        {/* HERO DE COMANDO DIGITAL DA CASA (Relógio Vivo + Clima Glass + Telemetria Rápida) */}
-        <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 text-white p-5 sm:p-6 shadow-[0_12px_32px_-8px_rgba(15,23,42,0.35)] border border-teal-500/25 relative overflow-hidden">
-          <div className="pointer-events-none absolute -top-24 -right-20 w-72 h-72 rounded-full bg-teal-400/15 blur-3xl" />
-          <div className="pointer-events-none absolute -bottom-24 -left-16 w-64 h-64 rounded-full bg-sky-500/15 blur-3xl" />
-
-          <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-            {/* Saudação + Relógio Digital */}
-            <div className="space-y-1.5">
-              <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] font-bold tracking-wide text-teal-200">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span>PAINEL ATIVO • {familyName.toUpperCase()}</span>
-              </div>
-              <div className="flex flex-wrap items-baseline gap-3 pt-1">
-                <span className="text-4xl sm:text-5xl font-black tracking-tight tabular-nums text-white drop-shadow-sm">
-                  {timeFormatted}
-                </span>
-                <div>
-                  <h2 className="text-lg sm:text-xl font-extrabold text-teal-100 leading-tight">
-                    {greetingText}, {userFirstName}!
-                  </h2>
-                  <p className="text-xs text-slate-300 capitalize">{dateLabel}</p>
-                </div>
-              </div>
-            </div>
-
-            {/* Pod Glassmorphic de Clima ao Vivo */}
-            <div className="rounded-2xl bg-white/10 backdrop-blur-md border border-white/15 px-4 py-3.5 flex items-center justify-between gap-4 min-w-[240px]">
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-widest text-teal-200">
-                  {weather?.city || 'Clima Agora'}
-                </p>
-                <div className="flex items-baseline gap-2 mt-0.5">
-                  <span className="text-3xl font-black tabular-nums">
-                    {weather?.temperature !== null && weather?.temperature !== undefined
-                      ? `${weather.temperature}°`
-                      : '--°'}
-                  </span>
-                  <span className="text-xs font-medium text-slate-200">
-                    {weather?.condition || 'Atualizando...'}
-                  </span>
-                </div>
-                {weather?.tempMin !== null && (
-                  <p className="text-[11px] text-slate-300 mt-0.5 tabular-nums">
-                    Mín {weather?.tempMin}° • Máx {weather?.tempMax}° • Chuva {weather?.rainProbability ?? 0}%
-                  </p>
-                )}
-                {weather?.rainAlert && (
-                  <span className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-200 text-[10px] font-bold">
-                    <Umbrella className="w-3 h-3" /> Levar guarda-chuva
-                  </span>
-                )}
-              </div>
-              <div className="w-12 h-12 rounded-2xl bg-white/10 flex items-center justify-center shrink-0">
-                <WeatherIcon icon={weather?.icon} className="w-7 h-7 text-teal-200" />
-              </div>
-            </div>
-          </div>
-
-          {/* Faixa de Telemetria da Casa (4 Pílulas Digitais Clicáveis) */}
-          <div className="relative z-10 grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-5 mt-5 border-t border-white/10">
-            <Link
-              to="/financas"
-              className="group rounded-2xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 p-3 transition-all flex items-center justify-between"
-            >
-              <div>
-                <p className="text-[11px] text-slate-300 font-medium">Contas Próximas</p>
-                <p className={`text-xl font-black tabular-nums mt-0.5 ${pendingBillsCount > 0 ? 'text-amber-300' : 'text-emerald-300'}`}>
-                  {pendingBillsCount}
-                </p>
-              </div>
-              <Wallet className="w-5 h-5 text-white/40 group-hover:text-teal-300 transition-colors" />
-            </Link>
-
-            <Link
-              to="/casa"
-              className="group rounded-2xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 p-3 transition-all flex items-center justify-between"
-            >
-              <div>
-                <p className="text-[11px] text-slate-300 font-medium">Lista Mercado</p>
-                <p className="text-xl font-black tabular-nums mt-0.5 text-teal-300">{pendingShopCount}</p>
-              </div>
-              <ShoppingCart className="w-5 h-5 text-white/40 group-hover:text-teal-300 transition-colors" />
-            </Link>
-
-            <Link
-              to="/casa-veiculos?tab=garagem"
-              className="group rounded-2xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 p-3 transition-all flex items-center justify-between"
-            >
-              <div>
-                <p className="text-[11px] text-slate-300 font-medium">Revisões / Casa</p>
-                <p className="text-xl font-black tabular-nums mt-0.5 text-sky-300">
-                  {maintAlertsCount + warrantyAlertsCount}
-                </p>
-              </div>
-              <AlertTriangle className="w-5 h-5 text-white/40 group-hover:text-sky-300 transition-colors" />
-            </Link>
-
-            <Link
-              to="/saude?tab=febre"
-              className="group rounded-2xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 p-3 transition-all flex items-center justify-between"
-            >
-              <div>
-                <p className="text-[11px] text-slate-300 font-medium">Saúde &amp; Febre</p>
-                <p className="text-xl font-black tabular-nums mt-0.5 text-rose-300">{healthAlertsCount}</p>
-              </div>
-              <Sparkles className="w-5 h-5 text-white/40 group-hover:text-rose-300 transition-colors" />
-            </Link>
-          </div>
-        </div>
+        {/* PAINEL COCKPIT AUTOMOTIVO (Mostradores Circulares + Luzes-Espia + Console de Botões Físicos com LED) */}
+        <CockpitCluster
+          familyName={familyName}
+          greetingText={greetingText}
+          userFirstName={userFirstName}
+          timeFormatted={timeFormatted}
+          secondsFormatted={secondsFormatted}
+          dateLabel={dateLabel}
+          isKioskMode={isKioskMode}
+          isPrivacyMode={isPrivacyMode}
+          weather={weather}
+          pendingBillsCount={pendingBillsCount}
+          pendingShopCount={pendingShopCount}
+          pendingTasksCount={totalPendingTasksCount}
+          completedTasksCount={completedTasksCount}
+          upcomingEventsCount={upcomingEvents.length}
+          maintAlertsCount={maintAlertsCount}
+          warrantyAlertsCount={warrantyAlertsCount}
+          healthAlertsCount={healthAlertsCount}
+          activeFeverCount={activeFeverCount}
+          overdueVaccinesCount={overdueVaccinesCount}
+          backpackCount={backpackItems.length}
+          onOpenQuickAction={() => openQuickAction()}
+        />
 
         {/* Rotina Guiada & Paz em Casa (1 Cômodo por Vez, Máquina, Salva-Janta, Foto Médica, Semáforo Semanal & Preparar Amanhã) */}
         <GuidedPeaceBar />
@@ -744,88 +666,6 @@ export default function DashboardPage() {
             </CardContent>
           </Card>
         )}
-
-        {/* MÓDULOS TÁTEIS ESTILO ENF+ (Relevo 3D com borda inferior colorida) */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          {[
-            {
-              label: 'Finanças',
-              sub: 'Contas & Salários',
-              path: '/financas',
-              icon: Wallet,
-              color: 'text-emerald-700 dark:text-emerald-300',
-              bg: 'bg-gradient-to-br from-emerald-500/15 to-emerald-600/25',
-              lip: 'border-b-emerald-600/45 hover:border-emerald-500/60',
-            },
-            {
-              label: 'Casa & Mercado',
-              sub: 'Lista & Cardápio',
-              path: '/casa',
-              icon: ShoppingCart,
-              color: 'text-orange-700 dark:text-orange-300',
-              bg: 'bg-gradient-to-br from-orange-500/15 to-orange-600/25',
-              lip: 'border-b-orange-600/45 hover:border-orange-500/60',
-            },
-            {
-              label: 'Escola',
-              sub: 'Provas & Mochila',
-              path: '/escola',
-              icon: GraduationCap,
-              color: 'text-violet-700 dark:text-violet-300',
-              bg: 'bg-gradient-to-br from-violet-500/15 to-violet-600/25',
-              lip: 'border-b-violet-600/45 hover:border-violet-500/60',
-            },
-            {
-              label: 'Tarefas',
-              sub: 'Rotina da casa',
-              path: '/tarefas',
-              icon: CheckSquare,
-              color: 'text-sky-700 dark:text-sky-300',
-              bg: 'bg-gradient-to-br from-sky-500/15 to-sky-600/25',
-              lip: 'border-b-sky-600/45 hover:border-sky-500/60',
-            },
-            {
-              label: 'Calendário',
-              sub: 'Agenda & Google',
-              path: '/calendario',
-              icon: CalendarDays,
-              color: 'text-indigo-700 dark:text-indigo-300',
-              bg: 'bg-gradient-to-br from-indigo-500/15 to-indigo-600/25',
-              lip: 'border-b-indigo-600/45 hover:border-indigo-500/60',
-            },
-            {
-              label: 'Viagens & Datas',
-              sub: 'Malas & Nívers',
-              path: '/viagens-datas',
-              icon: Plane,
-              color: 'text-pink-700 dark:text-pink-300',
-              bg: 'bg-gradient-to-br from-pink-500/15 to-pink-600/25',
-              lip: 'border-b-pink-600/45 hover:border-pink-500/60',
-            },
-          ].map((item) => {
-            const Icon = item.icon;
-            return (
-              <Link
-                key={item.path}
-                to={item.path}
-                className={`group p-3.5 rounded-2xl border border-slate-200/95 dark:border-slate-800 border-b-[4px] bg-gradient-to-b from-white via-white to-slate-50/95 dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 shadow-[0_4px_14px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[0_6px_16px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.06)] hover:-translate-y-[2px] hover:shadow-md active:translate-y-[2px] active:border-b-[2px] transition-all duration-150 flex flex-col justify-between gap-2.5 ${item.lip}`}
-              >
-                <div className="flex items-center justify-between">
-                  <span
-                    className={`w-10 h-10 rounded-xl ${item.bg} ring-1 ring-inset ring-black/5 dark:ring-white/10 flex items-center justify-center group-hover:scale-105 transition-transform duration-200`}
-                  >
-                    <Icon className={`w-5 h-5 stroke-[2.1] ${item.color}`} />
-                  </span>
-                  <ArrowRight className="w-3.5 h-3.5 text-muted-foreground/50 group-hover:text-foreground group-hover:translate-x-0.5 transition-all" />
-                </div>
-                <div>
-                  <p className="text-xs sm:text-sm font-extrabold leading-tight">{item.label}</p>
-                  <p className="text-[11px] text-muted-foreground truncate mt-0.5">{item.sub}</p>
-                </div>
-              </Link>
-            );
-          })}
-        </div>
 
         {/* Grade Operacional Principal: Agenda, Tarefas, Escola/Mochila */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">

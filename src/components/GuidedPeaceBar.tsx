@@ -149,7 +149,10 @@ export function GuidedPeaceBar() {
   // Atualiza contador de minutos da máquina localmente a cada 20s
   useEffect(() => {
     const t = setInterval(() => setTick((x) => x + 1), 20_000);
-    const quickKitchenMutation = useMutation({
+    return () => clearInterval(t);
+  }, []);
+
+  const quickKitchenMutation = useMutation({
     mutationFn: async () => {
       const text = quickBarText.trim();
       if (!text) return;
@@ -171,10 +174,6 @@ export function GuidedPeaceBar() {
     },
     onError: (err: any) => toast.error(err.message),
   });
-
-  // 4. DOIS CARTÕES VISUAIS DE PAZ EM CASA: Semáforo Semanal (com Modo Visitas) + Anotação Direta de Bancada
-  return () => clearInterval(t);
-  }, []);
 
   const { data: hub } = useQuery({
     queryKey: ['peace-hub'],
@@ -282,30 +281,6 @@ export function GuidedPeaceBar() {
   const tomBringItems = tomSchedule.filter((s) => s.bring_items && s.bring_items.trim().length > 0);
   const hasTomorrowAlerts = tomBringItems.length > 0 || tomAssignments.length > 0;
 
-  const quickKitchenMutation = useMutation({
-    mutationFn: async () => {
-      const text = quickBarText.trim();
-      if (!text) return;
-      if (quickBarMode === 'shop') {
-        await api.post('/api/shopping', { name: text, quantity: '1 un', category: 'Mercado' });
-      } else {
-        await api.post('/api/notes', { content: text, color: '#fef08a' });
-      }
-    },
-    onSuccess: () => {
-      if (quickBarMode === 'shop') {
-        queryClient.invalidateQueries({ queryKey: ['shopping'] });
-        toast.success(`🛒 "${quickBarText.trim()}" adicionado à Lista de Mercado!`);
-      } else {
-        queryClient.invalidateQueries({ queryKey: ['notes'] });
-        toast.success('📌 Recado fixado no Mural da Família!');
-      }
-      setQuickBarText('');
-    },
-    onError: (err: any) => toast.error(err.message),
-  });
-
-  // 4. DOIS CARTÕES VISUAIS DE PAZ EM CASA: Semáforo Semanal (com Modo Visitas) + Anotação Direta de Bancada
   return (
     <div className="space-y-3.5">
       {/* Input invisível para câmera de Papel Médico em 1 toque */}
@@ -328,31 +303,7 @@ export function GuidedPeaceBar() {
           minute: '2-digit',
         });
 
-        const quickKitchenMutation = useMutation({
-    mutationFn: async () => {
-      const text = quickBarText.trim();
-      if (!text) return;
-      if (quickBarMode === 'shop') {
-        await api.post('/api/shopping', { name: text, quantity: '1 un', category: 'Mercado' });
-      } else {
-        await api.post('/api/notes', { content: text, color: '#fef08a' });
-      }
-    },
-    onSuccess: () => {
-      if (quickBarMode === 'shop') {
-        queryClient.invalidateQueries({ queryKey: ['shopping'] });
-        toast.success(`🛒 "${quickBarText.trim()}" adicionado à Lista de Mercado!`);
-      } else {
-        queryClient.invalidateQueries({ queryKey: ['notes'] });
-        toast.success('📌 Recado fixado no Mural da Família!');
-      }
-      setQuickBarText('');
-    },
-    onError: (err: any) => toast.error(err.message),
-  });
-
-  // 4. DOIS CARTÕES VISUAIS DE PAZ EM CASA: Semáforo Semanal (com Modo Visitas) + Anotação Direta de Bancada
-  return (
+        return (
           <div
             key={cycle.id}
             className={`rounded-2xl border-2 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all ${
