@@ -6,13 +6,21 @@
 SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
 
+-- 0. Famílias (Multi-Família)
+CREATE TABLE IF NOT EXISTS families (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  name VARCHAR(120) NOT NULL DEFAULT 'Nossa Família',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- 1. Usuários / Membros da Família
 CREATE TABLE IF NOT EXISTS users (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   name VARCHAR(120) NOT NULL,
   email VARCHAR(180) NOT NULL UNIQUE,
   password_hash VARCHAR(255) NOT NULL,
-  role ENUM('admin', 'member') NOT NULL DEFAULT 'member',
+  role ENUM('admin', 'member', 'tablet') NOT NULL DEFAULT 'member',
   relationship VARCHAR(60) DEFAULT 'Membro',
   monthly_income DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   color VARCHAR(20) NOT NULL DEFAULT '#0f766e',
@@ -31,10 +39,13 @@ CREATE TABLE IF NOT EXISTS categories (
   id CHAR(36) NOT NULL PRIMARY KEY,
   name VARCHAR(80) NOT NULL,
   type ENUM('expense', 'income') NOT NULL,
+  parent_id CHAR(36) NULL,
   color VARCHAR(20) NOT NULL DEFAULT '#64748b',
   icon VARCHAR(40) NOT NULL DEFAULT 'tag',
   is_default TINYINT(1) NOT NULL DEFAULT 0,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_categories_parent (parent_id),
+  CONSTRAINT fk_categories_parent FOREIGN KEY (parent_id) REFERENCES categories(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 3. Cartões de Crédito
@@ -117,7 +128,9 @@ CREATE TABLE IF NOT EXISTS transactions (
   attachment_url VARCHAR(500) NULL,
   is_irpf_deductible TINYINT(1) NOT NULL DEFAULT 0,
   irpf_category VARCHAR(60) NULL,
+  external_id VARCHAR(140) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_transactions_external_id (external_id),
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_tx_due_date (due_date),
   INDEX idx_tx_type_status (type, status),
@@ -205,23 +218,66 @@ SET FOREIGN_KEY_CHECKS = 1;
 -- ==============================================================================
 -- SEEDS INICIAIS (Idempotentes)
 -- ==============================================================================
-INSERT IGNORE INTO categories (id, name, type, color, icon, is_default) VALUES
-  ('cat-exp-moradia',     'Moradia & Aluguel',     'expense', '#0f766e', 'home', 1),
-  ('cat-exp-contas',      'Água, Luz & Internet',  'expense', '#0284c7', 'zap', 1),
-  ('cat-exp-mercado',     'Supermercado',          'expense', '#16a34a', 'shopping-cart', 1),
-  ('cat-exp-alimentacao', 'Alimentação & Lanches', 'expense', '#ea580c', 'utensils', 1),
-  ('cat-exp-transporte',  'Transporte & Carro',    'expense', '#4f46e5', 'car', 1),
-  ('cat-exp-saude',       'Saúde & Farmácia',      'expense', '#dc2626', 'heart-pulse', 1),
-  ('cat-exp-educacao',    'Educação & Cursos',     'expense', '#7c3aed', 'graduation-cap', 1),
-  ('cat-exp-lazer',       'Lazer & Viagens',       'expense', '#db2777', 'sparkles', 1),
-  ('cat-exp-assinaturas', 'Assinaturas & Apps',    'expense', '#0891b2', 'repeat', 1),
-  ('cat-exp-manutencao',  'Manutenção da Casa',    'expense', '#ca8a04', 'wrench', 1),
-  ('cat-exp-outros',      'Outras Despesas',       'expense', '#64748b', 'tag', 1),
-  ('cat-inc-salario',     'Salário',               'income',  '#15803d', 'wallet', 1),
-  ('cat-inc-freela',      'Renda Extra / Freela',  'income',  '#0d9488', 'briefcase', 1),
-  ('cat-inc-beneficios',  'Benefícios & Vales',    'income',  '#2563eb', 'gift', 1),
-  ('cat-inc-invest',      'Rendimentos',           'income',  '#7c3aed', 'trending-up', 1),
-  ('cat-inc-outros',      'Outras Receitas',       'income',  '#64748b', 'plus-circle', 1);
+INSERT IGNORE INTO categories (id, name, type, parent_id, color, icon, is_default) VALUES
+  -- 10 Grupos Principais (Despesas)
+  ('cat-grp-moradia',          'Moradia & Casa',                         'expense', NULL, '#0f766e', 'home', 1),
+  ('cat-grp-alimentacao',      'Alimentação & Mercado',                  'expense', NULL, '#16a34a', 'shopping-cart', 1),
+  ('cat-grp-transporte',       'Transporte & Carro',                     'expense', NULL, '#4f46e5', 'car', 1),
+  ('cat-grp-filhos',           'Filhos / Criança',                       'expense', NULL, '#ec4899', 'baby', 1),
+  ('cat-grp-saude',            'Saúde & Farmácia',                       'expense', NULL, '#dc2626', 'heart-pulse', 1),
+  ('cat-grp-educacao',         'Educação',                               'expense', NULL, '#7c3aed', 'graduation-cap', 1),
+  ('cat-grp-vestuario',        'Vestuário & Cuidados Pessoais',          'expense', NULL, '#db2777', 'shirt', 1),
+  ('cat-grp-impostos',         'Impostos & Seguros',                     'expense', NULL, '#b45309', 'shield', 1),
+  ('cat-grp-lazer',            'Lazer, Assinaturas & Viagens',           'expense', NULL, '#0891b2', 'sparkles', 1),
+  ('cat-grp-outros',           'Presentes, Pet, Investimentos & Outros', 'expense', NULL, '#64748b', 'tag', 1),
+  -- Subcategorias
+  ('cat-exp-condominio',       'Condomínio',          'expense', 'cat-grp-moradia',     '#0f766e', 'building', 1),
+  ('cat-exp-financiamento',    'Financiamento',       'expense', 'cat-grp-moradia',     '#0d9488', 'landmark', 1),
+  ('cat-exp-agua',             'Água',                'expense', 'cat-grp-moradia',     '#0284c7', 'droplets', 1),
+  ('cat-exp-luz',              'Luz',                 'expense', 'cat-grp-moradia',     '#eab308', 'zap', 1),
+  ('cat-exp-internet',         'Internet',            'expense', 'cat-grp-moradia',     '#2563eb', 'wifi', 1),
+  ('cat-exp-telefone',         'Telefone',            'expense', 'cat-grp-moradia',     '#0ea5e9', 'phone', 1),
+  ('cat-exp-manutencao',       'Manutenção (casa)',   'expense', 'cat-grp-moradia',     '#ca8a04', 'wrench', 1),
+  ('cat-exp-mercado',          'Mercado',             'expense', 'cat-grp-alimentacao', '#16a34a', 'shopping-cart', 1),
+  ('cat-exp-alimentacao',      'Alimentação',         'expense', 'cat-grp-alimentacao', '#ea580c', 'utensils', 1),
+  ('cat-exp-delivery',         'Delivery',            'expense', 'cat-grp-alimentacao', '#f97316', 'shopping-bag', 1),
+  ('cat-exp-transporte',       'Transporte',          'expense', 'cat-grp-transporte',  '#4f46e5', 'car', 1),
+  ('cat-exp-combustivel',      'Combustível',         'expense', 'cat-grp-transporte',  '#6366f1', 'fuel', 1),
+  ('cat-exp-manutencao-carro', 'Manutenção (carro)',  'expense', 'cat-grp-transporte',  '#4338ca', 'wrench', 1),
+  ('cat-exp-mensalidade',      'Mensalidade',         'expense', 'cat-grp-filhos',      '#ec4899', 'graduation-cap', 1),
+  ('cat-exp-fraldas',          'Fraldas',             'expense', 'cat-grp-filhos',      '#f472b6', 'baby', 1),
+  ('cat-exp-roupas-infantis',  'Roupas infantis',     'expense', 'cat-grp-filhos',      '#db2777', 'shirt', 1),
+  ('cat-exp-calcados-infantis','Calçados infantis',   'expense', 'cat-grp-filhos',      '#be185d', 'footprints', 1),
+  ('cat-exp-brinquedos',       'Brinquedos',          'expense', 'cat-grp-filhos',      '#e879f9', 'gift', 1),
+  ('cat-exp-festinhas',        'Festinhas',           'expense', 'cat-grp-filhos',      '#d946ef', 'cake', 1),
+  ('cat-exp-saude',            'Saúde',               'expense', 'cat-grp-saude',       '#dc2626', 'heart-pulse', 1),
+  ('cat-exp-farmacia',         'Farmácia',            'expense', 'cat-grp-saude',       '#e11d48', 'pill', 1),
+  ('cat-exp-educacao',         'Educação',            'expense', 'cat-grp-educacao',    '#7c3aed', 'graduation-cap', 1),
+  ('cat-exp-roupas',           'Roupas',              'expense', 'cat-grp-vestuario',   '#db2777', 'shirt', 1),
+  ('cat-exp-calcados',         'Calçados',            'expense', 'cat-grp-vestuario',   '#be185d', 'footprints', 1),
+  ('cat-exp-salao',            'Salão',               'expense', 'cat-grp-vestuario',   '#a21caf', 'scissors', 1),
+  ('cat-exp-cosmeticos',       'Cosméticos',          'expense', 'cat-grp-vestuario',   '#c026d3', 'sparkles', 1),
+  ('cat-exp-iptu',             'IPTU',                'expense', 'cat-grp-impostos',    '#b45309', 'file-text', 1),
+  ('cat-exp-ipva',             'IPVA',                'expense', 'cat-grp-impostos',    '#d97706', 'car', 1),
+  ('cat-exp-licenciamento',    'Licenciamento',       'expense', 'cat-grp-impostos',    '#92400e', 'file-check', 1),
+  ('cat-exp-seguro',           'Seguro',              'expense', 'cat-grp-impostos',    '#78350f', 'shield', 1),
+  ('cat-exp-lazer',            'Lazer',               'expense', 'cat-grp-lazer',       '#0891b2', 'sparkles', 1),
+  ('cat-exp-viagens',          'Viagens',             'expense', 'cat-grp-lazer',       '#0284c7', 'plane', 1),
+  ('cat-exp-assinaturas',      'Assinaturas',         'expense', 'cat-grp-lazer',       '#0e7490', 'repeat', 1),
+  ('cat-exp-presentes',        'Presentes',           'expense', 'cat-grp-outros',      '#ec4899', 'gift', 1),
+  ('cat-exp-doacoes',          'Doações',             'expense', 'cat-grp-outros',      '#10b981', 'heart', 1),
+  ('cat-exp-pet',              'Pet',                 'expense', 'cat-grp-outros',      '#f59e0b', 'paw-print', 1),
+  ('cat-exp-investimentos',    'Investimentos',       'expense', 'cat-grp-outros',      '#15803d', 'trending-up', 1),
+  ('cat-exp-reserva',          'Reserva',             'expense', 'cat-grp-outros',      '#0d9488', 'piggy-bank', 1),
+  ('cat-exp-outros',           'Outras Despesas',     'expense', 'cat-grp-outros',      '#64748b', 'tag', 1),
+  -- Proventos (Receitas)
+  ('cat-inc-salario',          'Salário',             'income',  NULL, '#15803d', 'wallet', 1),
+  ('cat-inc-freela',           'Renda Extra / Freela','income',  NULL, '#0d9488', 'briefcase', 1),
+  ('cat-inc-beneficios',       'Benefícios & Vales',  'income',  NULL, '#2563eb', 'gift', 1),
+  ('cat-inc-invest',           'Rendimentos',         'income',  NULL, '#7c3aed', 'trending-up', 1),
+  ('cat-inc-outros',           'Outras Receitas',     'income',  NULL, '#64748b', 'plus-circle', 1);
+
+INSERT IGNORE INTO families (id, name) VALUES ('fam-default', 'Nossa Família');
 
 INSERT IGNORE INTO family_settings (setting_key, setting_value) VALUES
   ('family_name', 'Nossa Família'),
@@ -508,6 +564,8 @@ CREATE TABLE IF NOT EXISTS trip_packing_items (
   CONSTRAINT fk_pack_trip FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+INSERT IGNORE INTO families (id, name) VALUES ('fam-default', 'Nossa Família');
+
 INSERT IGNORE INTO family_settings (setting_key, setting_value) VALUES
   ('weather_city', 'São Paulo'),
   ('weather_lat', '-23.5505'),
@@ -555,6 +613,8 @@ CREATE TABLE IF NOT EXISTS family_polls (
   CONSTRAINT fk_poll_user FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+INSERT IGNORE INTO families (id, name) VALUES ('fam-default', 'Nossa Família');
+
 INSERT IGNORE INTO family_settings (setting_key, setting_value) VALUES
   ('parental_pin', '');
 
@@ -582,6 +642,8 @@ CREATE TABLE IF NOT EXISTS whatsapp_logs (
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_wa_logs_created (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO families (id, name) VALUES ('fam-default', 'Nossa Família');
 
 INSERT IGNORE INTO family_settings (setting_key, setting_value) VALUES
   ('whatsapp_bot_enabled', '0'),
@@ -625,6 +687,8 @@ CREATE TABLE IF NOT EXISTS laundry_cycles (
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_laundry_user FOREIGN KEY (started_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO families (id, name) VALUES ('fam-default', 'Nossa Família');
 
 INSERT IGNORE INTO family_settings (setting_key, setting_value) VALUES
   ('weekly_spending_limit', '600');
@@ -780,6 +844,8 @@ INSERT IGNORE INTO pantry_staples (id, name, quantity, category) VALUES
   ('stp-papel', 'Papel Higiênico', '1 fardo', 'Limpeza'),
   ('stp-sabao', 'Sabão em pó / líquido', '1 un', 'Limpeza');
 
+INSERT IGNORE INTO families (id, name) VALUES ('fam-default', 'Nossa Família');
+
 INSERT IGNORE INTO family_settings (setting_key, setting_value) VALUES
   ('proactive_morning_enabled', '1'),
   ('proactive_morning_time', '07:30'),
@@ -925,4 +991,108 @@ CREATE TABLE IF NOT EXISTS health_workouts (
   INDEX idx_workouts_profile_date (profile_id, workout_date),
   CONSTRAINT fk_workouts_profile FOREIGN KEY (profile_id) REFERENCES vaccine_profiles(id) ON DELETE CASCADE,
   CONSTRAINT fk_workouts_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ==============================================================================
+-- FASE 17: OPEN FINANCE BRASIL (MEU PLUGGY GRATUITO POR MEMBRO DA FAMÍLIA)
+-- ==============================================================================
+
+CREATE TABLE IF NOT EXISTS openfinance_credentials (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  member_id CHAR(36) NOT NULL,
+  provider VARCHAR(30) NOT NULL DEFAULT 'pluggy',
+  label VARCHAR(120) NULL,
+  client_id VARCHAR(255) NOT NULL,
+  client_secret VARCHAR(255) NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_openfinance_cred_member (member_id, provider),
+  CONSTRAINT fk_of_cred_member FOREIGN KEY (member_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS openfinance_connections (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  member_id CHAR(36) NOT NULL,
+  credential_id CHAR(36) NOT NULL,
+  item_id VARCHAR(120) NOT NULL,
+  institution_name VARCHAR(120) NULL,
+  institution_logo VARCHAR(500) NULL,
+  status VARCHAR(40) NOT NULL DEFAULT 'CONNECTED',
+  last_sync_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_openfinance_item (member_id, item_id),
+  CONSTRAINT fk_of_conn_member FOREIGN KEY (member_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_of_conn_cred FOREIGN KEY (credential_id) REFERENCES openfinance_credentials(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS openfinance_accounts (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  connection_id CHAR(36) NOT NULL,
+  member_id CHAR(36) NOT NULL,
+  pluggy_account_id VARCHAR(120) NOT NULL,
+  account_type VARCHAR(30) NOT NULL DEFAULT 'BANK',
+  subtype VARCHAR(50) NULL,
+  name VARCHAR(150) NOT NULL,
+  number_mask VARCHAR(60) NULL,
+  balance DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  credit_limit DECIMAL(12,2) NULL,
+  available_credit_limit DECIMAL(12,2) NULL,
+  currency_code VARCHAR(10) NOT NULL DEFAULT 'BRL',
+  synced_at DATETIME NULL,
+  UNIQUE KEY uq_pluggy_account (pluggy_account_id),
+  INDEX idx_of_accounts_member (member_id),
+  CONSTRAINT fk_of_acc_conn FOREIGN KEY (connection_id) REFERENCES openfinance_connections(id) ON DELETE CASCADE,
+  CONSTRAINT fk_of_acc_member FOREIGN KEY (member_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ==============================================================================
+-- FASE 18: USUÁRIO DEDICADO TABLET DA CASA + PAREAMENTO POR CÓDIGO DE 6 DÍGITOS
+-- ==============================================================================
+
+CREATE TABLE IF NOT EXISTS tablet_pairing_codes (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  code VARCHAR(12) NOT NULL UNIQUE,
+  tablet_user_id CHAR(36) NOT NULL,
+  created_by CHAR(36) NULL,
+  expires_at DATETIME NOT NULL,
+  used_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_tablet_pair_expires (expires_at),
+  CONSTRAINT fk_pair_tablet_user FOREIGN KEY (tablet_user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_pair_created_by FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ==============================================================================
+-- FASE 19: ROTINAS & HÁBITOS POR MEMBRO DA FAMÍLIA (HORÁRIOS + CONSISTÊNCIA)
+-- ==============================================================================
+
+CREATE TABLE IF NOT EXISTS member_routines (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  member_id CHAR(36) NULL,
+  person_name VARCHAR(100) NOT NULL,
+  title VARCHAR(160) NOT NULL,
+  scheduled_time CHAR(5) NULL,
+  category VARCHAR(50) NOT NULL DEFAULT 'Rotina',
+  days_of_week VARCHAR(30) NOT NULL DEFAULT '0,1,2,3,4,5,6',
+  color VARCHAR(20) NOT NULL DEFAULT '#0d9488',
+  visibility ENUM('family', 'private') NOT NULL DEFAULT 'family',
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_routines_person (person_name, is_active),
+  INDEX idx_routines_time (scheduled_time),
+  CONSTRAINT fk_routines_member FOREIGN KEY (member_id) REFERENCES users(id) ON DELETE SET NULL,
+  CONSTRAINT fk_routines_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS member_routine_logs (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  routine_id CHAR(36) NOT NULL,
+  log_date DATE NOT NULL,
+  completed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  completed_by CHAR(36) NULL,
+  UNIQUE KEY uq_routine_log_day (routine_id, log_date),
+  INDEX idx_routine_logs_date (log_date),
+  CONSTRAINT fk_rlog_routine FOREIGN KEY (routine_id) REFERENCES member_routines(id) ON DELETE CASCADE,
+  CONSTRAINT fk_rlog_user FOREIGN KEY (completed_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

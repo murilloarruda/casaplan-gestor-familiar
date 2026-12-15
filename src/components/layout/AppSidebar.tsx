@@ -91,11 +91,11 @@ const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'tarefas',
-        title: 'Tarefas & Recados',
+        title: 'Tarefas & Rotinas',
         path: '/tarefas',
         icon: CheckSquare,
         iconColor: 'text-sky-600 dark:text-sky-400',
-        keywords: 'tarefas afazeres rotina limpeza mural recados avisos postit',
+        keywords: 'tarefas afazeres rotina rotinas habitos horarios consistencia limpeza mural recados avisos postit',
       },
     ],
   },

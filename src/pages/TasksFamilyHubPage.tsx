@@ -1,8 +1,9 @@
 import { lazy, Suspense } from 'react';
 import { Navigate, useSearchParams } from 'react-router-dom';
-import { CheckSquare, StickyNote } from 'lucide-react';
+import { CheckSquare, StickyNote, Clock } from 'lucide-react';
 import { PageHeader } from '@/components/PageHeader';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { RoutinesHabitsPanel } from '@/components/routines/RoutinesHabitsPanel';
 
 const TasksPage = lazy(() => import('@/pages/TasksPage'));
 const HomeRoutinePage = lazy(() => import('@/pages/HomeRoutinePage'));
@@ -11,7 +12,7 @@ const TabLoader = () => (
   <div className="py-12 text-center text-xs text-muted-foreground">Carregando...</div>
 );
 
-const VALID_TABS = ['tarefas', 'recados'] as const;
+const VALID_TABS = ['tarefas', 'rotinas', 'recados'] as const;
 
 export default function TasksFamilyHubPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -30,8 +31,8 @@ export default function TasksFamilyHubPage() {
   return (
     <div className="min-h-screen">
       <PageHeader
-        title="Tarefas & Recados"
-        subtitle="Afazeres domésticos do dia a dia e mural rápido de avisos da casa"
+        title="Tarefas, Rotinas & Recados"
+        subtitle="Afazeres domésticos, rotinas por horário com consistência por membro e mural de avisos"
       />
 
       <div className="max-w-7xl mx-auto p-4 sm:p-6">
@@ -40,9 +41,12 @@ export default function TasksFamilyHubPage() {
           onValueChange={(v) => setSearchParams({ tab: v }, { replace: true })}
           className="space-y-5"
         >
-          <TabsList className="grid grid-cols-2 w-full max-w-md h-auto gap-1 p-1">
+          <TabsList className="grid grid-cols-3 w-full max-w-xl h-auto gap-1 p-1">
             <TabsTrigger value="tarefas" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
               <CheckSquare className="w-4 h-4 text-sky-600 dark:text-sky-400" /> Tarefas
+            </TabsTrigger>
+            <TabsTrigger value="rotinas" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
+              <Clock className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Rotinas &amp; Hábitos
             </TabsTrigger>
             <TabsTrigger value="recados" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
               <StickyNote className="w-4 h-4 text-amber-500 dark:text-amber-400" /> Mural de Recados
@@ -53,6 +57,10 @@ export default function TasksFamilyHubPage() {
             <Suspense fallback={<TabLoader />}>
               <TasksPage embedded />
             </Suspense>
+          </TabsContent>
+
+          <TabsContent value="rotinas" className="mt-0">
+            <RoutinesHabitsPanel />
           </TabsContent>
 
           <TabsContent value="recados" className="mt-0">

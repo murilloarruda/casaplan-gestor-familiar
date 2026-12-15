@@ -51,6 +51,7 @@ import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
 import { GuidedPeaceBar } from '@/components/GuidedPeaceBar';
 import { CockpitCluster } from '@/components/dashboard/CockpitCluster';
+import { TodayRoutinesCard } from '@/components/dashboard/TodayRoutinesCard';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -666,6 +667,9 @@ export default function DashboardPage() {
             </CardContent>
           </Card>
         )}
+
+        {/* Rotinas & Hábitos de Hoje (1 toque no Tablet e Celular) */}
+        <TodayRoutinesCard />
 
         {/* Grade Operacional Principal: Agenda, Tarefas, Escola/Mochila */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { UserPlus, Pencil, Trash2, Shield, Wallet, Mail } from 'lucide-react';
+import { UserPlus, Pencil, Trash2, Shield, Wallet, Mail, Tablet, KeyRound, Copy, ShieldCheck, Loader2 } from 'lucide-react';
 import { api, Member } from '@/lib/api';
 import { formatCurrency, getInitials } from '@/lib/format';
 import { useAuth } from '@/hooks/useAuth';
@@ -13,7 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 const COLORS = ['#0f766e', '#2563eb', '#7c3aed', '#db2777', '#ea580c', '#16a34a', '#ca8a04', '#dc2626'];
@@ -24,12 +24,15 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
   const confirmDialog = useConfirm();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Member | null>(null);
+  const [tabletModalOpen, setTabletModalOpen] = useState(false);
+  const [tabletPinInput, setTabletPinInput] = useState('');
+  const [pairResult, setPairResult] = useState<{ code: string; formatted_code: string; expires_at: string } | null>(null);
 
   const [form, setForm] = useState({
     name: '',
     email: '',
     password: '',
-    role: 'member' as 'admin' | 'member',
+    role: 'member' as 'admin' | 'member' | 'tablet',
     relationship: 'Membro',
     monthly_income: '',
     color: '#2563eb',
@@ -40,8 +43,34 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
     queryFn: () => api.get<{ members: Member[] }>('/api/members'),
   });
 
+  const { data: settingsData } = useQuery({
+    queryKey: ['settings'],
+    queryFn: () => api.get<{ settings: Record<string, string> }>('/api/settings'),
+    enabled: tabletModalOpen,
+  });
+
+  const configuredPin = (settingsData?.settings?.parental_pin || '').trim();
   const members = data?.members || [];
-  const totalFamilyIncome = members.reduce((sum, m) => sum + Number(m.monthly_income || 0), 0);
+  const adultMembers = members.filter((m) => m.role !== 'tablet');
+  const totalFamilyIncome = adultMembers.reduce((sum, m) => sum + Number(m.monthly_income || 0), 0);
+
+  const generatePairCodeMutation = useMutation({
+    mutationFn: () =>
+      api.post<{ code: string; formatted_code: string; expires_at: string }>('/api/auth/tablet/pair-code', {
+        parental_pin: tabletPinInput.replace(/\D/g, '').slice(0, 4) || undefined,
+      }),
+    onSuccess: (res) => {
+      setPairResult(res);
+      queryClient.invalidateQueries({ queryKey: ['members'] });
+      queryClient.invalidateQueries({ queryKey: ['settings'] });
+      toast.success(
+        tabletPinInput.length === 4
+          ? 'PIN salvo e código de pareamento gerado!'
+          : 'Código de pareamento gerado (válido por 10 min)!'
+      );
+    },
+    onError: (err: any) => toast.error(err.message || 'Erro ao gerar código do Tablet.'),
+  });
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -105,24 +134,66 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
     setOpen(true);
   };
 
+  const openNewTabletCredentials = () => {
+    setTabletModalOpen(false);
+    setEditing(null);
+    setForm({
+      name: 'Tablet da Casa',
+      email: 'tablet@casa.local',
+      password: '',
+      role: 'tablet',
+      relationship: 'Tablet da Casa',
+      monthly_income: '0',
+      color: '#0d9488',
+    });
+    setOpen(true);
+  };
+
   return (
     <div className={embedded ? '' : 'min-h-screen'}>
       {!embedded ? (
         <PageHeader
           title="Membros da Família"
-          subtitle="Gerencie acessos, cores de identificação e renda base para o rateio proporcional"
+          subtitle="Gerencie acessos, cores de identificação, Tablet da Casa e renda base para o rateio proporcional"
           actions={
             isAdmin && (
-              <Button onClick={openNew} className="bg-teal-600 hover:bg-teal-700 text-white gap-2">
-                <UserPlus className="w-4 h-4" />
-                <span className="hidden sm:inline">Novo Membro</span>
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setPairResult(null);
+                    setTabletPinInput('');
+                    setTabletModalOpen(true);
+                  }}
+                  className="gap-2 border-teal-600/40 text-teal-700 dark:text-teal-300"
+                >
+                  <Tablet className="w-4 h-4" />
+                  <span className="hidden sm:inline">Conectar Tablet</span>
+                </Button>
+                <Button onClick={openNew} className="bg-teal-600 hover:bg-teal-700 text-white gap-2">
+                  <UserPlus className="w-4 h-4" />
+                  <span className="hidden sm:inline">Novo Membro</span>
+                </Button>
+              </div>
             )
           }
         />
       ) : (
         isAdmin && (
-          <div className="flex justify-end mb-4">
+          <div className="flex flex-wrap justify-end gap-2 mb-4">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setPairResult(null);
+                setTabletPinInput('');
+                setTabletModalOpen(true);
+              }}
+              className="gap-2 border-teal-600/40 text-teal-700 dark:text-teal-300 font-bold"
+            >
+              <Tablet className="w-4 h-4" />
+              <span>Conectar Tablet da Casa</span>
+            </Button>
             <Button size="sm" onClick={openNew} className="bg-teal-600 hover:bg-teal-700 text-white gap-2">
               <UserPlus className="w-4 h-4" />
               <span>Novo Membro</span>
@@ -140,7 +211,7 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
                 <Wallet className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-xs text-muted-foreground">Renda Base Somada da Família ({members.length} membros)</p>
+                <p className="text-xs text-muted-foreground">Renda Base Somada da Família ({adultMembers.length} adultos)</p>
                 <p className="text-xl font-bold text-teal-700 dark:text-teal-300">{formatCurrency(totalFamilyIncome)}</p>
               </div>
             </div>
@@ -175,6 +246,11 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
                               <Shield className="w-2.5 h-2.5" /> Admin
                             </Badge>
                           )}
+                          {m.role === 'tablet' && (
+                            <Badge className="bg-teal-600/15 text-teal-700 dark:text-teal-300 border-teal-500/30 text-[10px] gap-1">
+                              <Tablet className="w-2.5 h-2.5" /> Tablet
+                            </Badge>
+                          )}
                         </div>
                         <p className="text-xs text-muted-foreground">{m.relationship}</p>
                         <p className="text-xs text-muted-foreground flex items-center gap-1 truncate mt-0.5">
@@ -206,16 +282,25 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
                     )}
                   </div>
 
-                  <div className="pt-3 border-t flex items-center justify-between text-xs">
-                    <div>
-                      <span className="text-muted-foreground block">Renda Base</span>
-                      <span className="font-semibold text-sm">{formatCurrency(m.monthly_income)}</span>
+                  {m.role === 'tablet' ? (
+                    <div className="pt-3 border-t flex items-center justify-between text-xs text-muted-foreground">
+                      <span className="flex items-center gap-1.5 font-medium text-teal-700 dark:text-teal-300">
+                        <ShieldCheck className="w-3.5 h-3.5" /> Painel Fixo • Protegido por PIN
+                      </span>
+                      <Badge variant="outline" className="text-[10px]">Sem rateio</Badge>
                     </div>
-                    <div className="text-right">
-                      <span className="text-muted-foreground block">Peso no Rateio</span>
-                      <Badge variant="outline">{sharePct}%</Badge>
+                  ) : (
+                    <div className="pt-3 border-t flex items-center justify-between text-xs">
+                      <div>
+                        <span className="text-muted-foreground block">Renda Base</span>
+                        <span className="font-semibold text-sm">{formatCurrency(m.monthly_income)}</span>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-muted-foreground block">Peso no Rateio</span>
+                        <Badge variant="outline">{sharePct}%</Badge>
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </CardContent>
               </Card>
             );
@@ -271,24 +356,27 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
                 <Select value={form.role} onValueChange={(v: any) => setForm({ ...form, role: v })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="member">Membro</SelectItem>
+                    <SelectItem value="member">Membro (Adulto)</SelectItem>
                     <SelectItem value="admin">Administrador</SelectItem>
+                    <SelectItem value="tablet">Tablet da Casa (Painel Fixo)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <Label>Salário / Renda Mensal Base (R$)</Label>
-              <Input
-                type="number"
-                step="0.01"
-                min="0"
-                value={form.monthly_income}
-                onChange={(e) => setForm({ ...form, monthly_income: e.target.value })}
-                placeholder="0,00"
-              />
-            </div>
+            {form.role !== 'tablet' && (
+              <div className="space-y-1.5">
+                <Label>Salário / Renda Mensal Base (R$)</Label>
+                <Input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={form.monthly_income}
+                  onChange={(e) => setForm({ ...form, monthly_income: e.target.value })}
+                  placeholder="0,00"
+                />
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <Label>Cor de Identificação</Label>
@@ -312,6 +400,117 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Conectar Tablet da Casa (Escolha do método + PIN de Proteção) */}
+      <Dialog open={tabletModalOpen} onOpenChange={setTabletModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Tablet className="w-5 h-5 text-teal-600" /> Conectar Tablet da Casa
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Conecte um tablet sem expor dados sigilosos (bancos, finanças ou documentos) para visitantes.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            {/* PIN de Proteção do Tablet */}
+            <div className="p-3.5 rounded-2xl border bg-amber-500/[0.06] border-amber-500/30 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-xs font-extrabold flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
+                  <ShieldCheck className="w-4 h-4" /> PIN de Proteção (4 dígitos)
+                </Label>
+                <Badge variant="outline" className="text-[10px]">
+                  {configuredPin ? 'PIN ativo' : 'Sem PIN ainda'}
+                </Badge>
+              </div>
+              <Input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={tabletPinInput}
+                onChange={(e) => setTabletPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder={configuredPin ? 'Deixe vazio para manter o PIN atual' : 'Crie um PIN (ex: 1234)'}
+                className="h-9 text-sm bg-background"
+              />
+              <p className="text-[11px] text-muted-foreground leading-snug">
+                No Tablet: Finanças, Open Finance, Cofre e Configurações ficam trancados e só abrem com este PIN (voltando a trancar após 3 min sem uso).
+              </p>
+            </div>
+
+            {/* Opção 1: Código de 6 dígitos (estilo Smart TV) */}
+            <div className="p-3.5 rounded-2xl border bg-card space-y-3">
+              <div>
+                <p className="text-xs font-extrabold flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4 text-teal-600" /> Opção 1: Código de 6 dígitos (Recomendado)
+                </p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  Gere um código válido por 10 minutos e digite na aba <strong>Tablet</strong> da tela de login.
+                </p>
+              </div>
+
+              {pairResult ? (
+                <div className="p-3 rounded-xl bg-teal-600/10 border border-teal-600/30 text-center space-y-2">
+                  <p className="text-3xl font-mono font-black tracking-[0.2em] text-teal-700 dark:text-teal-300">
+                    {pairResult.formatted_code}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Expira às {new Date(pairResult.expires_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                  </p>
+                  <div className="flex gap-2 justify-center pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-8 text-xs gap-1"
+                      onClick={() => {
+                        const url = `${window.location.origin}/login?pair=${pairResult.code}`;
+                        navigator.clipboard.writeText(url);
+                        toast.success('Link direto de conexão copiado! Abra este link no Tablet.');
+                      }}
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Copiar Link Direto
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-8 text-xs"
+                      disabled={generatePairCodeMutation.isPending}
+                      onClick={() => generatePairCodeMutation.mutate()}
+                    >
+                      Gerar Novo
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <Button
+                  type="button"
+                  disabled={generatePairCodeMutation.isPending}
+                  onClick={() => generatePairCodeMutation.mutate()}
+                  className="w-full bg-teal-600 hover:bg-teal-700 text-white font-bold gap-2"
+                >
+                  {generatePairCodeMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Gerar Código de Pareamento
+                </Button>
+              )}
+            </div>
+
+            {/* Opção 2: Criar usuário Tablet com e-mail e senha */}
+            <div className="p-3.5 rounded-2xl border bg-muted/20 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-extrabold">Opção 2: Login com E-mail e Senha</p>
+                <p className="text-[11px] text-muted-foreground">
+                  Prefere digitar um usuário e senha fixos no Tablet?
+                </p>
+              </div>
+              <Button type="button" size="sm" variant="outline" className="shrink-0 text-xs font-bold" onClick={openNewTabletCredentials}>
+                Criar Acesso
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

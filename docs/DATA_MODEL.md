@@ -118,4 +118,35 @@ Schema consolidado mantido em [supabase/schema.sql](../supabase/schema.sql).
 | Chave / Estrutura | Finalidade |
 | :--- | :--- |
 | `family_settings.finance_default_split` | Regra padrão da casa para despesas compartilhadas (`proportional` ou `equal`), aplicada automaticamente ao criar novas contas compartilhadas ou compras no cartão. |
+
+## Tabelas Fase 17 — Open Finance Brasil (Meu Pluggy Gratuito por Membro)
+
+| Tabela / Coluna | Finalidade |
+| :--- | :--- |
+| `openfinance_credentials` | Credenciais do **Meu Pluggy** (`client_id`, `client_secret`) individuais por adulto da família (`member_id`), permitindo que cada adulto use sua cota gratuita de uso pessoal. |
+| `openfinance_connections` | Bancos vinculados via `item_id` (UUID da conexão no Meu Pluggy), com nome e logo da instituição financeira, status e horário do último sync (`last_sync_at`). |
+| `openfinance_accounts` | Cache sincronizado das contas correntes, poupanças e cartões (`account_type`: `BANK`/`CREDIT`, `balance`, `credit_limit`, `available_credit_limit`) para exibir o saldo consolidado da família e por membro. |
+| `transactions.external_id` | Chave externa única (`pluggy:<id>`) com índice para garantir **zero duplicidade** ao revisar e importar lançamentos do Open Finance. |
+
+## Tabelas Fase 18 — Usuário Dedicado Tablet da Casa & Pareamento por Código
+
+| Tabela / Coluna | Finalidade |
+| :--- | :--- |
+| `users.role` (extensão) | Passa a aceitar `ENUM('admin', 'member', 'tablet')`. Usuários `tablet` têm sessão longa (365 dias), não entram no rateio financeiro nem no Open Finance e ativam Modo Tablet + Modo Visitas automaticamente. |
+| `tablet_pairing_codes` | Códigos numéricos temporários de 6 dígitos (validade de 10 minutos, uso único) gerados pelo Administrador para parear um tablet na parede sem precisar digitar e-mail ou senha. |
+
+## Tabelas Fase 19 — Rotinas & Hábitos por Membro
+
+| Tabela | Finalidade |
+| :--- | :--- |
+| `member_routines` | Rotinas e hábitos individuais por membro da família (adultos e crianças) com horário (`scheduled_time` HH:MM), categoria, dias da semana (`days_of_week` `0..6`), cor e visibilidade (`visibility`: `'family'` ou `'private'` — oculta do Tablet, outros membros e WhatsApp). |
+| `member_routine_logs` | Check-in diário (`routine_id`, `log_date` único por dia) usado para calcular sequência ativa (`current_streak`), consistência de 7 dias e 30 dias e histórico visual semanal. |
+| `categories` (hierarquia `parent_id`) | Suporte a **Categorias Principais** (`parent_id IS NULL` — 10 grupos padrão de despesa + 5 de proventos) e **Subcategorias** (`parent_id` apontando para o grupo). Limites definidos em um Grupo Principal somam automaticamente todas as suas subcategorias. |
+
+## Tabelas Fase 21 — Fundação Multi-Família (`families` + `family_id`)
+
+| Tabela / Coluna | Finalidade |
+| :--- | :--- |
+| `families` | Registro das famílias independentes hospedadas no mesmo servidor (`id`, `name`, `created_at`), com backfill automático em `'fam-default'` para instalações existentes. |
+| `family_id` (coluna + índice) | Adicionada com default `'fam-default'` em `users`, `tablet_pairing_codes`, `transactions`, `credit_cards`, `tasks`, `calendar_events`, `shopping_items`, `member_routines`, `vaccine_profiles` e tabelas `openfinance_*`, carregada no JWT (`req.familyId`) para isolar múltiplas famílias no mesmo servidor. |
 | `transactions` + `transaction_splits` | Motor de equilíbrio familiar em `/api/finance/summary` e `/api/splits/settle-month`: separa despesas coletivas vs. individuais, calcula sobra livre por membro e compensação líquida Pix somente sobre despesas rateadas já pagas e não quitadas (`is_settled = 0`). |

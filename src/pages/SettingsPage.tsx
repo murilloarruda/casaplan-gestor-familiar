@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Save, Tag, Trash2, Plus, Copy, RefreshCw, CalendarCheck2, Download, Upload, Lock, BellRing, HardDrive } from 'lucide-react';
+import { Save, Tag, Copy, RefreshCw, CalendarCheck2, Download, Upload, Lock, BellRing, HardDrive, ArrowRight } from 'lucide-react';
 import { Switch } from '@/components/ui/switch';
 import { api, Category, getAuthToken } from '@/lib/api';
 import { lockParentalPin } from '@/components/PinGuard';
@@ -491,62 +492,25 @@ export default function SettingsPage({ embedded = false }: { embedded?: boolean 
           </CardContent>
         </Card>
 
-        {/* Categorias Financeiras */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              <Tag className="w-4 h-4 text-teal-600" />
-              Categorias Financeiras
-            </CardTitle>
-            <CardDescription>Crie novas categorias personalizadas de despesas ou receitas</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex flex-wrap gap-2">
-              <Input
-                placeholder="Nome da nova categoria..."
-                value={newCat.name}
-                onChange={(e) => setNewCat({ ...newCat, name: e.target.value })}
-                className="flex-1 min-w-[200px]"
-              />
-              <Select value={newCat.type} onValueChange={(v: any) => setNewCat({ ...newCat, type: v })}>
-                <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="expense">Despesa</SelectItem>
-                  <SelectItem value="income">Receita</SelectItem>
-                </SelectContent>
-              </Select>
-              <Input
-                type="color"
-                value={newCat.color}
-                onChange={(e) => setNewCat({ ...newCat, color: e.target.value })}
-                className="w-12 p-1"
-              />
-              <Button
-                onClick={() => newCat.name.trim() && addCategoryMutation.mutate()}
-                className="bg-teal-600 hover:bg-teal-700 text-white gap-1"
-              >
-                <Plus className="w-4 h-4" /> Adicionar
+        {/* Central Única de Categorias & Limites (movida para Finanças) */}
+        <Card className="border-teal-500/30 bg-teal-500/[0.03]">
+          <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-teal-600/15 text-teal-600 flex items-center justify-center shrink-0">
+                <Tag className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-sm font-extrabold">Central Única de Categorias &amp; Limites</p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Criar, editar cores, excluir categorias (Contas e Proventos) e definir limites mensais agora ficam unificados em <strong>Finanças → Categorias &amp; Tetos</strong> ({(catData?.categories || []).length} cadastradas).
+                </p>
+              </div>
+            </div>
+            <Link to="/financas?tab=categorias" className="shrink-0">
+              <Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white font-bold gap-1.5">
+                Abrir Central <ArrowRight className="w-4 h-4" />
               </Button>
-            </div>
-
-            <div className="flex flex-wrap gap-2 pt-2">
-              {(catData?.categories || []).map((c) => (
-                <div key={c.id} className="flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs bg-card">
-                  <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: c.color }} />
-                  <span>{c.name}</span>
-                  <span className="text-[10px] text-muted-foreground">({c.type === 'income' ? 'Receita' : 'Despesa'})</span>
-                  {!c.is_default && (
-                    <button
-                      type="button"
-                      onClick={() => deleteCategoryMutation.mutate(c.id)}
-                      className="text-muted-foreground hover:text-destructive ml-1"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
+            </Link>
           </CardContent>
         </Card>
       </div>

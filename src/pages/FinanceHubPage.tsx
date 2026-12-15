@@ -15,6 +15,7 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Landmark,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatCurrency, formatMonthLabel, getCurrentMonth, getInitials, shiftMonth } from '@/lib/format';
@@ -22,6 +23,7 @@ import { cn } from '@/lib/utils';
 import type { FinanceLens, FinanceSummaryResponse } from '@/lib/family-finance';
 import { PageHeader } from '@/components/PageHeader';
 import { FinanceCategoriesPanel } from '@/components/finance/FinanceCategoriesPanel';
+import { OpenFinancePanel } from '@/components/finance/OpenFinancePanel';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -35,7 +37,7 @@ const TabLoader = () => (
   <div className="py-12 text-center text-xs text-muted-foreground">Carregando...</div>
 );
 
-const VALID_TABS = ['contas', 'cartoes', 'rateio', 'categorias'] as const;
+const VALID_TABS = ['contas', 'proventos', 'cartoes', 'rateio', 'categorias', 'bancos'] as const;
 
 export default function FinanceHubPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -44,7 +46,6 @@ export default function FinanceHubPage() {
 
   const [month, setMonth] = useState(getCurrentMonth());
   const [lens, setLens] = useState<FinanceLens>('family');
-  const [openSignal, setOpenSignal] = useState<{ type: 'expense' | 'income'; nonce: number } | null>(null);
 
   const { data: summary } = useQuery({
     queryKey: ['finance-summary', month],
@@ -63,13 +64,6 @@ export default function FinanceHubPage() {
       : lens === 'shared'
         ? 'Contas Compartilhadas da Casa'
         : activeMember?.name || 'Membro';
-
-  const triggerNew = (type: 'expense' | 'income') => {
-    if (activeTab !== 'contas') {
-      setSearchParams({ tab: 'contas' }, { replace: true });
-    }
-    setOpenSignal({ type, nonce: Date.now() });
-  };
 
   const effectiveFamilyIncome = totals
     ? totals.totalIncome > 0
@@ -105,24 +99,6 @@ export default function FinanceHubPage() {
                 <ChevronRight className="w-4 h-4" />
               </Button>
             </div>
-
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => triggerNew('income')}
-              className="h-8 text-xs font-bold gap-1 text-emerald-700 dark:text-emerald-400 border-emerald-500/40"
-            >
-              <ArrowUpCircle className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Receita</span>
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => triggerNew('expense')}
-              className="h-8 text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white gap-1"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Nova Conta</span>
-            </Button>
           </div>
         }
       />
@@ -411,18 +387,21 @@ export default function FinanceHubPage() {
           </div>
         ) : null}
 
-        {/* ==================== 4 ABAS SINCRONIZADAS ==================== */}
+        {/* ==================== 6 ABAS SINCRONIZADAS ==================== */}
         <Tabs
           value={activeTab}
           onValueChange={(v) => setSearchParams({ tab: v }, { replace: true })}
           className="space-y-5"
         >
-          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-4 w-full h-auto gap-1 p-1">
+          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-6 w-full h-auto gap-1 p-1">
             <TabsTrigger value="contas" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-              <Wallet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> Contas &amp; Salários
+              <Wallet className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Contas
+            </TabsTrigger>
+            <TabsTrigger value="proventos" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
+              <ArrowUpCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> Proventos
             </TabsTrigger>
             <TabsTrigger value="cartoes" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-              <CreditCard className="w-4 h-4 text-amber-600 dark:text-amber-400" /> Cartões &amp; Faturas
+              <CreditCard className="w-4 h-4 text-amber-600 dark:text-amber-400" /> Cartões
             </TabsTrigger>
             <TabsTrigger value="rateio" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
               <Scale className="w-4 h-4 text-indigo-600 dark:text-indigo-400" /> Divisão &amp; Acerto
@@ -433,16 +412,31 @@ export default function FinanceHubPage() {
             <TabsTrigger value="categorias" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
               <PieChart className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Categorias &amp; Tetos
             </TabsTrigger>
+            <TabsTrigger value="bancos" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
+              <Landmark className="w-4 h-4 text-sky-600 dark:text-sky-400" /> Open Finance
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="contas" className="mt-0">
             <Suspense fallback={<TabLoader />}>
               <FinancePage
                 embedded
+                mode="expense"
                 controlledMonth={month}
                 lens={lens}
                 defaultSplitMode={defaultSplitMode}
-                externalOpenSignal={openSignal}
+              />
+            </Suspense>
+          </TabsContent>
+
+          <TabsContent value="proventos" className="mt-0">
+            <Suspense fallback={<TabLoader />}>
+              <FinancePage
+                embedded
+                mode="income"
+                controlledMonth={month}
+                lens={lens}
+                defaultSplitMode={defaultSplitMode}
               />
             </Suspense>
           </TabsContent>
@@ -466,6 +460,10 @@ export default function FinanceHubPage() {
 
           <TabsContent value="categorias" className="mt-0">
             <FinanceCategoriesPanel month={month} lens={lens} lensLabel={lensLabel} />
+          </TabsContent>
+
+          <TabsContent value="bancos" className="mt-0">
+            <OpenFinancePanel month={month} defaultSplitMode={defaultSplitMode} />
           </TabsContent>
         </Tabs>
       </div>

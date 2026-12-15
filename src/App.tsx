@@ -113,6 +113,7 @@ export function App() {
                       <Route path="/painel" element={<Navigate to="/?tablet=1" replace />} />
                       <Route path="/calendario" element={<ProtectedRoute><CalendarPage /></ProtectedRoute>} />
                       <Route path="/tarefas" element={<ProtectedRoute><TasksFamilyHubPage /></ProtectedRoute>} />
+                      <Route path="/rotinas" element={<Navigate to="/tarefas?tab=rotinas" replace />} />
 
                       {/* Casa & Manutenção */}
                       <Route path="/casa" element={<ProtectedRoute><HomeRoutinePage /></ProtectedRoute>} />

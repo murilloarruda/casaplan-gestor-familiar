@@ -74,7 +74,12 @@ export async function apiRequest<T = any>(
   }
   const contentType = res.headers.get('content-type') || '';
 
-  if (res.status === 401 && !path.includes('/api/auth/login')) {
+  if (
+    res.status === 401 &&
+    !path.includes('/api/auth/login') &&
+    !path.includes('/api/auth/tablet/pair') &&
+    !path.includes('/api/auth/verify-pin')
+  ) {
     clearAuthToken();
     window.dispatchEvent(new Event('casaplan-unauthorized'));
   }
@@ -116,7 +121,7 @@ export interface Member {
   id: string;
   name: string;
   email: string;
-  role: 'admin' | 'member';
+  role: 'admin' | 'member' | 'tablet';
   relationship: string;
   monthly_income: number;
   color: string;
@@ -130,6 +135,7 @@ export interface Category {
   id: string;
   name: string;
   type: 'expense' | 'income';
+  parent_id?: string | null;
   color: string;
   icon: string;
   is_default: number;

@@ -59,8 +59,13 @@ export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActio
     enabled: open,
   });
 
-  const hasConfiguredPin = Boolean((settingsData?.settings?.parental_pin || '').trim());
-  const hideFinanceOnLockedTablet = (isKioskMode || isTabletDevice) && hasConfiguredPin && !pinUnlocked;
+  const hasConfiguredPin =
+    settingsData?.settings?.has_parental_pin === '1' ||
+    Boolean((settingsData?.settings?.parental_pin || '').trim());
+  const hideFinanceOnLockedTablet =
+    (isKioskMode || isTabletDevice || user?.role === 'tablet') &&
+    (hasConfiguredPin || user?.role === 'tablet') &&
+    !pinUnlocked;
 
   const [mode, setMode] = useState<QuickMode>('menu');
   const [listening, setListening] = useState(false);
@@ -231,10 +236,25 @@ export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActio
     enabled: open,
   });
 
-  const members = membersData?.members || [];
-  const categories = (catData?.categories || []).filter((c) =>
+  const members = (membersData?.members || []).filter((m) => m.role !== 'tablet');
+  const rawCategories = (catData?.categories || []).filter((c) =>
     mode === 'income' ? c.type === 'income' : c.type === 'expense'
   );
+  const categories = (() => {
+    const parents = rawCategories.filter((c) => !c.parent_id);
+    const out: Array<Category & { displayLabel: string }> = [];
+    for (const p of parents) {
+      out.push({ ...p, displayLabel: p.name });
+      for (const sub of rawCategories.filter((c) => c.parent_id === p.id)) {
+        out.push({ ...sub, displayLabel: `${p.name} › ${sub.name}` });
+      }
+    }
+    const addedIds = new Set(out.map((x) => x.id));
+    for (const rest of rawCategories) {
+      if (!addedIds.has(rest.id)) out.push({ ...rest, displayLabel: rest.name });
+    }
+    return out;
+  })();
 
   const resetAndClose = () => {
     setMode('menu');
@@ -677,7 +697,7 @@ export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActio
                       <Select value={categoryId} onValueChange={setCategoryId}>
                         <SelectTrigger className="h-11"><SelectValue placeholder="Escolha..." /></SelectTrigger>
                         <SelectContent>
-                          {categories.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+                          {categories.map((c) => <SelectItem key={c.id} value={c.id}>{c.displayLabel}</SelectItem>)}
                         </SelectContent>
                       </Select>
                     </div>

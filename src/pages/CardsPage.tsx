@@ -114,8 +114,13 @@ export default function CardsPage({
           c.items.some((i) => getMemberEffectiveAmount(i, lens) > 0)
       )
     : allCards;
-  const members = membersData?.members || [];
+  const members = (membersData?.members || []).filter((m) => m.role !== 'tablet');
   const expenseCategories = (catData?.categories || []).filter((c) => c.type === 'expense');
+  const expenseParentCats = expenseCategories.filter((c) => !c.parent_id);
+  const [selectedParentCatId, setSelectedParentCatId] = useState('');
+  const subCategoriesForParent = selectedParentCatId
+    ? expenseCategories.filter((c) => c.parent_id === selectedParentCatId)
+    : [];
   const projects = projectsData?.projects || [];
   const selectedCard = cards.find((c) => c.id === selectedCardId) || null;
 
@@ -258,6 +263,8 @@ export default function CardsPage({
 
   const openEditTx = (tx: Transaction) => {
     setEditingTx(tx);
+    const txCat = expenseCategories.find((c) => c.id === tx.category_id);
+    setSelectedParentCatId(txCat ? txCat.parent_id || txCat.id : '');
     setTxForm({
       title: tx.title,
       amount: String(tx.amount),
@@ -678,27 +685,50 @@ export default function CardsPage({
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label>Categoria</Label>
-                <Select value={txForm.category_id} onValueChange={(v) => setTxForm({ ...txForm, category_id: v })}>
-                  <SelectTrigger><SelectValue placeholder="Selecione..." /></SelectTrigger>
+                <Label>Categoria Principal</Label>
+                <Select
+                  value={selectedParentCatId}
+                  onValueChange={(v) => {
+                    setSelectedParentCatId(v);
+                    setTxForm((p) => ({ ...p, category_id: v }));
+                  }}
+                >
+                  <SelectTrigger><SelectValue placeholder="Escolha o grupo..." /></SelectTrigger>
                   <SelectContent>
-                    {expenseCategories.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+                    {expenseParentCats.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label>Rateio</Label>
-                <Select value={txForm.split_type} onValueChange={(v: any) => setTxForm({ ...txForm, split_type: v })}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                <Label>Subcategoria (opcional)</Label>
+                <Select
+                  disabled={!selectedParentCatId}
+                  value={txForm.category_id === selectedParentCatId ? 'parent_only' : txForm.category_id}
+                  onValueChange={(v) =>
+                    setTxForm((p) => ({ ...p, category_id: v === 'parent_only' ? selectedParentCatId : v }))
+                  }
+                >
+                  <SelectTrigger><SelectValue placeholder={selectedParentCatId ? 'Geral do grupo' : 'Escolha o grupo antes'} /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="proportional">Proporcional</SelectItem>
-                    <SelectItem value="equal">Igualitário</SelectItem>
-                    <SelectItem value="none">Sem rateio</SelectItem>
+                    <SelectItem value="parent_only">Geral (apenas o grupo)</SelectItem>
+                    {subCategoriesForParent.map((sub) => <SelectItem key={sub.id} value={sub.id}>{sub.name}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>Rateio</Label>
+              <Select value={txForm.split_type} onValueChange={(v: any) => setTxForm({ ...txForm, split_type: v })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="proportional">Proporcional</SelectItem>
+                  <SelectItem value="equal">Igualitário</SelectItem>
+                  <SelectItem value="none">Sem rateio</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
 
             <div className="grid grid-cols-2 gap-3">

@@ -216,6 +216,7 @@ function authenticate(req, res, next) {
     const decoded = jwt.verify(token, JWT_SECRET);
     req.userId = decoded.id;
     req.userRole = decoded.role;
+    req.familyId = decoded.family_id || 'fam-default';
     req.isAdmin = decoded.role === 'admin';
     next();
   } catch {
@@ -232,9 +233,9 @@ function requireAdmin(req, res, next) {
 
 function signToken(user) {
   return jwt.sign(
-    { id: user.id, email: user.email, role: user.role },
+    { id: user.id, email: user.email, role: user.role, family_id: user.family_id || 'fam-default' },
     JWT_SECRET,
-    { expiresIn: '30d' }
+    { expiresIn: user.role === 'tablet' ? '365d' : '30d' }
   );
 }
 
@@ -242,6 +243,7 @@ function sanitizeUser(u) {
   if (!u) return null;
   return {
     id: u.id,
+    family_id: u.family_id || 'fam-default',
     name: u.name,
     email: u.email,
     role: u.role,
@@ -277,38 +279,58 @@ app.get('/api/auth/status', async (_req, res) => {
   }
 });
 
-// Primeiro acesso (cria o Admin da Família quando o banco está vazio)
+// Criar Nova Família (Multi-Família: cria nova família isolada e conta do Administrador)
 app.post('/api/auth/setup', authLimiter, async (req, res) => {
   try {
-    const [[countRow]] = await pool.query(`SELECT COUNT(*) AS total FROM users`);
-    if (Number(countRow.total) > 0) {
-      return res.status(400).json({ error: 'A família já foi configurada. Faça login ou peça ao administrador para cadastrar seu acesso.' });
-    }
-
-    const { name, email, password, familyName, relationship, monthly_income } = req.body;
+    const { name, email, password, familyName, relationship, monthly_income, parental_pin } = req.body;
     if (!name || !email || !password || password.length < 6) {
       return res.status(400).json({ error: 'Informe nome, e-mail e uma senha com pelo menos 6 caracteres.' });
     }
 
+    const normalizedEmail = email.trim().toLowerCase();
+    const [[existingEmail]] = await pool.query(`SELECT id FROM users WHERE email = ?`, [normalizedEmail]);
+    if (existingEmail) {
+      return res.status(409).json({ error: 'Este e-mail já está cadastrado. Faça login ou use outro e-mail.' });
+    }
+
+    const [[countRow]] = await pool.query(`SELECT COUNT(*) AS total FROM users`);
+    const isFirstFamily = Number(countRow.total) === 0;
+    const cleanFamilyName = (familyName || 'Nossa Família').trim();
+    const newFamilyId = isFirstFamily ? 'fam-default' : uuid();
+
+    await pool.query(
+      `INSERT INTO families (id, name) VALUES (?, ?)
+       ON DUPLICATE KEY UPDATE name = VALUES(name)`,
+      [newFamilyId, cleanFamilyName]
+    );
+
     const id = uuid();
     const hash = await bcrypt.hash(password, 10);
     await pool.query(
-      `INSERT INTO users (id, name, email, password_hash, role, relationship, monthly_income, color)
-       VALUES (?, ?, ?, ?, 'admin', ?, ?, '#0f766e')`,
-      [id, name.trim(), email.trim().toLowerCase(), hash, relationship || 'Administrador', Number(monthly_income || 0)]
+      `INSERT INTO users (id, family_id, name, email, password_hash, role, relationship, monthly_income, color)
+       VALUES (?, ?, ?, ?, ?, 'admin', ?, ?, '#0f766e')`,
+      [id, newFamilyId, name.trim(), normalizedEmail, hash, relationship || 'Administrador', Number(monthly_income || 0)]
     );
 
-    if (familyName && familyName.trim()) {
+    if (isFirstFamily) {
       await pool.query(
         `INSERT INTO family_settings (setting_key, setting_value) VALUES ('family_name', ?)
          ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-        [familyName.trim()]
+        [cleanFamilyName]
       );
+      const cleanPin = String(parental_pin || '').replace(/\D/g, '').slice(0, 4);
+      if (cleanPin.length === 4) {
+        await pool.query(
+          `INSERT INTO family_settings (setting_key, setting_value) VALUES ('parental_pin', ?)
+           ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+          [cleanPin]
+        );
+      }
     }
 
     const [[user]] = await pool.query(`SELECT * FROM users WHERE id = ?`, [id]);
     const token = signToken(user);
-    res.status(201).json({ token, user: sanitizeUser(user) });
+    res.status(201).json({ token, user: sanitizeUser(user), familyName: cleanFamilyName });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -338,11 +360,112 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
   }
 });
 
+// Gerar código de pareamento de 6 dígitos para conectar o Tablet da Casa (Admin)
+app.post('/api/auth/tablet/pair-code', authenticate, requireAdmin, async (req, res) => {
+  try {
+    const { tablet_user_id, tablet_name, parental_pin } = req.body || {};
+
+    // Se o adulto informou um PIN de 4 dígitos, já salva/atualiza a proteção do Tablet
+    const cleanPin = String(parental_pin || '').replace(/\D/g, '').slice(0, 4);
+    if (cleanPin.length === 4) {
+      await pool.query(
+        `INSERT INTO family_settings (setting_key, setting_value) VALUES ('parental_pin', ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+        [cleanPin]
+      );
+    }
+
+    let tabletUser = null;
+    if (tablet_user_id) {
+      const [[found]] = await pool.query(
+        `SELECT * FROM users WHERE id = ? AND role = 'tablet' AND is_active = 1`,
+        [tablet_user_id]
+      );
+      tabletUser = found || null;
+    }
+
+    if (!tabletUser) {
+      const [[existingTablet]] = await pool.query(
+        `SELECT * FROM users WHERE family_id = ? AND role = 'tablet' AND is_active = 1 ORDER BY created_at ASC LIMIT 1`,
+        [req.familyId]
+      );
+      tabletUser = existingTablet || null;
+    }
+
+    if (!tabletUser) {
+      const newId = uuid();
+      const randomPass = crypto.randomBytes(16).toString('hex');
+      const hash = await bcrypt.hash(randomPass, 10);
+      const email = `tablet.${newId.slice(0, 6)}@casaplan.local`;
+      await pool.query(
+        `INSERT INTO users (id, family_id, name, email, password_hash, role, relationship, monthly_income, color)
+         VALUES (?, ?, ?, ?, ?, 'tablet', 'Tablet da Casa', 0, '#0d9488')`,
+        [newId, req.familyId, (tablet_name || 'Tablet da Casa').trim(), email, hash]
+      );
+      const [[created]] = await pool.query(`SELECT * FROM users WHERE id = ?`, [newId]);
+      tabletUser = created;
+    }
+
+    // Limpa códigos expirados antigos
+    await pool.query(`DELETE FROM tablet_pairing_codes WHERE expires_at < NOW() OR used_at IS NOT NULL`);
+
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutos
+    const expiresMysql = expiresAt.toISOString().slice(0, 19).replace('T', ' ');
+
+    await pool.query(
+      `INSERT INTO tablet_pairing_codes (id, family_id, code, tablet_user_id, created_by, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [uuid(), req.familyId, code, tabletUser.id, req.userId, expiresMysql]
+    );
+
+    res.status(201).json({
+      code,
+      formatted_code: `${code.slice(0, 3)}-${code.slice(3)}`,
+      expires_at: expiresAt.toISOString(),
+      tablet_user: sanitizeUser(tabletUser),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Conectar o Tablet usando código de 6 dígitos (público — tela de login do Tablet)
+app.post('/api/auth/tablet/pair', authLimiter, async (req, res) => {
+  try {
+    const cleanCode = String(req.body?.code || '').replace(/\D/g, '').trim();
+    if (cleanCode.length !== 6) {
+      return res.status(400).json({ error: 'Digite o código de 6 dígitos gerado pelo Administrador.' });
+    }
+
+    const [[row]] = await pool.query(
+      `SELECT p.*, u.is_active
+       FROM tablet_pairing_codes p
+       JOIN users u ON u.id = p.tablet_user_id
+       WHERE p.code = ? AND p.used_at IS NULL AND p.expires_at >= NOW() AND u.is_active = 1
+       LIMIT 1`,
+      [cleanCode]
+    );
+
+    if (!row) {
+      return res.status(401).json({ error: 'Código inválido ou expirado. Gere um novo código no celular ou computador.' });
+    }
+
+    await pool.query(`UPDATE tablet_pairing_codes SET used_at = NOW() WHERE id = ?`, [row.id]);
+    const [[tabletUser]] = await pool.query(`SELECT * FROM users WHERE id = ?`, [row.tablet_user_id]);
+    const token = signToken(tabletUser);
+    res.json({ token, user: sanitizeUser(tabletUser) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/auth/me', authenticate, async (req, res) => {
   try {
     const [[user]] = await pool.query(`SELECT * FROM users WHERE id = ?`, [req.userId]);
     if (!user) return res.status(404).json({ error: 'Usuário não encontrado.' });
-    res.json({ user: sanitizeUser(user) });
+    const [[fam]] = await pool.query(`SELECT name FROM families WHERE id = ?`, [user.family_id || 'fam-default']).catch(() => [[]]);
+    res.json({ user: sanitizeUser(user), familyName: fam?.name || null });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -385,9 +508,9 @@ app.post('/api/uploads', authenticate, upload.single('file'), (req, res) => {
 // ==============================================================================
 // 4. MEMBROS DA FAMÍLIA
 // ==============================================================================
-app.get('/api/members', authenticate, async (_req, res) => {
+app.get('/api/members', authenticate, async (req, res) => {
   try {
-    const [rows] = await pool.query(`SELECT * FROM users ORDER BY role ASC, name ASC`);
+    const [rows] = await pool.query(`SELECT * FROM users WHERE family_id = ? ORDER BY role ASC, name ASC`, [req.familyId]);
     res.json({ members: rows.map(sanitizeUser) });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -407,18 +530,20 @@ app.post('/api/members', authenticate, requireAdmin, async (req, res) => {
     }
 
     const id = uuid();
+    const safeRole = role === 'admin' ? 'admin' : role === 'tablet' ? 'tablet' : 'member';
     const hash = await bcrypt.hash(password, 10);
     await pool.query(
-      `INSERT INTO users (id, name, email, password_hash, role, relationship, monthly_income, color)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO users (id, family_id, name, email, password_hash, role, relationship, monthly_income, color)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
+        req.familyId,
         name.trim(),
         normalizedEmail,
         hash,
-        role === 'admin' ? 'admin' : 'member',
-        relationship || 'Membro',
-        Number(monthly_income || 0),
+        safeRole,
+        relationship || (safeRole === 'tablet' ? 'Tablet da Casa' : 'Membro'),
+        safeRole === 'tablet' ? 0 : Number(monthly_income || 0),
         color || '#2563eb',
       ]
     );
@@ -437,9 +562,16 @@ app.put('/api/members/:id', authenticate, requireAdmin, async (req, res) => {
     const params = [];
 
     if (name !== undefined) { fields.push('name = ?'); params.push(name.trim()); }
-    if (role !== undefined) { fields.push('role = ?'); params.push(role === 'admin' ? 'admin' : 'member'); }
+    if (role !== undefined) {
+      const safeRole = role === 'admin' ? 'admin' : role === 'tablet' ? 'tablet' : 'member';
+      fields.push('role = ?');
+      params.push(safeRole);
+      if (safeRole === 'tablet') {
+        fields.push('monthly_income = 0');
+      }
+    }
     if (relationship !== undefined) { fields.push('relationship = ?'); params.push(relationship); }
-    if (monthly_income !== undefined) { fields.push('monthly_income = ?'); params.push(Number(monthly_income || 0)); }
+    if (monthly_income !== undefined && role !== 'tablet') { fields.push('monthly_income = ?'); params.push(Number(monthly_income || 0)); }
     if (color !== undefined) { fields.push('color = ?'); params.push(color); }
     if (is_active !== undefined) { fields.push('is_active = ?'); params.push(is_active ? 1 : 0); }
     if (password && password.length >= 6) {
@@ -476,7 +608,7 @@ app.delete('/api/members/:id', authenticate, requireAdmin, async (req, res) => {
 // ==============================================================================
 app.get('/api/categories', authenticate, async (_req, res) => {
   try {
-    const [rows] = await pool.query(`SELECT * FROM categories ORDER BY type ASC, name ASC`);
+    const [rows] = await pool.query(`SELECT * FROM categories ORDER BY type ASC, (parent_id IS NOT NULL) ASC, name ASC`);
     res.json({ categories: rows });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -485,17 +617,49 @@ app.get('/api/categories', authenticate, async (_req, res) => {
 
 app.post('/api/categories', authenticate, async (req, res) => {
   try {
-    const { name, type, color, icon } = req.body;
+    const { name, type, parent_id = null, color, icon } = req.body;
     if (!name || !['expense', 'income'].includes(type)) {
       return res.status(400).json({ error: 'Nome e tipo (expense/income) são obrigatórios.' });
     }
     const id = uuid();
     await pool.query(
-      `INSERT INTO categories (id, name, type, color, icon, is_default) VALUES (?, ?, ?, ?, ?, 0)`,
-      [id, name.trim(), type, color || '#64748b', icon || 'tag']
+      `INSERT INTO categories (id, name, type, parent_id, color, icon, is_default) VALUES (?, ?, ?, ?, ?, ?, 0)`,
+      [id, name.trim(), type, parent_id || null, color || '#64748b', icon || 'tag']
     );
     const [[category]] = await pool.query(`SELECT * FROM categories WHERE id = ?`, [id]);
     res.status(201).json({ category });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/categories/:id', authenticate, async (req, res) => {
+  try {
+    const { name, color, icon, parent_id } = req.body;
+    const fields = [];
+    const params = [];
+    if (name !== undefined && String(name).trim()) {
+      fields.push('name = ?');
+      params.push(String(name).trim().slice(0, 80));
+    }
+    if (parent_id !== undefined) {
+      fields.push('parent_id = ?');
+      params.push(parent_id || null);
+    }
+    if (color !== undefined) {
+      fields.push('color = ?');
+      params.push(String(color).trim().slice(0, 20));
+    }
+    if (icon !== undefined) {
+      fields.push('icon = ?');
+      params.push(String(icon).trim().slice(0, 40));
+    }
+    if (fields.length > 0) {
+      params.push(req.params.id);
+      await pool.query(`UPDATE categories SET ${fields.join(', ')} WHERE id = ?`, params);
+    }
+    const [[category]] = await pool.query(`SELECT * FROM categories WHERE id = ?`, [req.params.id]);
+    res.json({ category });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -553,12 +717,12 @@ async function computeSplits(amount, splitType, splitMemberIds, customSplits) {
   if (Array.isArray(splitMemberIds) && splitMemberIds.length > 0) {
     const placeholders = splitMemberIds.map(() => '?').join(',');
     const [rows] = await pool.query(
-      `SELECT id, monthly_income FROM users WHERE id IN (${placeholders}) AND is_active = 1`,
+      `SELECT id, monthly_income FROM users WHERE id IN (${placeholders}) AND is_active = 1 AND role != 'tablet'`,
       splitMemberIds
     );
     members = rows;
   } else {
-    const [rows] = await pool.query(`SELECT id, monthly_income FROM users WHERE is_active = 1`);
+    const [rows] = await pool.query(`SELECT id, monthly_income FROM users WHERE is_active = 1 AND role != 'tablet'`);
     members = rows;
   }
 
@@ -654,8 +818,8 @@ async function fetchTransactionsWithSplits(whereSql, params, userId) {
 app.get('/api/transactions', authenticate, async (req, res) => {
   try {
     const { month, type, status, category_id, credit_card_id, project_id, owner_id } = req.query;
-    const where = ['1 = 1'];
-    const params = [];
+    const where = ['t.family_id = ?'];
+    const params = [req.familyId];
 
     if (month) {
       where.push(`(DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?)`);
@@ -742,14 +906,15 @@ app.post('/api/transactions', authenticate, async (req, res) => {
 
       await pool.query(
         `INSERT INTO transactions (
-          id, title, description, type, amount, category_id, due_date, paid_date, status,
+          id, family_id, title, description, type, amount, category_id, due_date, paid_date, status,
           payment_method, credit_card_id, invoice_month, is_recurring, recurrence_interval,
           recurrence_group_id, installment_number, installment_total, installment_group_id,
           project_id, owner_id, paid_by_id, visibility, shared_with, split_type, attachment_url,
           is_irpf_deductible, irpf_category
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
+          req.familyId,
           totalInstallments > 1 ? `${title.trim()} (${i + 1}/${totalInstallments})` : title.trim(),
           description || null,
           type,
@@ -1863,26 +2028,29 @@ app.get('/api/calendar/unified', authenticate, async (req, res) => {
         source: 'event',
       }));
 
-    // 2. Vencimentos financeiros
-    const txs = await fetchTransactionsWithSplits(
-      `WHERE t.due_date BETWEEN ? AND ? AND t.status != 'cancelled'`,
-      [start, end],
-      req.userId
-    );
-    const billEvents = txs.map((t) => ({
-      id: `tx-${t.id}`,
-      ref_id: t.id,
-      title: `${t.type === 'income' ? '💰' : '🧾'} ${t.title} (R$ ${t.amount.toFixed(2)})`,
-      description: t.description || '',
-      start_at: `${t.due_date} 09:00:00`,
-      end_at: `${t.due_date} 10:00:00`,
-      all_day: true,
-      category: t.type === 'income' ? 'Recebimento' : 'Conta a Pagar',
-      color: t.type === 'income' ? '#15803d' : (t.computed_status === 'overdue' ? '#dc2626' : '#ea580c'),
-      status: t.computed_status,
-      amount: t.amount,
-      source: 'transaction',
-    }));
+    // 2. Vencimentos financeiros (ocultos no usuário Tablet para não expor salários/boletos na Agenda)
+    let billEvents = [];
+    if (req.userRole !== 'tablet') {
+      const txs = await fetchTransactionsWithSplits(
+        `WHERE t.family_id = ? AND t.due_date BETWEEN ? AND ? AND t.status != 'cancelled'`,
+        [req.familyId, start, end],
+        req.userId
+      );
+      billEvents = txs.map((t) => ({
+        id: `tx-${t.id}`,
+        ref_id: t.id,
+        title: `${t.type === 'income' ? '💰' : '🧾'} ${t.title} (R$ ${t.amount.toFixed(2)})`,
+        description: t.description || '',
+        start_at: `${t.due_date} 09:00:00`,
+        end_at: `${t.due_date} 10:00:00`,
+        all_day: true,
+        category: t.type === 'income' ? 'Recebimento' : 'Conta a Pagar',
+        color: t.type === 'income' ? '#15803d' : (t.computed_status === 'overdue' ? '#dc2626' : '#ea580c'),
+        status: t.computed_status,
+        amount: t.amount,
+        source: 'transaction',
+      }));
+    }
 
     // 3. Tarefas com prazo
     const [taskRows] = await pool.query(
@@ -2308,12 +2476,38 @@ app.post('/api/google-calendar/disconnect', authenticate, async (req, res) => {
 // ==============================================================================
 // 11. CONFIGURAÇÕES DA FAMÍLIA & DASHBOARD CONSOLIDADO
 // ==============================================================================
-app.get('/api/settings', authenticate, async (_req, res) => {
+app.get('/api/settings', authenticate, async (req, res) => {
   try {
     const [rows] = await pool.query(`SELECT setting_key, setting_value FROM family_settings`);
     const settings = {};
     for (const r of rows) settings[r.setting_key] = r.setting_value;
+    const hasPin = Boolean((settings.parental_pin || '').trim());
+    settings.has_parental_pin = hasPin ? '1' : '0';
+    // Nunca expõe o PIN em texto claro nem tokens privados para o usuário Tablet ou não-admin
+    if (!req.isAdmin || req.userRole === 'tablet') {
+      delete settings.parental_pin;
+      delete settings.ics_feed_token;
+    }
     res.json({ settings });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/verify-pin', authenticate, authLimiter, async (req, res) => {
+  try {
+    const candidate = String(req.body?.pin || '').replace(/\D/g, '').trim();
+    const [[row]] = await pool.query(
+      `SELECT setting_value FROM family_settings WHERE setting_key = 'parental_pin'`
+    );
+    const configured = String(row?.setting_value || '').trim();
+    if (!configured) {
+      return res.json({ valid: req.userRole !== 'tablet', hasPin: false });
+    }
+    if (candidate && candidate === configured) {
+      return res.json({ valid: true, hasPin: true });
+    }
+    return res.status(401).json({ valid: false, hasPin: true, error: 'PIN incorreto.' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -2710,30 +2904,50 @@ app.delete('/api/goals/:id', authenticate, async (req, res) => {
   }
 });
 
-// Teto de Gastos por Categoria
+// Teto de Gastos por Categoria (soma subcategorias automaticamente nos Grupos Principais)
 app.get('/api/budgets', authenticate, async (req, res) => {
   try {
     const month = req.query.month || formatDateOnly(new Date()).slice(0, 7);
     const [rows] = await pool.query(
-      `SELECT c.id AS category_id, c.name AS category_name, c.color,
+      `SELECT c.id AS category_id, c.name AS category_name, c.parent_id, c.color,
               COALESCE(b.monthly_limit, 0) AS monthly_limit,
-              COALESCE(SUM(CASE WHEN t.type = 'expense' AND t.status != 'cancelled' AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?) THEN t.amount ELSE 0 END), 0) AS spent
+              COALESCE(SUM(CASE WHEN t.type = 'expense' AND t.status != 'cancelled' AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?) THEN t.amount ELSE 0 END), 0) AS direct_spent
        FROM categories c
        LEFT JOIN category_budgets b ON b.category_id = c.id
        LEFT JOIN transactions t ON t.category_id = c.id AND (t.visibility = 'family' OR t.owner_id = ?)
        WHERE c.type = 'expense'
-       GROUP BY c.id, c.name, c.color, b.monthly_limit
-       ORDER BY c.name ASC`,
+       GROUP BY c.id, c.name, c.parent_id, c.color, b.monthly_limit
+       ORDER BY (c.parent_id IS NOT NULL) ASC, c.name ASC`,
       [month, month, req.userId]
     );
+
+    const childrenSpentByParent = new Map();
+    for (const r of rows) {
+      if (r.parent_id) {
+        childrenSpentByParent.set(
+          r.parent_id,
+          Number(((childrenSpentByParent.get(r.parent_id) || 0) + Number(r.direct_spent || 0)).toFixed(2))
+        );
+      }
+    }
+
     res.json({
       month,
-      budgets: rows.map((r) => ({
-        ...r,
-        monthly_limit: Number(r.monthly_limit),
-        spent: Number(r.spent),
-        percentage: Number(r.monthly_limit) > 0 ? Math.round((Number(r.spent) / Number(r.monthly_limit)) * 100) : 0,
-      })),
+      budgets: rows.map((r) => {
+        const spent = r.parent_id
+          ? Number(r.direct_spent || 0)
+          : Number((Number(r.direct_spent || 0) + (childrenSpentByParent.get(r.category_id) || 0)).toFixed(2));
+        const limit = Number(r.monthly_limit || 0);
+        return {
+          category_id: r.category_id,
+          category_name: r.category_name,
+          parent_id: r.parent_id || null,
+          color: r.color,
+          monthly_limit: limit,
+          spent,
+          percentage: limit > 0 ? Math.round((spent / limit) * 100) : 0,
+        };
+      }),
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3139,23 +3353,28 @@ app.get('/api/digest/today', authenticate, async (req, res) => {
     const inThreeDays = addDays(today, 3);
     const inThirtyDays = addDays(today, 30);
 
-    const [bills] = await pool.query(
-      `SELECT title, amount, due_date, type FROM transactions
-       WHERE status = 'pending' AND due_date <= ? AND (visibility = 'family' OR owner_id = ?)
-       ORDER BY due_date ASC`,
-      [inThreeDays, req.userId]
-    );
+    const isTablet = req.userRole === 'tablet';
+    const [bills] = isTablet
+      ? [[]]
+      : await pool.query(
+          `SELECT title, amount, due_date, type FROM transactions
+           WHERE family_id = ? AND status = 'pending' AND due_date <= ? AND (visibility = 'family' OR owner_id = ?)
+           ORDER BY due_date ASC`,
+          [req.familyId, inThreeDays, req.userId]
+        );
     const [tasks] = await pool.query(
       `SELECT t.title, t.priority, t.due_date, u.name AS assignee_name
        FROM tasks t LEFT JOIN users u ON u.id = t.assigned_to
        WHERE t.status != 'done' AND (t.due_date IS NULL OR t.due_date <= ?)
+         AND (t.visibility = 'family' OR t.created_by = ? OR t.assigned_to = ?)
        ORDER BY t.due_date ASC LIMIT 10`,
-      [inThreeDays]
+      [inThreeDays, req.userId, req.userId]
     );
     const [events] = await pool.query(
       `SELECT title, start_at, location FROM calendar_events
-       WHERE DATE(start_at) = ? ORDER BY start_at ASC`,
-      [today]
+       WHERE DATE(start_at) = ? AND (visibility = 'family' OR owner_id = ?)
+       ORDER BY start_at ASC`,
+      [today, req.userId]
     );
     const [alertsMaint] = await pool.query(
       `SELECT asset_name, service_title, next_due_date FROM maintenance_items
@@ -3167,11 +3386,13 @@ app.get('/api/digest/today', authenticate, async (req, res) => {
        WHERE next_due_date IS NOT NULL AND next_due_date <= ?`,
       [inThirtyDays]
     );
-    const [alertsWarranty] = await pool.query(
-      `SELECT title, warranty_expiry FROM vault_documents
-       WHERE warranty_expiry IS NOT NULL AND warranty_expiry <= ?`,
-      [inThirtyDays]
-    );
+    const [alertsWarranty] = isTablet
+      ? [[]]
+      : await pool.query(
+          `SELECT title, warranty_expiry FROM vault_documents
+           WHERE warranty_expiry IS NOT NULL AND warranty_expiry <= ? AND (visibility = 'family' OR owner_id = ?)`,
+          [inThirtyDays, req.userId]
+        );
 
     res.json({
       date: today,
@@ -3963,29 +4184,39 @@ app.get('/api/search', authenticate, async (req, res) => {
     const like = `%${q}%`;
     const results = [];
 
-    const [txs] = await pool.query(
-      `SELECT id, title, amount, due_date, type FROM transactions WHERE title LIKE ? AND (visibility = 'family' OR owner_id = ?) LIMIT 5`,
-      [like, req.userId]
-    );
-    txs.forEach((r) => results.push({ id: r.id, type: 'Finanças', title: r.title, subtitle: `${r.due_date} • R$ ${Number(r.amount).toFixed(2)}`, path: '/financas' }));
+    const isTablet = req.userRole === 'tablet';
+
+    if (!isTablet) {
+      const [txs] = await pool.query(
+        `SELECT id, title, amount, due_date, type FROM transactions
+         WHERE family_id = ? AND title LIKE ? AND (visibility = 'family' OR owner_id = ?) LIMIT 5`,
+        [req.familyId, like, req.userId]
+      );
+      txs.forEach((r) => results.push({ id: r.id, type: 'Finanças', title: r.title, subtitle: `${r.due_date} • R$ ${Number(r.amount).toFixed(2)}`, path: '/financas' }));
+    }
 
     const [tasks] = await pool.query(
-      `SELECT id, title, category, due_date FROM tasks WHERE title LIKE ? LIMIT 5`,
-      [like]
+      `SELECT id, title, category, due_date FROM tasks
+       WHERE title LIKE ? AND (visibility = 'family' OR created_by = ? OR assigned_to = ?) LIMIT 5`,
+      [like, req.userId, req.userId]
     );
     tasks.forEach((r) => results.push({ id: r.id, type: 'Tarefa', title: r.title, subtitle: `${r.category}${r.due_date ? ` • ${r.due_date}` : ''}`, path: '/tarefas' }));
 
     const [events] = await pool.query(
-      `SELECT id, title, start_at FROM calendar_events WHERE title LIKE ? LIMIT 5`,
-      [like]
+      `SELECT id, title, start_at FROM calendar_events
+       WHERE title LIKE ? AND (visibility = 'family' OR owner_id = ?) LIMIT 5`,
+      [like, req.userId]
     );
     events.forEach((r) => results.push({ id: r.id, type: 'Agenda', title: r.title, subtitle: String(r.start_at).slice(0, 16), path: '/calendario' }));
 
-    const [docs] = await pool.query(
-      `SELECT id, title, category FROM vault_documents WHERE (title LIKE ? OR notes LIKE ?) AND (visibility = 'family' OR owner_id = ?) LIMIT 5`,
-      [like, like, req.userId]
-    );
-    docs.forEach((r) => results.push({ id: r.id, type: 'Cofre', title: r.title, subtitle: r.category, path: '/cofre' }));
+    if (!isTablet) {
+      const [docs] = await pool.query(
+        `SELECT id, title, category FROM vault_documents
+         WHERE (title LIKE ? OR notes LIKE ?) AND (visibility = 'family' OR owner_id = ?) LIMIT 5`,
+        [like, like, req.userId]
+      );
+      docs.forEach((r) => results.push({ id: r.id, type: 'Cofre', title: r.title, subtitle: r.category, path: '/cofre' }));
+    }
 
     const [contacts] = await pool.query(
       `SELECT id, name, phone, category FROM useful_contacts WHERE name LIKE ? OR category LIKE ? LIMIT 5`,
@@ -6053,15 +6284,35 @@ setInterval(async () => {
         [dow]
       ).catch(() => [[]]);
       const [billsToday] = await pool.query(
-        `SELECT title, amount FROM transactions WHERE type = 'expense' AND status = 'pending' AND due_date = ? LIMIT 5`,
+        `SELECT title, amount FROM transactions WHERE type = 'expense' AND visibility = 'family' AND status = 'pending' AND due_date = ? LIMIT 5`,
         [today]
       ).catch(() => [[]]);
       const [tasksOpen] = await pool.query(
-        `SELECT title FROM tasks WHERE status != 'done' AND (due_date IS NULL OR due_date <= ?) LIMIT 5`,
+        `SELECT title FROM tasks WHERE status != 'done' AND visibility = 'family' AND (due_date IS NULL OR due_date <= ?) LIMIT 5`,
         [today]
       ).catch(() => [[]]);
+      const [todayRoutines] = await pool.query(
+        `SELECT person_name, scheduled_time, title, days_of_week
+         FROM member_routines
+         WHERE is_active = 1 AND visibility = 'family'
+         ORDER BY CASE WHEN scheduled_time IS NULL OR scheduled_time = '' THEN 1 ELSE 0 END ASC, scheduled_time ASC
+         LIMIT 12`
+      ).catch(() => [[]]);
+      const routinesForDow = todayRoutines.filter((r) =>
+        String(r.days_of_week || '0,1,2,3,4,5,6')
+          .split(',')
+          .map((x) => Number(x.trim()))
+          .includes(dow)
+      );
 
       const lines = [`☀️ *Bom dia, ${cfg.family_name || 'Família'}!* (${today.split('-').reverse().join('/')})`, ''];
+      if (routinesForDow.length > 0) {
+        lines.push('⏰ *Rotinas de hoje:*');
+        routinesForDow.slice(0, 8).forEach((r) =>
+          lines.push(`• ${r.scheduled_time ? `${r.scheduled_time} ` : ''}${r.title} _(${String(r.person_name).split(' ')[0]})_`)
+        );
+        lines.push('');
+      }
       if (backpack.length > 0) {
         lines.push('🎒 *Escola / Mochila hoje:*');
         backpack.forEach((b) => lines.push(`• ${b.student_name}: ${b.subject}${b.bring_items ? ` _(levar: ${b.bring_items})_` : ''}`));
@@ -6104,6 +6355,37 @@ setInterval(async () => {
       ).catch(() => [[]]);
       if (expMeds.length > 0) {
         alertLines.push(`💊 *Farmacinha vencendo/vencida:* ${expMeds.map((m) => `${m.name} (${String(m.expiry_date).slice(0, 10).split('-').reverse().join('/')})`).join(', ')}`);
+      }
+      // Alerta de Teto Mensal (≥ 80% ou ≥ 100%, somando subcategorias nos Grupos Principais)
+      const currentMonth = today.slice(0, 7);
+      const [budgetCheckRows] = await pool.query(
+        `SELECT c.id, c.name, c.parent_id, COALESCE(b.monthly_limit, 0) AS monthly_limit,
+                COALESCE(SUM(CASE WHEN t.type = 'expense' AND t.status != 'cancelled' AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?) THEN t.amount ELSE 0 END), 0) AS direct_spent
+         FROM categories c
+         LEFT JOIN category_budgets b ON b.category_id = c.id
+         LEFT JOIN transactions t ON t.category_id = c.id
+         WHERE c.type = 'expense'
+         GROUP BY c.id, c.name, c.parent_id, b.monthly_limit`,
+        [currentMonth, currentMonth]
+      ).catch(() => [[]]);
+      const childSpent = new Map();
+      for (const r of budgetCheckRows) {
+        if (r.parent_id) {
+          childSpent.set(r.parent_id, (childSpent.get(r.parent_id) || 0) + Number(r.direct_spent || 0));
+        }
+      }
+      for (const r of budgetCheckRows) {
+        const limit = Number(r.monthly_limit || 0);
+        if (limit <= 0) continue;
+        const spent = r.parent_id
+          ? Number(r.direct_spent || 0)
+          : Number(r.direct_spent || 0) + (childSpent.get(r.id) || 0);
+        const pct = Math.round((spent / limit) * 100);
+        if (pct >= 100) {
+          alertLines.push(`🔴 *Teto estourado (${r.name}):* R$ ${spent.toFixed(2)} / R$ ${limit.toFixed(2)} (${pct}%)`);
+        } else if (pct >= 80) {
+          alertLines.push(`🟡 *Teto próximo do limite (${r.name}):* R$ ${spent.toFixed(2)} / R$ ${limit.toFixed(2)} (${pct}%)`);
+        }
       }
       if (alertLines.length > 0) {
         await whatsappBot.broadcastToFamily(`🔔 *Alertas CasaPlan:*\n\n${alertLines.join('\n')}`);
@@ -6825,6 +7107,834 @@ app.delete('/api/health/workouts/:id', authenticate, async (req, res) => {
   try {
     await pool.query(`DELETE FROM health_workouts WHERE id = ?`, [req.params.id]);
     res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// FASE 17: OPEN FINANCE BRASIL (MEU PLUGGY GRATUITO POR MEMBRO DA FAMÍLIA)
+// ==============================================================================
+
+async function pluggyAuthenticate(clientId, clientSecret) {
+  const resp = await fetch('https://api.pluggy.ai/auth', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientId: String(clientId).trim(), clientSecret: String(clientSecret).trim() }),
+  });
+  if (!resp.ok) {
+    const txt = await resp.text().catch(() => '');
+    throw new Error(`Falha na autenticação Pluggy (${resp.status}): verifique seu Client ID e Client Secret. ${txt.slice(0, 140)}`);
+  }
+  const data = await resp.json();
+  if (!data?.apiKey) throw new Error('A Pluggy não retornou uma chave apiKey válida.');
+  return data.apiKey;
+}
+
+async function pluggyGet(apiKey, endpointPath) {
+  const resp = await fetch(`https://api.pluggy.ai${endpointPath}`, {
+    headers: {
+      'X-API-KEY': apiKey,
+      'Content-Type': 'application/json',
+    },
+  });
+  if (!resp.ok) {
+    const txt = await resp.text().catch(() => '');
+    throw new Error(`Erro Pluggy (${resp.status}) em ${endpointPath}: ${txt.slice(0, 160)}`);
+  }
+  return resp.json();
+}
+
+function cleanBankDescription(raw) {
+  if (!raw) return 'Lançamento Bancário';
+  let s = String(raw)
+    .replace(/^(PAG\*|PG\s*\*|MP\s*\*|PIX\s+ENVIADO\s*-?\s*|PIX\s+RECEBIDO\s*-?\s*|COMPRA\s+NO\s+DEBITO\s*-?\s*|COMPRA\s+CARTAO\s*-?\s*|DEB\s+AUT\s*-?\s*)/i, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!s) s = String(raw).trim();
+  // Capitalização amigável se vier tudo em MAIÚSCULAS
+  if (s === s.toUpperCase() && s.length > 3) {
+    s = s
+      .toLowerCase()
+      .replace(/(^|\s)\S/g, (ch) => ch.toUpperCase());
+  }
+  return s.slice(0, 160);
+}
+
+function suggestCategoryId(description, type, categories) {
+  const text = String(description || '').toLowerCase();
+  const candidates = categories.filter((c) => c.type === type);
+  if (candidates.length === 0) return null;
+
+  const rules = [
+    { keys: ['mercado', 'supermercado', 'atacadao', 'assai', 'carrefour', 'pao de acucar', 'hortifruti', 'padaria', 'acougue', 'ifood', 'restaurante', 'lanchonete', 'cafe'], match: ['alimenta', 'mercado', 'supermercado', 'comida'] },
+    { keys: ['farmacia', 'drogaria', 'droga', 'raia', 'drogasil', 'pague menos', 'panvel', 'hospital', 'clinica', 'laboratorio', 'medico', 'dentista', 'unimed', 'amil', 'sulamerica'], match: ['saude', 'saúde', 'farmacia', 'medic'] },
+    { keys: ['uber', '99app', '99pop', 'posto', 'combustivel', 'shell', 'ipiranga', 'petrobras', 'estacionamento', 'pedagio', 'sem parar', 'veloe'], match: ['transporte', 'carro', 'combust', 'veicul'] },
+    { keys: ['energia', 'enel', 'cpfl', 'cemig', 'light', 'copel', 'agua', 'sabesp', 'sanepar', 'internet', 'vivo', 'claro', 'tim', 'oi', 'aluguel', 'condominio', 'gas'], match: ['moradia', 'casa', 'conta', 'resid'] },
+    { keys: ['escola', 'colegio', 'faculdade', 'curso', 'livraria', 'papelaria', 'mensalidade'], match: ['educa', 'escola'] },
+    { keys: ['netflix', 'spotify', 'disney', 'amazon prime', 'cinema', 'ingresso', 'viagem', 'hotel', 'airbnb'], match: ['lazer', 'assinatura', 'entreten'] },
+    { keys: ['salario', 'salário', 'pagamento', 'folha', 'prolabore', 'rendimento'], match: ['salario', 'salário', 'renda'] },
+  ];
+
+  for (const rule of rules) {
+    if (rule.keys.some((k) => text.includes(k))) {
+      const found = candidates.find((c) =>
+        rule.match.some((m) => String(c.name || '').toLowerCase().includes(m))
+      );
+      if (found) return found.id;
+    }
+  }
+  return null;
+}
+
+async function syncSingleConnection(connRow) {
+  const apiKey = await pluggyAuthenticate(connRow.client_id, connRow.client_secret);
+  const itemData = await pluggyGet(apiKey, `/items/${encodeURIComponent(connRow.item_id)}`);
+  const accountsRes = await pluggyGet(apiKey, `/accounts?itemId=${encodeURIComponent(connRow.item_id)}`);
+  const accounts = Array.isArray(accountsRes?.results) ? accountsRes.results : [];
+
+  const instName = itemData?.connector?.name || connRow.institution_name || 'Banco Conectado';
+  const instLogo = itemData?.connector?.imageUrl || connRow.institution_logo || null;
+  const status = itemData?.status || 'UPDATED';
+
+  await pool.query(
+    `UPDATE openfinance_connections
+     SET institution_name = ?, institution_logo = ?, status = ?, last_sync_at = NOW()
+     WHERE id = ?`,
+    [instName, instLogo, status, connRow.id]
+  );
+
+  for (const acc of accounts) {
+    const accType = acc.type === 'CREDIT' ? 'CREDIT' : 'BANK';
+    const balance = Number(acc.balance || 0);
+    const creditLimit = acc.creditData?.creditLimit != null ? Number(acc.creditData.creditLimit) : null;
+    const availLimit = acc.creditData?.availableCreditLimit != null ? Number(acc.creditData.availableCreditLimit) : null;
+
+    await pool.query(
+      `INSERT INTO openfinance_accounts
+        (id, family_id, connection_id, member_id, pluggy_account_id, account_type, subtype, name, number_mask, balance, credit_limit, available_credit_limit, currency_code, synced_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+       ON DUPLICATE KEY UPDATE
+        connection_id = VALUES(connection_id),
+        member_id = VALUES(member_id),
+        account_type = VALUES(account_type),
+        subtype = VALUES(subtype),
+        name = VALUES(name),
+        number_mask = VALUES(number_mask),
+        balance = VALUES(balance),
+        credit_limit = VALUES(credit_limit),
+        available_credit_limit = VALUES(available_credit_limit),
+        currency_code = VALUES(currency_code),
+        synced_at = NOW()`,
+      [
+        uuid(),
+        connRow.family_id || 'fam-default',
+        connRow.id,
+        connRow.member_id,
+        acc.id,
+        accType,
+        acc.subtype || null,
+        acc.name || acc.marketingName || (accType === 'CREDIT' ? 'Cartão de Crédito' : 'Conta Corrente'),
+        acc.number || null,
+        balance,
+        creditLimit,
+        availLimit,
+        acc.currencyCode || 'BRL',
+      ]
+    );
+  }
+
+  return { institution_name: instName, status, accounts_count: accounts.length };
+}
+
+app.get('/api/openfinance/overview', authenticate, async (req, res) => {
+  try {
+    const [members] = await pool.query(
+      `SELECT id, name, color, avatar_url, role FROM users WHERE family_id = ? AND is_active = 1 AND role != 'tablet' ORDER BY name ASC`,
+      [req.familyId]
+    );
+    const [creds] = await pool.query(
+      `SELECT id, member_id, provider, label, client_id, updated_at FROM openfinance_credentials WHERE family_id = ? ORDER BY created_at ASC`,
+      [req.familyId]
+    );
+    const [connections] = await pool.query(
+      `SELECT c.id, c.member_id, c.credential_id, c.item_id, c.institution_name, c.institution_logo, c.status, c.last_sync_at,
+              u.name AS member_name, u.color AS member_color
+       FROM openfinance_connections c
+       JOIN users u ON u.id = c.member_id
+       WHERE c.family_id = ?
+       ORDER BY u.name ASC, c.institution_name ASC`,
+      [req.familyId]
+    );
+    const [accounts] = await pool.query(
+      `SELECT a.*, c.institution_name, c.institution_logo, u.name AS member_name, u.color AS member_color
+       FROM openfinance_accounts a
+       JOIN openfinance_connections c ON c.id = a.connection_id
+       JOIN users u ON u.id = a.member_id
+       WHERE a.family_id = ?
+       ORDER BY u.name ASC, a.account_type ASC, a.name ASC`,
+      [req.familyId]
+    );
+
+    let totalBankBalance = 0;
+    let totalCreditBalance = 0;
+    const byMemberMap = new Map();
+    for (const m of members) {
+      byMemberMap.set(m.id, {
+        member_id: m.id,
+        name: m.name,
+        color: m.color,
+        bankBalance: 0,
+        creditBalance: 0,
+        accountsCount: 0,
+      });
+    }
+
+    for (const acc of accounts) {
+      const val = Number(acc.balance || 0);
+      const entry = byMemberMap.get(acc.member_id);
+      if (acc.account_type === 'CREDIT') {
+        totalCreditBalance += val;
+        if (entry) entry.creditBalance += val;
+      } else {
+        totalBankBalance += val;
+        if (entry) entry.bankBalance += val;
+      }
+      if (entry) entry.accountsCount += 1;
+    }
+
+    res.json({
+      members,
+      credentials: creds.map((cr) => ({
+        ...cr,
+        client_id_masked: cr.client_id.length > 8 ? `${cr.client_id.slice(0, 6)}•••${cr.client_id.slice(-4)}` : '••••',
+      })),
+      connections,
+      accounts,
+      totals: {
+        totalBankBalance: Number(totalBankBalance.toFixed(2)),
+        totalCreditBalance: Number(totalCreditBalance.toFixed(2)),
+        byMember: Array.from(byMemberMap.values()),
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/openfinance/credentials', authenticate, async (req, res) => {
+  try {
+    const { member_id, label, client_id, client_secret } = req.body;
+    const targetMemberId = member_id || req.userId;
+    if (!client_id || !client_secret) {
+      return res.status(400).json({ error: 'Client ID e Client Secret do Meu Pluggy são obrigatórios.' });
+    }
+
+    // Valida na Pluggy antes de gravar
+    await pluggyAuthenticate(client_id, client_secret);
+
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO openfinance_credentials (id, family_id, member_id, provider, label, client_id, client_secret)
+       VALUES (?, ?, ?, 'pluggy', ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         label = VALUES(label),
+         client_id = VALUES(client_id),
+         client_secret = VALUES(client_secret),
+         updated_at = NOW()`,
+      [id, req.familyId, targetMemberId, label?.trim() || 'Meu Pluggy', client_id.trim(), client_secret.trim()]
+    );
+
+    res.status(201).json({ ok: true, message: 'Credenciais Meu Pluggy validadas e salvas com sucesso!' });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/openfinance/credentials/:memberId', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM openfinance_credentials WHERE member_id = ? AND provider = 'pluggy'`, [req.params.memberId]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/openfinance/connections', authenticate, async (req, res) => {
+  try {
+    const { member_id, item_id } = req.body;
+    const targetMemberId = member_id || req.userId;
+    const cleanItemId = String(item_id || '').trim();
+    if (!cleanItemId) {
+      return res.status(400).json({ error: 'Informe o Item ID da conta bancária conectada no Meu Pluggy.' });
+    }
+
+    const [[cred]] = await pool.query(
+      `SELECT * FROM openfinance_credentials WHERE member_id = ? AND provider = 'pluggy'`,
+      [targetMemberId]
+    );
+    if (!cred) {
+      return res.status(400).json({ error: 'Configure primeiro o Client ID e Client Secret do Meu Pluggy para este membro.' });
+    }
+
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO openfinance_connections (id, family_id, member_id, credential_id, item_id, status)
+       VALUES (?, ?, ?, ?, ?, 'CONNECTING')
+       ON DUPLICATE KEY UPDATE credential_id = VALUES(credential_id)`,
+      [id, req.familyId, targetMemberId, cred.id, cleanItemId]
+    );
+
+    const [[connRow]] = await pool.query(
+      `SELECT c.*, cr.client_id, cr.client_secret
+       FROM openfinance_connections c
+       JOIN openfinance_credentials cr ON cr.id = c.credential_id
+       WHERE c.member_id = ? AND c.item_id = ?`,
+      [targetMemberId, cleanItemId]
+    );
+
+    const syncResult = await syncSingleConnection(connRow);
+    res.status(201).json({ ok: true, connection_id: connRow.id, ...syncResult });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/openfinance/connections/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM openfinance_connections WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/openfinance/sync', authenticate, async (req, res) => {
+  try {
+    const { connection_id, member_id } = req.body || {};
+    let sql = `SELECT c.*, cr.client_id, cr.client_secret
+               FROM openfinance_connections c
+               JOIN openfinance_credentials cr ON cr.id = c.credential_id`;
+    const params = [];
+    if (connection_id) {
+      sql += ` WHERE c.id = ?`;
+      params.push(connection_id);
+    } else if (member_id) {
+      sql += ` WHERE c.member_id = ?`;
+      params.push(member_id);
+    }
+
+    const [rows] = await pool.query(sql, params);
+    if (rows.length === 0) {
+      return res.status(400).json({ error: 'Nenhuma conexão bancária encontrada para sincronizar.' });
+    }
+
+    const results = [];
+    for (const row of rows) {
+      try {
+        const r = await syncSingleConnection(row);
+        results.push({ id: row.id, ok: true, ...r });
+      } catch (e) {
+        results.push({ id: row.id, ok: false, error: e.message });
+      }
+    }
+    res.json({ synced: results.filter((r) => r.ok).length, total: results.length, results });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/openfinance/accounts/:accountId/preview-transactions', authenticate, async (req, res) => {
+  try {
+    const month = String(req.query.month || new Date().toISOString().slice(0, 7)).slice(0, 7);
+    const [y, m] = month.split('-').map(Number);
+    const lastDay = new Date(y, m, 0).getDate();
+    const fromDate = `${month}-01`;
+    const toDate = `${month}-${String(lastDay).padStart(2, '0')}`;
+
+    const [[acc]] = await pool.query(
+      `SELECT a.*, c.institution_name, cr.client_id, cr.client_secret, u.name AS member_name
+       FROM openfinance_accounts a
+       JOIN openfinance_connections c ON c.id = a.connection_id
+       JOIN openfinance_credentials cr ON cr.id = c.credential_id
+       JOIN users u ON u.id = a.member_id
+       WHERE a.id = ?`,
+      [req.params.accountId]
+    );
+    if (!acc) return res.status(404).json({ error: 'Conta bancária não encontrada.' });
+
+    const apiKey = await pluggyAuthenticate(acc.client_id, acc.client_secret);
+    const txRes = await pluggyGet(
+      apiKey,
+      `/transactions?accountId=${encodeURIComponent(acc.pluggy_account_id)}&from=${fromDate}&to=${toDate}&pageSize=150`
+    );
+    const rawList = Array.isArray(txRes?.results) ? txRes.results : [];
+
+    const [existingRows] = await pool.query(
+      `SELECT external_id FROM transactions WHERE external_id IS NOT NULL`
+    );
+    const existingSet = new Set(existingRows.map((r) => r.external_id));
+
+    const [categories] = await pool.query(`SELECT id, name, type FROM categories ORDER BY name ASC`);
+
+    const preview = rawList.map((tx) => {
+      const extId = `pluggy:${tx.id}`;
+      const rawAmount = Number(tx.amount || 0);
+      // Na Pluggy: em conta BANK, débito vem negativo (ou type='DEBIT'); em CREDIT, despesa geralmente positiva com type='DEBIT'
+      const isExpense =
+        tx.type === 'DEBIT' ||
+        (acc.account_type === 'BANK' && rawAmount < 0) ||
+        (acc.account_type === 'CREDIT' && tx.type !== 'CREDIT' && rawAmount > 0);
+      const txType = isExpense ? 'expense' : 'income';
+      const absAmount = Number(Math.abs(rawAmount).toFixed(2));
+      const rawDesc = tx.description || tx.descriptionRaw || 'Lançamento Bancário';
+      const cleanTitle = cleanBankDescription(rawDesc);
+      const txDate = String(tx.date || fromDate).slice(0, 10);
+      const lowerRaw = String(rawDesc).toLowerCase();
+      const isInternalTransfer =
+        lowerRaw.includes('pagamento de fatura') ||
+        lowerRaw.includes('pagamento fatura') ||
+        lowerRaw.includes('pagto fatura') ||
+        lowerRaw.includes('pgto fatura') ||
+        lowerRaw.includes('fatura cartao') ||
+        lowerRaw.includes('fatura cartão') ||
+        lowerRaw.includes('mesma titularidade') ||
+        lowerRaw.includes('aplicacao rdb') ||
+        lowerRaw.includes('aplicação rdb') ||
+        lowerRaw.includes('resgate rdb') ||
+        lowerRaw.includes('aplicacao cdb') ||
+        lowerRaw.includes('aplicação cdb') ||
+        lowerRaw.includes('resgate cdb') ||
+        lowerRaw.includes('dinheiro guardado') ||
+        lowerRaw.includes('cofrinho');
+
+      return {
+        external_id: extId,
+        raw_description: rawDesc,
+        suggested_title: cleanTitle,
+        type: txType,
+        amount: absAmount,
+        due_date: txDate,
+        payment_method: acc.account_type === 'CREDIT' ? 'credito' : 'debito',
+        suggested_category_id: suggestCategoryId(rawDesc, txType, categories),
+        already_imported: existingSet.has(extId),
+        is_internal_transfer: isInternalTransfer,
+      };
+    });
+
+    res.json({
+      account: {
+        id: acc.id,
+        name: acc.name,
+        institution_name: acc.institution_name,
+        account_type: acc.account_type,
+        member_id: acc.member_id,
+        member_name: acc.member_name,
+      },
+      month,
+      transactions: preview,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/openfinance/import', authenticate, async (req, res) => {
+  try {
+    const { member_id, items } = req.body;
+    const ownerId = member_id || req.userId;
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Selecione ao menos um lançamento para importar.' });
+    }
+
+    const [activeUsers] = await pool.query(`SELECT id FROM users WHERE is_active = 1 AND role != 'tablet'`);
+    const allMemberIds = activeUsers.map((u) => u.id);
+
+    const [existingRows] = await pool.query(
+      `SELECT external_id FROM transactions WHERE external_id IS NOT NULL`
+    );
+    const existingSet = new Set(existingRows.map((r) => r.external_id));
+
+    let importedCount = 0;
+    let skippedCount = 0;
+
+    for (const item of items) {
+      const extId = item.external_id ? String(item.external_id).trim() : null;
+      if (extId && existingSet.has(extId)) {
+        skippedCount++;
+        continue;
+      }
+
+      const txType = item.type === 'income' ? 'income' : 'expense';
+      const amt = Number(item.amount || 0);
+      if (!item.title || amt <= 0 || !item.due_date) {
+        skippedCount++;
+        continue;
+      }
+
+      const id = uuid();
+      const splitType = txType === 'expense' ? (item.split_type || 'none') : 'none';
+      const visibility = item.visibility === 'private' ? 'private' : 'family';
+      const paymentMethod = item.payment_method || 'debito';
+      const noteParts = [];
+      if (item.raw_description && item.raw_description.trim() !== item.title.trim()) {
+        noteParts.push(`Original do banco: ${item.raw_description.trim()}`);
+      }
+      if (item.institution_name) {
+        noteParts.push(`Via Open Finance (${item.institution_name})`);
+      }
+
+      await pool.query(
+        `INSERT INTO transactions (
+          id, family_id, title, description, type, amount, category_id, due_date, paid_date, status,
+          payment_method, owner_id, paid_by_id, visibility, shared_with, split_type, external_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?, '[]', ?, ?)`,
+        [
+          id,
+          req.familyId,
+          String(item.title).trim().slice(0, 180),
+          noteParts.length > 0 ? noteParts.join(' • ') : null,
+          txType,
+          amt,
+          item.category_id || null,
+          String(item.due_date).slice(0, 10),
+          String(item.due_date).slice(0, 10),
+          paymentMethod,
+          ownerId,
+          ownerId,
+          visibility,
+          splitType,
+          extId,
+        ]
+      );
+
+      if (txType === 'expense' && splitType !== 'none') {
+        const splits = await computeSplits(amt, splitType, allMemberIds, []);
+        for (const s of splits) {
+          await pool.query(
+            `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount, is_settled)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [uuid(), id, s.member_id, s.share_percentage, s.share_amount, ownerId === s.member_id ? 1 : 0]
+          );
+        }
+      }
+
+      if (extId) existingSet.add(extId);
+      importedCount++;
+    }
+
+    res.status(201).json({ ok: true, imported: importedCount, skipped: skippedCount });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// FASE 19: ROTINAS & HÁBITOS POR MEMBRO DA FAMÍLIA (HORÁRIOS + CONSISTÊNCIA)
+// ==============================================================================
+
+function formatLocalIsoDate(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function parseIsoDateLocal(iso) {
+  const [y, m, d] = String(iso || '').slice(0, 10).split('-').map(Number);
+  return new Date(y || 2026, (m || 1) - 1, d || 1);
+}
+
+function shiftIsoDate(iso, deltaDays) {
+  const d = parseIsoDateLocal(iso);
+  d.setDate(d.getDate() + deltaDays);
+  return formatLocalIsoDate(d);
+}
+
+app.get('/api/routines', authenticate, async (req, res) => {
+  try {
+    const todayIso = formatLocalIsoDate(new Date());
+    const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || ''))
+      ? String(req.query.date)
+      : todayIso;
+    const personFilter = String(req.query.person || '').trim();
+
+    // Pessoas disponíveis na família: adultos ativos (sem tablet) + crianças de vaccine_profiles
+    const [adultRows] = await pool.query(
+      `SELECT id, name, color, relationship FROM users WHERE family_id = ? AND is_active = 1 AND role != 'tablet' ORDER BY name ASC`,
+      [req.familyId]
+    );
+    const [childRows] = await pool.query(
+      `SELECT id, name, avatar_color AS color FROM vaccine_profiles WHERE family_id = ? AND profile_type = 'child' ORDER BY name ASC`,
+      [req.familyId]
+    ).catch(() => [[]]);
+
+    const peopleMap = new Map();
+    for (const a of adultRows) {
+      peopleMap.set(a.name.trim().toLowerCase(), {
+        member_id: a.id,
+        name: a.name.trim(),
+        color: a.color || '#0d9488',
+        kind: 'adult',
+      });
+    }
+    for (const c of childRows) {
+      const key = String(c.name || '').trim().toLowerCase();
+      if (key && !peopleMap.has(key)) {
+        peopleMap.set(key, {
+          member_id: null,
+          name: c.name.trim(),
+          color: c.color || '#ec4899',
+          kind: 'child',
+        });
+      }
+    }
+
+    let routineSql = `SELECT * FROM member_routines WHERE family_id = ? AND is_active = 1 AND (visibility = 'family' OR member_id = ? OR created_by = ?)`;
+    const routineParams = [req.familyId, req.userId, req.userId];
+    if (personFilter) {
+      routineSql += ` AND LOWER(person_name) = LOWER(?)`;
+      routineParams.push(personFilter);
+    }
+    routineSql += ` ORDER BY CASE WHEN scheduled_time IS NULL OR scheduled_time = '' THEN 1 ELSE 0 END ASC, scheduled_time ASC, title ASC`;
+
+    const [routines] = await pool.query(routineSql, routineParams);
+
+    // Logs dos últimos 35 dias até targetDate (ou hoje, o que for maior)
+    const maxRefDate = targetDate > todayIso ? targetDate : todayIso;
+    const startWindow = shiftIsoDate(maxRefDate, -34);
+    const routineIds = routines.map((r) => r.id);
+
+    const logsByRoutine = new Map();
+    if (routineIds.length > 0) {
+      const placeholders = routineIds.map(() => '?').join(',');
+      const [logRows] = await pool.query(
+        `SELECT routine_id, DATE_FORMAT(log_date, '%Y-%m-%d') AS log_date
+         FROM member_routine_logs
+         WHERE routine_id IN (${placeholders}) AND log_date >= ?`,
+        [...routineIds, startWindow]
+      );
+      for (const l of logRows) {
+        if (!logsByRoutine.has(l.routine_id)) logsByRoutine.set(l.routine_id, new Set());
+        logsByRoutine.get(l.routine_id).add(l.log_date);
+      }
+    }
+
+    const targetDow = parseIsoDateLocal(targetDate).getDay();
+
+    let expectedOnTarget = 0;
+    let doneOnTarget = 0;
+    let sum7d = 0;
+    let count7d = 0;
+    let sum30d = 0;
+    let count30d = 0;
+    let bestStreak = 0;
+
+    const enriched = routines.map((r) => {
+      const daysSet = new Set(
+        String(r.days_of_week || '0,1,2,3,4,5,6')
+          .split(',')
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+      );
+      const doneDates = logsByRoutine.get(r.id) || new Set();
+      const expectedToday = daysSet.has(targetDow);
+      const doneToday = doneDates.has(targetDate);
+
+      if (expectedToday) {
+        expectedOnTarget++;
+        if (doneToday) doneOnTarget++;
+      }
+
+      // Últimos 7 dias (terminando em targetDate)
+      const last7Days = [];
+      let exp7 = 0;
+      let hit7 = 0;
+      for (let i = 6; i >= 0; i--) {
+        const dIso = shiftIsoDate(targetDate, -i);
+        const dow = parseIsoDateLocal(dIso).getDay();
+        const expected = daysSet.has(dow);
+        const done = doneDates.has(dIso);
+        if (expected) {
+          exp7++;
+          if (done) hit7++;
+        }
+        last7Days.push({ date: dIso, dow, expected, done });
+      }
+      const consistency7d = exp7 > 0 ? Math.round((hit7 / exp7) * 100) : 100;
+      if (exp7 > 0) {
+        sum7d += consistency7d;
+        count7d++;
+      }
+
+      // Últimos 30 dias (terminando em targetDate)
+      let exp30 = 0;
+      let hit30 = 0;
+      for (let i = 29; i >= 0; i--) {
+        const dIso = shiftIsoDate(targetDate, -i);
+        const dow = parseIsoDateLocal(dIso).getDay();
+        if (daysSet.has(dow)) {
+          exp30++;
+          if (doneDates.has(dIso)) hit30++;
+        }
+      }
+      const consistency30d = exp30 > 0 ? Math.round((hit30 / exp30) * 100) : 100;
+      if (exp30 > 0) {
+        sum30d += consistency30d;
+        count30d++;
+      }
+
+      // Sequência atual (streak): conta dias previstos consecutivos concluídos indo para trás a partir de targetDate
+      let streak = 0;
+      for (let i = 0; i < 35; i++) {
+        const dIso = shiftIsoDate(targetDate, -i);
+        const dow = parseIsoDateLocal(dIso).getDay();
+        if (!daysSet.has(dow)) continue;
+        if (doneDates.has(dIso)) {
+          streak++;
+        } else {
+          // Se for hoje (i === 0) e ainda não marcou, permite continuar contando a sequência até ontem
+          if (i === 0) continue;
+          break;
+        }
+      }
+      if (streak > bestStreak) bestStreak = streak;
+
+      return {
+        ...r,
+        expected_on_date: expectedToday,
+        done_on_date: doneToday,
+        current_streak: streak,
+        consistency_7d: consistency7d,
+        consistency_30d: consistency30d,
+        last_7_days: last7Days,
+      };
+    });
+
+    res.json({
+      date: targetDate,
+      today: todayIso,
+      people: Array.from(peopleMap.values()),
+      routines: enriched,
+      summary: {
+        expectedOnDate: expectedOnTarget,
+        doneOnDate: doneOnTarget,
+        todayPct: expectedOnTarget > 0 ? Math.round((doneOnTarget / expectedOnTarget) * 100) : 0,
+        avgConsistency7d: count7d > 0 ? Math.round(sum7d / count7d) : 0,
+        avgConsistency30d: count30d > 0 ? Math.round(sum30d / count30d) : 0,
+        bestStreak,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/routines', authenticate, async (req, res) => {
+  try {
+    const {
+      member_id = null,
+      person_name,
+      title,
+      scheduled_time = null,
+      category = 'Rotina',
+      days_of_week = '0,1,2,3,4,5,6',
+      color = '#0d9488',
+      visibility = 'family',
+    } = req.body;
+
+    if (!person_name || !title) {
+      return res.status(400).json({ error: 'Informe a pessoa e o título da rotina.' });
+    }
+
+    const cleanTime = scheduled_time && /^\d{2}:\d{2}$/.test(String(scheduled_time).trim())
+      ? String(scheduled_time).trim()
+      : null;
+    const safeVis = visibility === 'private' ? 'private' : 'family';
+
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO member_routines (id, family_id, member_id, person_name, title, scheduled_time, category, days_of_week, color, visibility, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        req.familyId,
+        member_id || null,
+        String(person_name).trim().slice(0, 100),
+        String(title).trim().slice(0, 160),
+        cleanTime,
+        String(category || 'Rotina').trim().slice(0, 50),
+        String(days_of_week || '0,1,2,3,4,5,6').trim().slice(0, 30),
+        color || '#0d9488',
+        safeVis,
+        req.userId,
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/routines/:id', authenticate, async (req, res) => {
+  try {
+    const { title, scheduled_time, category, days_of_week, color, visibility, person_name, member_id } = req.body;
+    const fields = [];
+    const params = [];
+    if (title !== undefined) { fields.push('title = ?'); params.push(String(title).trim().slice(0, 160)); }
+    if (scheduled_time !== undefined) {
+      const cleanTime = scheduled_time && /^\d{2}:\d{2}$/.test(String(scheduled_time).trim()) ? String(scheduled_time).trim() : null;
+      fields.push('scheduled_time = ?');
+      params.push(cleanTime);
+    }
+    if (category !== undefined) { fields.push('category = ?'); params.push(String(category).trim().slice(0, 50)); }
+    if (days_of_week !== undefined) { fields.push('days_of_week = ?'); params.push(String(days_of_week).trim().slice(0, 30)); }
+    if (color !== undefined) { fields.push('color = ?'); params.push(color); }
+    if (visibility !== undefined) { fields.push('visibility = ?'); params.push(visibility === 'private' ? 'private' : 'family'); }
+    if (person_name !== undefined) { fields.push('person_name = ?'); params.push(String(person_name).trim().slice(0, 100)); }
+    if (member_id !== undefined) { fields.push('member_id = ?'); params.push(member_id || null); }
+
+    if (fields.length > 0) {
+      params.push(req.params.id);
+      await pool.query(`UPDATE member_routines SET ${fields.join(', ')} WHERE id = ?`, params);
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/routines/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM member_routines WHERE id = ?`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/routines/:id/toggle', authenticate, async (req, res) => {
+  try {
+    const todayIso = formatLocalIsoDate(new Date());
+    const logDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body?.date || ''))
+      ? String(req.body.date)
+      : todayIso;
+
+    const [[existing]] = await pool.query(
+      `SELECT id FROM member_routine_logs WHERE routine_id = ? AND log_date = ?`,
+      [req.params.id, logDate]
+    );
+
+    if (existing) {
+      await pool.query(`DELETE FROM member_routine_logs WHERE id = ?`, [existing.id]);
+      return res.json({ done: false, date: logDate });
+    }
+
+    await pool.query(
+      `INSERT INTO member_routine_logs (id, routine_id, log_date, completed_by) VALUES (?, ?, ?, ?)`,
+      [uuid(), req.params.id, logDate, req.userId]
+    );
+    res.json({ done: true, date: logDate });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

@@ -17,6 +17,7 @@ import {
   Receipt,
 } from 'lucide-react';
 import { InsightsAndAnnualPanel, IrpfAndReimbursementsPanel } from '@/components/finance/FinancialIntelligenceExtras';
+import { FinanceCategoriesPanel } from '@/components/finance/FinanceCategoriesPanel';
 import {
   ResponsiveContainer,
   BarChart,
@@ -457,10 +458,12 @@ export default function PlanningPage() {
             )}
           </TabsContent>
 
-          {/* ABA 2: TETO DE GASTOS POR CATEGORIA */}
+          {/* ABA 2: TETO DE GASTOS & CENTRAL ÚNICA DE CATEGORIAS (100% sincronizada com /financas?tab=categorias) */}
           <TabsContent value="budgets" className="space-y-4">
-            <div className="flex items-center justify-between">
-              <p className="text-sm text-muted-foreground">Defina tetos mensais e receba alertas ao atingir 80% ou 100%.</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-muted-foreground">
+                Central unificada com <strong>Finanças → Categorias &amp; Tetos</strong>: gerencie grupos, subcategorias e limites mensais em um só lugar.
+              </p>
               <div className="flex items-center gap-1 bg-card border rounded-lg p-1">
                 <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setMonth(shiftMonth(month, -1))}><ChevronLeft className="w-4 h-4" /></Button>
                 <span className="text-xs font-semibold px-2 capitalize">{formatMonthLabel(month)}</span>
@@ -468,62 +471,7 @@ export default function PlanningPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {budgets.map((b) => {
-                const val = editingLimits[b.category_id] ?? String(b.monthly_limit || '');
-                const isOver = b.monthly_limit > 0 && b.percentage >= 100;
-                const isWarn = b.monthly_limit > 0 && b.percentage >= 80 && b.percentage < 100;
-                return (
-                  <Card key={b.category_id} className={isOver ? 'border-rose-500/50' : isWarn ? 'border-amber-500/50' : ''}>
-                    <CardContent className="p-4 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="w-3 h-3 rounded-full" style={{ backgroundColor: b.color }} />
-                          <span className="font-semibold text-sm">{b.category_name}</span>
-                        </div>
-                        {isOver ? (
-                          <Badge variant="destructive" className="text-[10px] gap-1"><AlertTriangle className="w-3 h-3" /> Estourado ({b.percentage}%)</Badge>
-                        ) : isWarn ? (
-                          <Badge className="bg-amber-500 text-white text-[10px]">Atenção ({b.percentage}%)</Badge>
-                        ) : b.monthly_limit > 0 ? (
-                          <Badge variant="outline" className="text-[10px] text-emerald-600"><CheckCircle2 className="w-3 h-3 mr-1" /> {b.percentage}%</Badge>
-                        ) : null}
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs text-muted-foreground whitespace-nowrap">Teto R$:</span>
-                        <Input
-                          type="number"
-                          step="10"
-                          value={val}
-                          onChange={(e) => setEditingLimits((p) => ({ ...p, [b.category_id]: e.target.value }))}
-                          className="h-8 text-xs"
-                          placeholder="Sem limite"
-                        />
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-8 text-xs"
-                          onClick={() => saveBudgetMutation.mutate({ categoryId: b.category_id, limit: Number(val || 0) })}
-                        >
-                          Salvar
-                        </Button>
-                      </div>
-
-                      {b.monthly_limit > 0 && (
-                        <div className="space-y-1">
-                          <Progress value={Math.min(100, b.percentage)} className="h-2" />
-                          <div className="flex justify-between text-[11px] text-muted-foreground">
-                            <span>Gasto: {formatCurrency(b.spent)}</span>
-                            <span>Restante: {formatCurrency(Math.max(0, b.monthly_limit - b.spent))}</span>
-                          </div>
-                        </div>
-                      )}
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </div>
+            <FinanceCategoriesPanel month={month} lens="family" lensLabel="Família Unificada" />
           </TabsContent>
 
           {/* ABA 3: RADAR DE ASSINATURAS & CUSTO FIXO */}
