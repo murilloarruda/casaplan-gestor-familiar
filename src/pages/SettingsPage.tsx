@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Save, Tag, Copy, RefreshCw, CalendarCheck2, Download, Upload, Lock, BellRing, HardDrive, ArrowRight } from 'lucide-react';
 import { Switch } from '@/components/ui/switch';
 import { api, Category, getAuthToken } from '@/lib/api';
+import { getLocalTodayISO } from '@/lib/format';
 import { lockParentalPin } from '@/components/PinGuard';
 import { useAuth } from '@/hooks/useAuth';
 import { useAppSidebar } from '@/contexts/SidebarContext';
@@ -43,8 +44,6 @@ export default function SettingsPage({ embedded = false }: { embedded?: boolean 
     proactive_alerts_enabled: '1',
     auto_backup_enabled: '1',
   });
-
-  const [newCat, setNewCat] = useState({ name: '', type: 'expense' as 'expense' | 'income', color: '#0f766e' });
 
   const { data: settingsData } = useQuery({
     queryKey: ['settings'],
@@ -150,7 +149,7 @@ export default function SettingsPage({ embedded = false }: { embedded?: boolean 
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `casaplan-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `casaplan-backup-${getLocalTodayISO()}.json`;
       a.click();
       URL.revokeObjectURL(url);
       toast.success('Backup completo baixado com sucesso!');
@@ -178,29 +177,14 @@ export default function SettingsPage({ embedded = false }: { embedded?: boolean 
     mutationFn: (extra?: any) => api.put('/api/settings', { ...familyForm, ...extra }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['settings'] });
+      queryClient.invalidateQueries({ queryKey: ['weather'] });
+      queryClient.invalidateQueries({ queryKey: ['finance-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['finance-family-rule'] });
       queryClient.invalidateQueries({ queryKey: ['google-calendar-status'] });
       refreshUser();
       toast.success('Configurações da família salvas!');
     },
     onError: (err: any) => toast.error(err.message),
-  });
-
-  const addCategoryMutation = useMutation({
-    mutationFn: () => api.post('/api/categories', newCat),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['categories'] });
-      setNewCat({ name: '', type: 'expense', color: '#0f766e' });
-      toast.success('Categoria criada!');
-    },
-    onError: (err: any) => toast.error(err.message),
-  });
-
-  const deleteCategoryMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/api/categories/${id}`),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['categories'] });
-      toast.success('Categoria removida.');
-    },
   });
 
   return (

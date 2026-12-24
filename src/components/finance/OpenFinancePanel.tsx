@@ -20,6 +20,7 @@ import {
 import { api, Category } from '@/lib/api';
 import { formatCurrency, formatDateBR, formatMonthLabel } from '@/lib/format';
 import { toast } from 'sonner';
+import { useConfirm } from '@/components/ConfirmDialog';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -106,6 +107,7 @@ export function OpenFinancePanel({
   defaultSplitMode?: 'proportional' | 'equal' | 'none';
 }) {
   const queryClient = useQueryClient();
+  const confirmDialog = useConfirm();
   const [showGuide, setShowGuide] = useState(false);
 
   // Modal de Credenciais Meu Pluggy (por membro)
@@ -529,7 +531,16 @@ export function OpenFinancePanel({
                                 variant="ghost"
                                 className="h-7 w-7 text-destructive"
                                 title="Desvincular banco"
-                                onClick={() => deleteConnMutation.mutate(conn.id)}
+                                aria-label={`Desvincular banco ${conn.institution_name}`}
+                                onClick={async () => {
+                                  const ok = await confirmDialog({
+                                    title: `Desvincular "${conn.institution_name}"?`,
+                                    description: 'As contas vinculadas sairão do painel do Open Finance (seus lançamentos já importados continuam intactos).',
+                                    confirmText: 'Desvincular',
+                                    variant: 'destructive',
+                                  });
+                                  if (ok) deleteConnMutation.mutate(conn.id);
+                                }}
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </Button>
@@ -695,7 +706,14 @@ export function OpenFinancePanel({
 
       {/* ==================== MODAL 3: REVISÃO DE TRANSAÇÕES ANTES DE IMPORTAR ==================== */}
       <Dialog open={Boolean(reviewAccount)} onOpenChange={(o) => !o && setReviewAccount(null)}>
-        <DialogContent className="max-w-4xl max-h-[90vh] flex flex-col p-4 sm:p-6">
+        <DialogContent
+          className="max-w-4xl max-h-[90vh] flex flex-col p-4 sm:p-6"
+          onPointerDownOutside={(e) => {
+            if (reviewItems.some((it) => it.selected && !it.already_imported)) {
+              e.preventDefault();
+            }
+          }}
+        >
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-base sm:text-lg">
               <FileSearch className="w-5 h-5 text-teal-600" />

@@ -13,7 +13,7 @@ import {
   Save,
 } from 'lucide-react';
 import { api, Category, CreditCard, Member, Project, Transaction } from '@/lib/api';
-import { formatCurrency, formatDateBR, formatMonthLabel, getCurrentMonth, shiftMonth } from '@/lib/format';
+import { formatCurrency, formatDateBR, formatMonthLabel, getCurrentMonth, getLocalTodayISO, shiftMonth } from '@/lib/format';
 import { getMemberEffectiveAmount, type FinanceLens } from '@/lib/family-finance';
 import { useAuth } from '@/hooks/useAuth';
 import { toast } from 'sonner';
@@ -74,7 +74,7 @@ export default function CardsPage({
   const emptyTxForm = () => ({
     title: '',
     amount: '',
-    due_date: new Date().toISOString().slice(0, 10),
+    due_date: getLocalTodayISO(),
     category_id: '',
     project_id: '',
     owner_id: user?.id || '',

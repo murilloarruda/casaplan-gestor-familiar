@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { UserPlus, Pencil, Trash2, Shield, Wallet, Mail, Tablet, KeyRound, Copy, ShieldCheck, Loader2 } from 'lucide-react';
+import { UserPlus, Pencil, Trash2, Shield, Wallet, Mail, Tablet, KeyRound, Copy, ShieldCheck, Loader2, Check } from 'lucide-react';
 import { api, Member } from '@/lib/api';
 import { formatCurrency, getInitials } from '@/lib/format';
 import { useAuth } from '@/hooks/useAuth';
@@ -10,6 +10,7 @@ import { useConfirm } from '@/components/ConfirmDialog';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { CurrencyInput } from '@/components/ui/currency-input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -270,7 +271,7 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
                             size="icon"
                             className="h-8 w-8 text-destructive"
                             onClick={async () => {
-                              if (await confirmDialog({ title: `Remover ${m.name} da família?`, description: 'O acesso deste membro será removido.', confirmText: 'Remover' })) {
+                              if (await confirmDialog({ title: `Remover ${m.name} da família?`, description: 'O acesso deste membro será removido.', confirmText: 'Remover', variant: 'destructive' })) {
                                 deleteMutation.mutate(m.id);
                               }
                             }}
@@ -366,13 +367,11 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
 
             {form.role !== 'tablet' && (
               <div className="space-y-1.5">
-                <Label>Salário / Renda Mensal Base (R$)</Label>
-                <Input
-                  type="number"
-                  step="0.01"
-                  min="0"
+                <Label htmlFor="member-income">Salário / Renda Mensal Base (R$)</Label>
+                <CurrencyInput
+                  id="member-income"
                   value={form.monthly_income}
-                  onChange={(e) => setForm({ ...form, monthly_income: e.target.value })}
+                  onValueChange={(v) => setForm({ ...form, monthly_income: v })}
                   placeholder="0,00"
                 />
               </div>
@@ -385,10 +384,14 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
                   <button
                     key={c}
                     type="button"
+                    aria-label={`Cor ${c}`}
+                    aria-pressed={form.color === c}
                     onClick={() => setForm({ ...form, color: c })}
-                    className={`w-7 h-7 rounded-full border-2 transition-transform ${form.color === c ? 'border-foreground scale-110' : 'border-transparent'}`}
+                    className={`w-7 h-7 rounded-full border-2 flex items-center justify-center transition-transform ${form.color === c ? 'border-foreground scale-110' : 'border-transparent'}`}
                     style={{ backgroundColor: c }}
-                  />
+                  >
+                    {form.color === c && <Check className="w-3.5 h-3.5 text-white drop-shadow" />}
+                  </button>
                 ))}
               </div>
             </div>

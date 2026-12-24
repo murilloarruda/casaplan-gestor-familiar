@@ -16,6 +16,8 @@ import {
   ArrowRight,
   CheckCircle2,
   Landmark,
+  TrendingUp,
+  TrendingDown,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatCurrency, formatMonthLabel, getCurrentMonth, getInitials, shiftMonth } from '@/lib/format';
@@ -46,6 +48,7 @@ export default function FinanceHubPage() {
 
   const [month, setMonth] = useState(getCurrentMonth());
   const [lens, setLens] = useState<FinanceLens>('family');
+  const [openSignal, setOpenSignal] = useState<{ type: 'expense' | 'income'; nonce: number } | null>(null);
 
   const { data: summary } = useQuery({
     queryKey: ['finance-summary', month],
@@ -70,352 +73,466 @@ export default function FinanceHubPage() {
       ? totals.totalIncome
       : totals.effectiveFamilyIncome
     : 0;
-  const familyCommitmentPct =
-    effectiveFamilyIncome > 0 && totals
-      ? Math.round((totals.totalExpenses / effectiveFamilyIncome) * 100)
-      : 0;
+
+  // Dados calculados para o Card Hero "Termômetro do Mês" conforme a lente ativa
+  const heroData = (() => {
+    if (activeMember) {
+      const inc = activeMember.effective_income;
+      const sharedAmt = activeMember.shared_fair_share;
+      const personalAmt = activeMember.personal_expenses;
+      const totalOut = sharedAmt + personalAmt;
+      const commitPct = inc > 0 ? Math.round((totalOut / inc) * 100) : 0;
+      const denom = Math.max(inc, totalOut, 1);
+      return {
+        heroTitle: `Sobra Livre de ${activeMember.name.split(' ')[0]}`,
+        heroValue: activeMember.free_balance,
+        heroPositive: activeMember.free_balance >= 0,
+        commitPct,
+        subtitle: inc > 0
+          ? `${commitPct}% da renda comprometida (${activeMember.income_share_pct}% da renda da casa)`
+          : 'Cadastre a renda do membro para acompanhar o comprometimento',
+        metrics: [
+          {
+            label: activeMember.using_base_income ? 'Renda Base' : 'Entradas',
+            value: inc,
+            tone: 'emerald' as const,
+            hint: activeMember.using_base_income ? 'Salário cadastrado' : `Recebido: ${formatCurrency(activeMember.income_received)}`,
+          },
+          {
+            label: 'Parte na Casa',
+            value: sharedAmt,
+            tone: 'indigo' as const,
+            hint: `A vencer: ${formatCurrency(activeMember.shared_pending_share)}`,
+          },
+          {
+            label: 'Gastos Pessoais',
+            value: personalAmt,
+            tone: 'rose' as const,
+            hint: `A pagar: ${formatCurrency(activeMember.personal_pending)}`,
+          },
+        ],
+        segments: [
+          { label: 'Casa', value: sharedAmt, pct: Math.min(100, (sharedAmt / denom) * 100), color: 'bg-indigo-500' },
+          { label: 'Individual', value: personalAmt, pct: Math.min(100, (personalAmt / denom) * 100), color: 'bg-rose-500' },
+          {
+            label: 'Livre',
+            value: Math.max(0, activeMember.free_balance),
+            pct: Math.max(0, (Math.max(0, activeMember.free_balance) / denom) * 100),
+            color: 'bg-emerald-500',
+          },
+        ],
+      };
+    }
+
+    if (lens === 'shared' && totals) {
+      const totalShared = totals.sharedExpenses;
+      const paidShared = totals.sharedPaidExpenses;
+      const pendingShared = totals.sharedPendingExpenses;
+      const paidPct = totalShared > 0 ? Math.round((paidShared / totalShared) * 100) : 100;
+      const denom = Math.max(totalShared, 1);
+      return {
+        heroTitle: 'Custo Coletivo da Casa',
+        heroValue: totalShared,
+        heroPositive: true,
+        commitPct: paidPct,
+        subtitle: `Regra padrão: ${defaultSplitMode === 'proportional' ? 'Proporcional à renda' : 'Igualitário 50/50'} • ${paidPct}% já pago`,
+        metrics: [
+          {
+            label: 'Já Pago',
+            value: paidShared,
+            tone: 'emerald' as const,
+            hint: `${paidPct}% quitado no mês`,
+          },
+          {
+            label: 'Falta Pagar',
+            value: pendingShared,
+            tone: 'rose' as const,
+            hint: 'Contas coletivas em aberto',
+          },
+          ...memberBalances.slice(0, 1).map((m) => ({
+            label: `Cota ${m.name.split(' ')[0]}`,
+            value: m.shared_fair_share,
+            tone: 'indigo' as const,
+            hint: memberBalances.length > 1
+              ? `${memberBalances[1].name.split(' ')[0]}: ${formatCurrency(memberBalances[1].shared_fair_share)}`
+              : 'Divisão justa',
+          })),
+        ],
+        segments: [
+          { label: 'Já Pago', value: paidShared, pct: (paidShared / denom) * 100, color: 'bg-emerald-500' },
+          { label: 'A Pagar', value: pendingShared, pct: (pendingShared / denom) * 100, color: 'bg-amber-500' },
+        ],
+      };
+    }
+
+    if (totals) {
+      const inc = effectiveFamilyIncome;
+      const sharedAmt = totals.sharedExpenses;
+      const personalAmt = totals.personalExpenses;
+      const commitPct = inc > 0 ? Math.round((totals.totalExpenses / inc) * 100) : 0;
+      const denom = Math.max(inc, totals.totalExpenses, 1);
+      return {
+        heroTitle: 'Saldo Projetado do Mês',
+        heroValue: totals.projectedBalance,
+        heroPositive: totals.projectedBalance >= 0,
+        commitPct,
+        subtitle: inc > 0
+          ? `${commitPct}% da renda comprometida • Falta pagar ${formatCurrency(totals.pendingExpenses)}`
+          : 'Cadastre proventos ou renda base para ver o termômetro',
+        metrics: [
+          {
+            label: 'Renda Familiar',
+            value: inc,
+            tone: 'emerald' as const,
+            hint: totals.usingBaseIncomeFallback ? 'Salários base' : `Entrou: ${formatCurrency(totals.receivedIncome)}`,
+          },
+          {
+            label: 'Contas da Casa',
+            value: sharedAmt,
+            tone: 'indigo' as const,
+            hint: `Individuais: ${formatCurrency(personalAmt)}`,
+          },
+          {
+            label: 'Total Despesas',
+            value: totals.totalExpenses,
+            tone: 'rose' as const,
+            hint: totals.overdueExpenses > 0
+              ? `${formatCurrency(totals.overdueExpenses)} em atraso`
+              : `A pagar: ${formatCurrency(totals.pendingExpenses)}`,
+            alert: totals.overdueExpenses > 0,
+          },
+        ],
+        segments: [
+          { label: 'Casa', value: sharedAmt, pct: Math.min(100, (sharedAmt / denom) * 100), color: 'bg-indigo-500' },
+          { label: 'Individual', value: personalAmt, pct: Math.min(100, (personalAmt / denom) * 100), color: 'bg-rose-500' },
+          {
+            label: 'Livre',
+            value: Math.max(0, totals.projectedBalance),
+            pct: Math.max(0, (Math.max(0, totals.projectedBalance) / denom) * 100),
+            color: 'bg-emerald-500',
+          },
+        ],
+      };
+    }
+    return null;
+  })();
+
+  const triggerNewTransaction = (type: 'expense' | 'income') => {
+    const targetTab = type === 'income' ? 'proventos' : 'contas';
+    if (activeTab !== targetTab) {
+      setSearchParams({ tab: targetTab }, { replace: true });
+    }
+    setOpenSignal({ type, nonce: Date.now() });
+  };
 
   return (
     <div className="min-h-screen pb-8">
       <PageHeader
-        title="Finanças da Família"
-        subtitle="Equilíbrio mensal, visão unificada ou por membro, faturas agrupadas, divisão justa e tetos por categoria"
+        title="Finanças"
+        subtitle="Visão clara do mês, contas por prioridade e equilíbrio da família"
         actions={
-          <div className="flex flex-wrap items-center gap-1.5">
-            {/* SELETOR ÚNICO DE MÊS PARA TODO O HUB */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Seletor de Mês compacto */}
             <div className="flex items-center gap-0.5 bg-muted/70 border rounded-xl p-0.5">
-              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setMonth(shiftMonth(month, -1))}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8"
+                aria-label="Mês anterior"
+                onClick={() => setMonth(shiftMonth(month, -1))}
+              >
                 <ChevronLeft className="w-4 h-4" />
               </Button>
               <button
                 type="button"
                 onClick={() => setMonth(getCurrentMonth())}
                 title="Voltar ao mês atual"
-                className="text-xs font-extrabold px-2 capitalize min-w-[118px] text-center cursor-pointer hover:text-teal-600 transition-colors"
+                className="text-xs font-extrabold px-2 capitalize min-w-[116px] text-center cursor-pointer hover:text-teal-600 transition-colors"
               >
                 {formatMonthLabel(month)}
               </button>
-              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setMonth(shiftMonth(month, 1))}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8"
+                aria-label="Próximo mês"
+                onClick={() => setMonth(shiftMonth(month, 1))}
+              >
                 <ChevronRight className="w-4 h-4" />
               </Button>
             </div>
+
+            {/* CTAs Primários sempre acessíveis no topo */}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => triggerNewTransaction('income')}
+              className="h-9 gap-1.5 text-xs font-bold border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+            >
+              <ArrowUpCircle className="w-4 h-4" />
+              <span className="hidden sm:inline">Provento</span>
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => triggerNewTransaction('expense')}
+              className="h-9 bg-teal-600 hover:bg-teal-700 text-white gap-1.5 text-xs font-bold shadow-xs"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Novo Gasto</span>
+            </Button>
           </div>
         }
       />
 
       <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-5">
-        {/* ==================== SELETOR DE LENTE FAMILIAR (UNIFICADA vs. COMPARTILHADAS vs. INDIVIDUAL) ==================== */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-          <button
-            type="button"
-            onClick={() => setLens('family')}
-            className={cn(
-              'flex items-center gap-2 px-3.5 py-2 rounded-2xl border text-xs font-extrabold transition-all shrink-0 cursor-pointer',
-              lens === 'family'
-                ? 'bg-teal-600 text-white border-teal-700 shadow-sm'
-                : 'bg-card hover:bg-muted border-border text-foreground'
-            )}
-          >
-            <Home className="w-4 h-4" />
-            <span>Família Unificada</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setLens('shared')}
-            className={cn(
-              'flex items-center gap-2 px-3.5 py-2 rounded-2xl border text-xs font-extrabold transition-all shrink-0 cursor-pointer',
-              lens === 'shared'
-                ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
-                : 'bg-card hover:bg-muted border-border text-foreground'
-            )}
-          >
-            <Handshake className="w-4 h-4" />
-            <span>Só Contas da Casa</span>
-          </button>
-
-          <div className="h-6 w-px bg-border mx-0.5 shrink-0" />
-
-          {memberBalances.map((m) => {
-            const selected = lens === m.member_id;
-            return (
-              <button
-                key={m.member_id}
-                type="button"
-                onClick={() => setLens(m.member_id)}
-                className={cn(
-                  'flex items-center gap-2 pl-2 pr-3.5 py-1.5 rounded-2xl border transition-all shrink-0 cursor-pointer',
-                  selected
-                    ? 'bg-card border-teal-500 border-b-[3px] shadow-sm ring-1 ring-teal-500/25'
-                    : 'bg-card/70 hover:bg-card border-border/80 opacity-85 hover:opacity-100'
-                )}
-              >
-                <div
-                  className="w-7 h-7 rounded-xl flex items-center justify-center text-white text-[10px] font-black shrink-0"
-                  style={{ backgroundColor: m.color || '#0d9488' }}
+        {/* ==================== CARD HERO UNIFICADO: LENTE + TERMÔMETRO DO MÊS ==================== */}
+        <Card className="overflow-hidden border-border/80 shadow-sm">
+          <CardContent className="p-4 sm:p-5 space-y-4">
+            {/* Linha superior do Hero: Seletor de Lente + Status de Acerto Pix */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-border/60">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                <button
+                  type="button"
+                  onClick={() => setLens('family')}
+                  className={cn(
+                    'touch-compact flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer border',
+                    lens === 'family'
+                      ? 'bg-teal-600 text-white border-teal-700 shadow-2xs'
+                      : 'bg-muted/40 hover:bg-muted border-transparent text-muted-foreground hover:text-foreground'
+                  )}
                 >
-                  {getInitials(m.name)}
-                </div>
-                <div className="text-left leading-tight">
-                  <p className="text-xs font-extrabold text-foreground truncate max-w-[110px]">{m.name}</p>
-                  <p className="text-[10px] text-muted-foreground tabular-nums">
-                    Sobra {formatCurrency(m.free_balance)}
-                  </p>
-                </div>
-              </button>
-            );
-          })}
-        </div>
+                  <Home className="w-3.5 h-3.5" />
+                  <span>Família</span>
+                </button>
 
-        {/* ==================== PAINEL EXECUTIVO DINÂMICO CONFORME A LENTE ==================== */}
-        {activeMember ? (
-          /* LENTE INDIVIDUAL DO MEMBRO */
-          <div className="space-y-3">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <Card className="border-b-[3px] border-b-emerald-600/45">
-                <CardContent className="p-4">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                    Renda de {activeMember.name.split(' ')[0]}
-                  </p>
-                  <p className="text-xl sm:text-2xl font-black tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
-                    {formatCurrency(activeMember.effective_income)}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground mt-0.5">
-                    {activeMember.using_base_income
-                      ? `Salário base • ${activeMember.income_share_pct}% da casa`
-                      : `Recebido: ${formatCurrency(activeMember.income_received)} • ${activeMember.income_share_pct}% da casa`}
-                  </p>
-                </CardContent>
-              </Card>
+                <button
+                  type="button"
+                  onClick={() => setLens('shared')}
+                  className={cn(
+                    'touch-compact flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer border',
+                    lens === 'shared'
+                      ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
+                      : 'bg-muted/40 hover:bg-muted border-transparent text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  <Handshake className="w-3.5 h-3.5" />
+                  <span>Só da Casa</span>
+                </button>
 
-              <Card className="border-b-[3px] border-b-indigo-600/45">
-                <CardContent className="p-4">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                    Parte nas Contas da Casa
-                  </p>
-                  <p className="text-xl sm:text-2xl font-black tabular-nums text-indigo-700 dark:text-indigo-300 mt-0.5">
-                    {formatCurrency(activeMember.shared_fair_share)}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground mt-0.5">
-                    A vencer: {formatCurrency(activeMember.shared_pending_share)}
-                  </p>
-                </CardContent>
-              </Card>
+                {memberBalances.length > 0 && <div className="h-5 w-px bg-border mx-0.5 shrink-0" />}
 
-              <Card className="border-b-[3px] border-b-rose-600/45">
-                <CardContent className="p-4">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                    Gastos Individuais
-                  </p>
-                  <p className="text-xl sm:text-2xl font-black tabular-nums text-rose-600 dark:text-rose-400 mt-0.5">
-                    {formatCurrency(activeMember.personal_expenses)}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground mt-0.5">
-                    A pagar: {formatCurrency(activeMember.personal_pending)}
-                  </p>
-                </CardContent>
-              </Card>
-
-              <Card className="border-b-[3px] border-b-teal-600/45">
-                <CardContent className="p-4">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                    Sobra Livre Pessoal
-                  </p>
-                  <p
-                    className={cn(
-                      'text-xl sm:text-2xl font-black tabular-nums mt-0.5',
-                      activeMember.free_balance >= 0 ? 'text-teal-700 dark:text-teal-300' : 'text-rose-600'
-                    )}
-                  >
-                    {formatCurrency(activeMember.free_balance)}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground mt-0.5">
-                    {activeMember.effective_income > 0
-                      ? `${Math.round((activeMember.total_responsibility / activeMember.effective_income) * 100)}% da renda comprometida`
-                      : 'Cadastre a renda p/ ver %'}
-                  </p>
-                </CardContent>
-              </Card>
-            </div>
-          </div>
-        ) : lens === 'shared' && totals ? (
-          /* LENTE SÓ CONTAS COMPARTILHADAS DA CASA */
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <Card className="border-b-[3px] border-b-indigo-600/45">
-              <CardContent className="p-4">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                  Custo Total Coletivo da Casa
-                </p>
-                <p className="text-2xl font-black tabular-nums text-indigo-700 dark:text-indigo-300 mt-0.5">
-                  {formatCurrency(totals.sharedExpenses)}
-                </p>
-                <p className="text-[11px] text-muted-foreground mt-0.5">
-                  Regra padrão: {defaultSplitMode === 'proportional' ? 'Proporcional à renda' : 'Igualitário 50/50'}
-                </p>
-              </CardContent>
-            </Card>
-            <Card className="border-b-[3px] border-b-emerald-600/45">
-              <CardContent className="p-4">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Já Pago da Casa</p>
-                <p className="text-2xl font-black tabular-nums text-emerald-600 mt-0.5">
-                  {formatCurrency(totals.sharedPaidExpenses)}
-                </p>
-                <p className="text-[11px] text-muted-foreground mt-0.5">
-                  Falta pagar: {formatCurrency(totals.sharedPendingExpenses)}
-                </p>
-              </CardContent>
-            </Card>
-            <Card className="border-b-[3px] border-b-teal-600/45">
-              <CardContent className="p-4 space-y-1">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                  Divisão Justa por Membro
-                </p>
-                <div className="flex flex-wrap gap-1.5 pt-0.5">
-                  {memberBalances.map((m) => (
-                    <Badge key={m.member_id} variant="secondary" className="text-xs font-bold tabular-nums">
-                      {m.name.split(' ')[0]}: {formatCurrency(m.shared_fair_share)}
-                    </Badge>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        ) : totals ? (
-          /* LENTE FAMÍLIA UNIFICADA */
-          <div className="space-y-3">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <Card className="border-b-[3px] border-b-emerald-600/45">
-                <CardContent className="p-4">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                    Renda Familiar
-                  </p>
-                  <p className="text-xl sm:text-2xl font-black tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
-                    {formatCurrency(effectiveFamilyIncome)}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground mt-0.5">
-                    {totals.usingBaseIncomeFallback
-                      ? 'Baseado nos salários cadastrados'
-                      : `Já entrou: ${formatCurrency(totals.receivedIncome)}`}
-                  </p>
-                </CardContent>
-              </Card>
-
-              <Card className="border-b-[3px] border-b-rose-600/45">
-                <CardContent className="p-4">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                    Despesas do Mês
-                  </p>
-                  <p className="text-xl sm:text-2xl font-black tabular-nums text-rose-600 dark:text-rose-400 mt-0.5">
-                    {formatCurrency(totals.totalExpenses)}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1 flex-wrap">
-                    <span>Falta pagar: <strong className="text-foreground">{formatCurrency(totals.pendingExpenses)}</strong></span>
-                    {totals.overdueExpenses > 0 && (
-                      <span className="text-rose-600 font-bold inline-flex items-center gap-0.5">
-                        <AlertTriangle className="w-3 h-3" /> {formatCurrency(totals.overdueExpenses)} atras.
+                {memberBalances.map((m) => {
+                  const selected = lens === m.member_id;
+                  return (
+                    <button
+                      key={m.member_id}
+                      type="button"
+                      onClick={() => setLens(m.member_id)}
+                      className={cn(
+                        'touch-compact flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-xl border text-xs font-bold transition-all shrink-0 cursor-pointer',
+                        selected
+                          ? 'bg-card border-teal-500 text-foreground shadow-2xs ring-1 ring-teal-500/25'
+                          : 'bg-muted/30 hover:bg-muted border-transparent text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      <span
+                        className="w-5 h-5 rounded-lg flex items-center justify-center text-white text-[9px] font-black shrink-0"
+                        style={{ backgroundColor: m.color || '#0d9488' }}
+                      >
+                        {getInitials(m.name)}
                       </span>
-                    )}
-                  </p>
-                </CardContent>
-              </Card>
+                      <span className="truncate max-w-[90px]">{m.name.split(' ')[0]}</span>
+                    </button>
+                  );
+                })}
+              </div>
 
-              <Card className="border-b-[3px] border-b-indigo-600/45">
-                <CardContent className="p-4">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                    Casa vs. Individuais
-                  </p>
-                  <p className="text-xl sm:text-2xl font-black tabular-nums text-indigo-700 dark:text-indigo-300 mt-0.5">
-                    {formatCurrency(totals.sharedExpenses)}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground mt-0.5">
-                    Compartilhadas • Individuais: <strong>{formatCurrency(totals.personalExpenses)}</strong>
-                  </p>
-                </CardContent>
-              </Card>
-
-              <Card className="border-b-[3px] border-b-teal-600/45">
-                <CardContent className="p-4">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                    Saldo Projetado
-                  </p>
-                  <p
-                    className={cn(
-                      'text-xl sm:text-2xl font-black tabular-nums mt-0.5',
-                      totals.projectedBalance >= 0 ? 'text-teal-700 dark:text-teal-300' : 'text-rose-600'
-                    )}
-                  >
-                    {formatCurrency(totals.projectedBalance)}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground mt-0.5">
-                    {effectiveFamilyIncome > 0 ? `${familyCommitmentPct}% da renda comprometida` : 'Cadastre receitas'}
-                  </p>
-                </CardContent>
-              </Card>
-            </div>
-
-            {/* BANNER COMPACTO DE ACERTO PIX ENTRE MEMBROS (QUANDO EXISTE VALOR A ACERTAR) */}
-            {transfers.length > 0 && (
-              <div className="p-3 rounded-2xl border border-indigo-500/30 bg-indigo-500/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge className="bg-indigo-600 text-white text-[10px] font-bold">Acerto Pix Aberto</Badge>
-                  {transfers.map((tr) => (
-                    <span key={`${tr.from_member_id}-${tr.to_member_id}`} className="font-semibold">
-                      <strong>{tr.from_member_name}</strong> → <strong>{tr.to_member_name}</strong>:{' '}
-                      <span className="font-black text-indigo-700 dark:text-indigo-300 tabular-nums">
-                        {formatCurrency(tr.amount)}
-                      </span>
-                    </span>
-                  ))}
-                </div>
-                <Button
-                  size="sm"
-                  variant="outline"
+              {/* Status Compacto de Acerto Pix (substitui o banner gigante) */}
+              {transfers.length > 0 ? (
+                <button
+                  type="button"
                   onClick={() => setSearchParams({ tab: 'rateio' }, { replace: true })}
-                  className="h-7 text-xs font-bold gap-1 self-start sm:self-auto"
+                  className="touch-compact inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-indigo-500/10 hover:bg-indigo-500/15 border border-indigo-500/30 text-xs font-bold text-indigo-700 dark:text-indigo-300 transition-colors cursor-pointer"
                 >
-                  Ver Divisão &amp; Quitar <ArrowRight className="w-3.5 h-3.5" />
-                </Button>
+                  <Scale className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Acerto Pix: {transfers[0].from_member_name.split(' ')[0]} → {transfers[0].to_member_name.split(' ')[0]}{' '}
+                    <strong className="tabular-nums">{formatCurrency(transfers[0].amount)}</strong>
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                </button>
+              ) : totals && totals.sharedPaidExpenses > 0 ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Casa equilibrada
+                </span>
+              ) : null}
+            </div>
+
+            {/* Corpo do Hero: Número Herói à esquerda + 3 Métricas limpas à direita */}
+            {heroData && (
+              <div className="space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                        {heroData.heroTitle}
+                      </p>
+                      <Badge
+                        variant="secondary"
+                        className={cn(
+                          'text-[10px] font-extrabold tabular-nums',
+                          heroData.commitPct >= 95
+                            ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                            : heroData.commitPct >= 75
+                              ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                              : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        )}
+                      >
+                        {lens === 'shared' ? `${heroData.commitPct}% pago` : `${heroData.commitPct}% comprometido`}
+                      </Badge>
+                    </div>
+
+                    <div className="flex items-baseline gap-2.5">
+                      <p
+                        className={cn(
+                          'text-3xl sm:text-4xl font-black tracking-tight tabular-nums',
+                          heroData.heroPositive
+                            ? 'text-foreground'
+                            : 'text-rose-600 dark:text-rose-400'
+                        )}
+                      >
+                        {formatCurrency(heroData.heroValue)}
+                      </p>
+                      {heroData.heroPositive ? (
+                        <TrendingUp className="w-5 h-5 text-emerald-500 shrink-0" />
+                      ) : (
+                        <TrendingDown className="w-5 h-5 text-rose-500 shrink-0" />
+                      )}
+                    </div>
+
+                    <p className="text-xs text-muted-foreground">{heroData.subtitle}</p>
+                  </div>
+
+                  {/* 3 Métricas secundárias limpas e alinhadas */}
+                  <div className="grid grid-cols-3 gap-2.5 sm:gap-3 lg:min-w-[460px]">
+                    {heroData.metrics.map((m) => (
+                      <div
+                        key={m.label}
+                        className="p-3 rounded-2xl bg-muted/35 border border-border/60 space-y-0.5"
+                      >
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground truncate">
+                          {m.label}
+                        </p>
+                        <p
+                          className={cn(
+                            'text-base sm:text-lg font-black tabular-nums leading-tight',
+                            m.tone === 'emerald'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : m.tone === 'indigo'
+                                ? 'text-indigo-700 dark:text-indigo-300'
+                                : 'text-rose-600 dark:text-rose-400'
+                          )}
+                        >
+                          {formatCurrency(m.value)}
+                        </p>
+                        <p
+                          className={cn(
+                            'text-[10px] truncate flex items-center gap-0.5',
+                            (m as any).alert ? 'text-rose-600 font-bold' : 'text-muted-foreground'
+                          )}
+                        >
+                          {(m as any).alert && <AlertTriangle className="w-3 h-3 shrink-0" />}
+                          <span>{m.hint}</span>
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Barra Segmentada Visual do Comprometimento do Mês */}
+                <div className="space-y-1.5">
+                  <div className="h-2.5 w-full rounded-full bg-muted overflow-hidden flex gap-0.5">
+                    {heroData.segments
+                      .filter((s) => s.pct > 0.5)
+                      .map((seg) => (
+                        <div
+                          key={seg.label}
+                          style={{ width: `${seg.pct}%` }}
+                          className={cn('h-full transition-all duration-500 first:rounded-l-full last:rounded-r-full', seg.color)}
+                          title={`${seg.label}: ${formatCurrency(seg.value)}`}
+                        />
+                      ))}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+                    {heroData.segments.map((seg) => (
+                      <span key={seg.label} className="inline-flex items-center gap-1.5 font-medium">
+                        <span className={cn('w-2 h-2 rounded-full', seg.color)} />
+                        <span>{seg.label}:</span>
+                        <strong className="text-foreground tabular-nums">{formatCurrency(seg.value)}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
               </div>
             )}
+          </CardContent>
+        </Card>
 
-            {transfers.length === 0 && totals.sharedPaidExpenses > 0 && (
-              <div className="px-3.5 py-2 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.05] text-xs text-emerald-800 dark:text-emerald-300 font-semibold flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>Contas compartilhadas já pagas estão 100% equilibradas entre os membros este mês!</span>
-              </div>
-            )}
-          </div>
-        ) : null}
-
-        {/* ==================== 6 ABAS SINCRONIZADAS ==================== */}
+        {/* ==================== NAVEGAÇÃO LIMPA: 4 ABAS DE OPERAÇÃO + 2 ATALHOS DE GESTÃO ==================== */}
         <Tabs
           value={activeTab}
           onValueChange={(v) => setSearchParams({ tab: v }, { replace: true })}
-          className="space-y-5"
+          className="space-y-4"
         >
-          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-6 w-full h-auto gap-1 p-1">
-            <TabsTrigger value="contas" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-              <Wallet className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Contas
-            </TabsTrigger>
-            <TabsTrigger value="proventos" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-              <ArrowUpCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> Proventos
-            </TabsTrigger>
-            <TabsTrigger value="cartoes" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-              <CreditCard className="w-4 h-4 text-amber-600 dark:text-amber-400" /> Cartões
-            </TabsTrigger>
-            <TabsTrigger value="rateio" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-              <Scale className="w-4 h-4 text-indigo-600 dark:text-indigo-400" /> Divisão &amp; Acerto
-              {transfers.length > 0 && (
-                <Badge className="ml-1 bg-indigo-600 text-white text-[10px] px-1.5 h-4">{transfers.length}</Badge>
-              )}
-            </TabsTrigger>
-            <TabsTrigger value="categorias" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-              <PieChart className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Categorias &amp; Tetos
-            </TabsTrigger>
-            <TabsTrigger value="bancos" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-              <Landmark className="w-4 h-4 text-sky-600 dark:text-sky-400" /> Open Finance
-            </TabsTrigger>
-          </TabsList>
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <TabsList className="flex overflow-x-auto no-scrollbar sm:inline-flex w-full md:w-auto h-auto gap-1 p-1 bg-muted/70">
+              <TabsTrigger value="contas" className="gap-1.5 py-2 px-3.5 text-xs sm:text-sm font-bold">
+                <Wallet className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Contas
+              </TabsTrigger>
+              <TabsTrigger value="proventos" className="gap-1.5 py-2 px-3.5 text-xs sm:text-sm font-bold">
+                <ArrowUpCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> Proventos
+              </TabsTrigger>
+              <TabsTrigger value="cartoes" className="gap-1.5 py-2 px-3.5 text-xs sm:text-sm font-bold">
+                <CreditCard className="w-4 h-4 text-amber-600 dark:text-amber-400" /> Cartões
+              </TabsTrigger>
+              <TabsTrigger value="rateio" className="gap-1.5 py-2 px-3.5 text-xs sm:text-sm font-bold">
+                <Scale className="w-4 h-4 text-indigo-600 dark:text-indigo-400" /> Divisão &amp; Acerto
+                {transfers.length > 0 && (
+                  <Badge className="ml-1 bg-indigo-600 text-white text-[10px] px-1.5 h-4">{transfers.length}</Badge>
+                )}
+              </TabsTrigger>
+            </TabsList>
+
+            {/* Atalhos discretos de Gestão & Integrações (mantêm ?tab=categorias e ?tab=bancos) */}
+            <div className="flex items-center gap-1.5 self-end md:self-auto">
+              <button
+                type="button"
+                onClick={() => setSearchParams({ tab: 'categorias' }, { replace: true })}
+                className={cn(
+                  'touch-compact inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer',
+                  activeTab === 'categorias'
+                    ? 'bg-teal-600 text-white border-teal-700 shadow-xs'
+                    : 'bg-card hover:bg-muted border-border text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <PieChart className="w-3.5 h-3.5" />
+                <span>Categorias &amp; Tetos</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSearchParams({ tab: 'bancos' }, { replace: true })}
+                className={cn(
+                  'touch-compact inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer',
+                  activeTab === 'bancos'
+                    ? 'bg-sky-600 text-white border-sky-700 shadow-xs'
+                    : 'bg-card hover:bg-muted border-border text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <Landmark className="w-3.5 h-3.5" />
+                <span>Open Finance</span>
+              </button>
+            </div>
+          </div>
 
           <TabsContent value="contas" className="mt-0">
             <Suspense fallback={<TabLoader />}>
@@ -425,6 +542,7 @@ export default function FinanceHubPage() {
                 controlledMonth={month}
                 lens={lens}
                 defaultSplitMode={defaultSplitMode}
+                externalOpenSignal={openSignal?.type === 'expense' ? openSignal : null}
               />
             </Suspense>
           </TabsContent>
@@ -437,6 +555,7 @@ export default function FinanceHubPage() {
                 controlledMonth={month}
                 lens={lens}
                 defaultSplitMode={defaultSplitMode}
+                externalOpenSignal={openSignal?.type === 'income' ? openSignal : null}
               />
             </Suspense>
           </TabsContent>

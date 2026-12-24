@@ -396,7 +396,7 @@ export function RoutinesHabitsPanel() {
                     type="button"
                     onClick={() => setNewDays((prev) => toggleDayInList(prev, idx))}
                     className={cn(
-                      'touch-compact w-7 h-7 rounded-lg text-[11px] font-bold border transition-all cursor-pointer',
+                      'w-9 h-9 sm:w-10 sm:h-10 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center',
                       active
                         ? 'bg-teal-600 text-white border-teal-600'
                         : 'bg-background text-muted-foreground border-border hover:bg-muted'

@@ -1,8 +1,8 @@
-import { ReactNode, useEffect, useState } from 'react';
+import { ReactNode, useCallback, useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Lock, Delete, ShieldAlert } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { api } from '@/lib/api';
+import { api, clearPinToken, setPinToken } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import { toast } from 'sonner';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -20,6 +20,7 @@ export function isPinCurrentlyUnlocked(): boolean {
     if (!Number.isFinite(ts)) return false;
     if (Date.now() - ts > PIN_AUTO_LOCK_MS) {
       sessionStorage.removeItem(SESSION_TS_KEY);
+      clearPinToken();
       return false;
     }
     return true;
@@ -42,6 +43,7 @@ export function lockParentalPin(notify = true) {
   try {
     sessionStorage.removeItem(SESSION_TS_KEY);
     sessionStorage.removeItem('casaplan_pin_unlocked');
+    clearPinToken();
     window.dispatchEvent(new Event('casaplan-pin-change'));
     if (notify) toast.info('🔒 Áreas protegidas trancadas com PIN.');
   } catch {
@@ -49,9 +51,10 @@ export function lockParentalPin(notify = true) {
   }
 }
 
-function unlockParentalPin() {
+function unlockParentalPin(pinToken?: string) {
   try {
     sessionStorage.setItem(SESSION_TS_KEY, String(Date.now()));
+    if (pinToken) setPinToken(pinToken);
     window.dispatchEvent(new Event('casaplan-pin-change'));
   } catch {
     // ignore
@@ -74,13 +77,51 @@ export const PinGuard = ({ children }: { children: ReactNode }) => {
     data?.settings?.has_parental_pin === '1' ||
     Boolean((data?.settings?.parental_pin || '').trim());
 
-  // Sincroniza bloqueio manual ou expiração automática por inatividade
+  const handleDigit = useCallback(async (d: string) => {
+    if (verifying) return;
+    setDigits((prev) => {
+      if (prev.length >= 4) return prev;
+      const next = prev + d;
+      if (next.length === 4) {
+        setVerifying(true);
+        api
+          .post<{ valid: boolean; pin_token?: string }>('/api/auth/verify-pin', { pin: next })
+          .then((res) => {
+            if (res?.valid) {
+              unlockParentalPin(res.pin_token);
+              setUnlocked(true);
+              setDigits('');
+              toast.success('Área desbloqueada (bloqueio automático após 3 min sem uso).');
+            } else {
+              toast.error('PIN incorreto.');
+              setTimeout(() => setDigits(''), 250);
+            }
+          })
+          .catch(() => {
+            toast.error('PIN incorreto.');
+            setTimeout(() => setDigits(''), 250);
+          })
+          .finally(() => setVerifying(false));
+      }
+      return next;
+    });
+  }, [verifying]);
+
+  // Sincroniza bloqueio manual, expiração por inatividade ou 403 PIN_REQUIRED do servidor
   useEffect(() => {
     const syncState = () => setUnlocked(isPinCurrentlyUnlocked());
+    const handlePinRequired = () => {
+      lockParentalPin(false);
+      setUnlocked(false);
+    };
     window.addEventListener('casaplan-pin-change', syncState);
+    window.addEventListener('casaplan-pin-required', handlePinRequired);
 
     if (!hasConfiguredPin || !unlocked) {
-      return () => window.removeEventListener('casaplan-pin-change', syncState);
+      return () => {
+        window.removeEventListener('casaplan-pin-change', syncState);
+        window.removeEventListener('casaplan-pin-required', handlePinRequired);
+      };
     }
 
     const onActivity = () => touchPinActivity();
@@ -90,17 +131,39 @@ export const PinGuard = ({ children }: { children: ReactNode }) => {
     const interval = setInterval(() => {
       if (!isPinCurrentlyUnlocked()) {
         setUnlocked(false);
+        clearPinToken();
         window.dispatchEvent(new Event('casaplan-pin-change'));
       }
     }, 15_000);
 
     return () => {
       window.removeEventListener('casaplan-pin-change', syncState);
+      window.removeEventListener('casaplan-pin-required', handlePinRequired);
       window.removeEventListener('pointerdown', onActivity);
       window.removeEventListener('keydown', onActivity);
       clearInterval(interval);
     };
   }, [hasConfiguredPin, unlocked]);
+
+  // Suporte completo a teclado físico (0-9, Backspace, Escape) — A11Y-002
+  useEffect(() => {
+    if (!hasConfiguredPin || unlocked) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (/^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        handleDigit(e.key);
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        setDigits((d) => d.slice(0, -1));
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        setDigits('');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hasConfiguredPin, unlocked, handleDigit]);
 
   // No usuário Tablet da Casa, mesmo que o adulto ainda não tenha cadastrado PIN, bloqueia áreas financeiras/sensíveis
   if (!hasConfiguredPin && isTabletUser) {
@@ -135,31 +198,6 @@ export const PinGuard = ({ children }: { children: ReactNode }) => {
     return <>{children}</>;
   }
 
-  const handleDigit = async (d: string) => {
-    if (digits.length >= 4 || verifying) return;
-    const next = digits + d;
-    setDigits(next);
-    if (next.length === 4) {
-      setVerifying(true);
-      try {
-        const res = await api.post<{ valid: boolean }>('/api/auth/verify-pin', { pin: next });
-        if (res?.valid) {
-          unlockParentalPin();
-          setUnlocked(true);
-          toast.success('Área desbloqueada (bloqueio automático após 3 min sem uso).');
-        } else {
-          toast.error('PIN incorreto.');
-          setTimeout(() => setDigits(''), 250);
-        }
-      } catch {
-        toast.error('PIN incorreto.');
-        setTimeout(() => setDigits(''), 250);
-      } finally {
-        setVerifying(false);
-      }
-    }
-  };
-
   return (
     <div className="min-h-[75vh] flex items-center justify-center p-4">
       <Card className="w-full max-w-xs shadow-lg border-b-[3px]">
@@ -168,10 +206,15 @@ export const PinGuard = ({ children }: { children: ReactNode }) => {
             <Lock className="w-6 h-6" />
           </div>
           <CardTitle className="text-lg">Área Protegida (PIN)</CardTitle>
-          <CardDescription>Digite o PIN de 4 dígitos dos pais para acessar</CardDescription>
+          <CardDescription>Digite ou tecle o PIN de 4 dígitos dos pais para acessar</CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
-          <div className="flex justify-center gap-3">
+          <div
+            className="flex justify-center gap-3"
+            role="status"
+            aria-live="polite"
+            aria-label={`${digits.length} de 4 dígitos inseridos`}
+          >
             {[0, 1, 2, 3].map((idx) => (
               <div
                 key={idx}
@@ -184,15 +227,34 @@ export const PinGuard = ({ children }: { children: ReactNode }) => {
 
           <div className="grid grid-cols-3 gap-2">
             {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((n) => (
-              <Button key={n} variant="outline" className="h-14 text-xl font-bold" onClick={() => handleDigit(n)}>
+              <Button
+                key={n}
+                variant="outline"
+                className="h-14 text-xl font-bold"
+                disabled={verifying}
+                aria-label={`Dígito ${n}`}
+                onClick={() => handleDigit(n)}
+              >
                 {n}
               </Button>
             ))}
             <div />
-            <Button variant="outline" className="h-14 text-xl font-bold" onClick={() => handleDigit('0')}>
+            <Button
+              variant="outline"
+              className="h-14 text-xl font-bold"
+              disabled={verifying}
+              aria-label="Dígito 0"
+              onClick={() => handleDigit('0')}
+            >
               0
             </Button>
-            <Button variant="ghost" className="h-14" onClick={() => setDigits((d) => d.slice(0, -1))}>
+            <Button
+              variant="ghost"
+              className="h-14"
+              disabled={verifying}
+              aria-label="Apagar último dígito"
+              onClick={() => setDigits((d) => d.slice(0, -1))}
+            >
               <Delete className="w-5 h-5" />
             </Button>
           </div>

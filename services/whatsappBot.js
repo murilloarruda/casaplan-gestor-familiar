@@ -117,7 +117,7 @@ class WhatsAppBotManager {
           // Evita loop infinito com respostas do próprio bot
           if (msg.key.fromMe) {
             const [[selfRow]] = await this.pool.query(
-              `SELECT setting_value FROM family_settings WHERE setting_key = 'whatsapp_allow_self_chat'`
+              `SELECT setting_value FROM family_settings WHERE setting_key = 'whatsapp_allow_self_chat' LIMIT 1`
             ).catch(() => [[]]);
             const isSelfChat = cleanPhone(remoteJid) === this.connectedPhone;
             // Só processa mensagem enviada por si mesmo se estiver no chat consigo mesmo E não começar com emoji de resposta do bot
@@ -148,6 +148,7 @@ class WhatsAppBotManager {
           try {
             const { reply } = await processWhatsAppMessage({
               pool: this.pool,
+              familyId: matchedContact?.family_id || 'fam-default',
               text,
               memberId: matchedContact?.member_id || null,
               senderName: matchedContact?.label || msg.pushName || 'Família',
@@ -172,10 +173,12 @@ class WhatsAppBotManager {
     }
   }
 
-  async broadcastToFamily(text) {
+  async broadcastToFamily(text, familyId = null) {
     if (!this.sock || this.status !== 'connected' || !this.pool) return 0;
     try {
-      const [contacts] = await this.pool.query(`SELECT phone FROM whatsapp_contacts WHERE is_active = 1`).catch(() => [[]]);
+      const [contacts] = familyId
+        ? await this.pool.query(`SELECT phone FROM whatsapp_contacts WHERE family_id = ? AND is_active = 1`, [familyId]).catch(() => [[]])
+        : await this.pool.query(`SELECT phone FROM whatsapp_contacts WHERE is_active = 1`).catch(() => [[]]);
       let sent = 0;
       const targets = contacts.length > 0
         ? contacts.map((c) => `${cleanPhone(c.phone)}@s.whatsapp.net`)

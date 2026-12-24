@@ -21,10 +21,21 @@ import {
   Paperclip,
   User,
   Handshake,
+  AlertTriangle,
+  Clock,
+  PieChart,
+  X,
+  Layers,
 } from 'lucide-react';
-import { jsPDF } from 'jspdf';
 import { api, Category, CreditCard, Member, Project, Transaction } from '@/lib/api';
-import { formatCurrency, formatDateBR, formatMonthLabel, getCurrentMonth, shiftMonth } from '@/lib/format';
+import {
+  formatCurrency,
+  formatDateBR,
+  formatMonthLabel,
+  getCurrentMonth,
+  getLocalTodayISO,
+  shiftMonth,
+} from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/hooks/useAuth';
 import { toast } from 'sonner';
@@ -38,9 +49,10 @@ import {
   previewSplits,
   type FinanceLens,
 } from '@/lib/family-finance';
-import { Card, CardContent } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { CurrencyInput } from '@/components/ui/currency-input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -72,12 +84,19 @@ export default function FinancePage({
   const month = controlledMonth || internalMonth;
 
   const [quickFilter, setQuickFilter] = useState<'all' | 'open' | 'paid' | 'income'>('all');
+  const [categoryFilterId, setCategoryFilterId] = useState<string | null>(null);
+  const [showPaidGroup, setShowPaidGroup] = useState(false);
   const [groupCardInvoices, setGroupCardInvoices] = useState(true);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState('');
 
+  useEffect(() => {
+    setCategoryFilterId(null);
+  }, [mode, month]);
+
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Transaction | null>(null);
+  const [pendingDeleteTx, setPendingDeleteTx] = useState<Transaction | null>(null);
   const [customMode, setCustomMode] = useState<'pct' | 'amount'>('pct');
   const [customValues, setCustomValues] = useState<Record<string, string>>({});
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -142,6 +161,15 @@ export default function FinancePage({
   const { data: projectsData } = useQuery({
     queryKey: ['projects-select'],
     queryFn: () => api.get<{ projects: Project[] }>('/api/projects'),
+  });
+
+  const { data: budgetsData } = useQuery({
+    queryKey: ['budgets', month],
+    queryFn: () =>
+      api.get<{ budgets: Array<{ category_id: string; monthly_limit: number }> }>(
+        `/api/budgets?month=${month}`
+      ),
+    enabled: mode !== 'income',
   });
 
   const categories = (catData?.categories || []).filter((c) => c.type === form.type);
@@ -215,16 +243,38 @@ export default function FinancePage({
     }
   };
 
-  // Filtra transações pela Lente + modo exclusivo (Contas vs Proventos) + filtro rápido + busca
-  const transactions = useMemo(() => {
-    const byLens = filterTransactionsByLens(txData?.transactions || [], lens).filter((t) => {
+  const allCategoriesById = useMemo(() => {
+    const map = new Map<string, Category>();
+    for (const c of catData?.categories || []) {
+      map.set(c.id, c);
+    }
+    return map;
+  }, [catData]);
+
+  // Transações base da lente e modo (antes do filtro rápido/categoria/busca) para os resumos laterais
+  const baseLensTransactions = useMemo(() => {
+    return filterTransactionsByLens(txData?.transactions || [], lens).filter((t) => {
       if (t.status === 'cancelled') return false;
       if (mode === 'expense' && t.type !== 'expense') return false;
       if (mode === 'income' && t.type !== 'income') return false;
       return true;
     });
+  }, [txData, lens, mode]);
+
+  // Filtra transações pela Lente + modo exclusivo (Contas vs Proventos) + categoria + filtro rápido + busca
+  const transactions = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return byLens.filter((t) => {
+    return baseLensTransactions.filter((t) => {
+      if (categoryFilterId) {
+        if (categoryFilterId === 'uncategorized') {
+          if (t.category_id) return false;
+        } else {
+          const cat = t.category_id ? allCategoriesById.get(t.category_id) : undefined;
+          const matchesDirect = t.category_id === categoryFilterId;
+          const matchesParent = cat?.parent_id === categoryFilterId;
+          if (!matchesDirect && !matchesParent) return false;
+        }
+      }
       if (quickFilter === 'open' && t.status === 'paid') return false;
       if (quickFilter === 'paid' && t.status !== 'paid') return false;
       if (quickFilter === 'income' && t.type !== 'income') return false;
@@ -236,7 +286,118 @@ export default function FinancePage({
         (t.owner_name || '').toLowerCase().includes(q)
       );
     });
-  }, [txData, lens, mode, quickFilter, search]);
+  }, [baseLensTransactions, categoryFilterId, allCategoriesById, quickFilter, search]);
+
+  // Top 5 Categorias para a coluna lateral ("Para onde foi o dinheiro")
+  const topCategories = useMemo(() => {
+    if (mode === 'income') return { items: [], grandTotal: 0 };
+    const limitByCat = new Map<string, number>();
+    for (const b of budgetsData?.budgets || []) {
+      const cat = allCategoriesById.get(b.category_id);
+      const groupId = cat?.parent_id || b.category_id;
+      limitByCat.set(groupId, (limitByCat.get(groupId) || 0) + Number(b.monthly_limit || 0));
+    }
+
+    const grouped = new Map<
+      string,
+      { id: string; name: string; color: string; total: number; count: number; limit: number }
+    >();
+    let grandTotal = 0;
+
+    for (const t of baseLensTransactions) {
+      if (t.type !== 'expense') continue;
+      const amt = isMemberLens ? getMemberEffectiveAmount(t, lens) : t.amount;
+      grandTotal += amt;
+      const cat = t.category_id ? allCategoriesById.get(t.category_id) : undefined;
+      const parent = cat?.parent_id ? allCategoriesById.get(cat.parent_id) : undefined;
+      const groupId = parent?.id || cat?.id || 'uncategorized';
+      const groupName = parent?.name || cat?.name || t.category_name || 'Sem categoria';
+      const groupColor = parent?.color || cat?.color || t.category_color || '#64748b';
+
+      const prev = grouped.get(groupId) || {
+        id: groupId,
+        name: groupName,
+        color: groupColor,
+        total: 0,
+        count: 0,
+        limit: limitByCat.get(groupId) || 0,
+      };
+      prev.total = Number((prev.total + amt).toFixed(2));
+      prev.count += 1;
+      grouped.set(groupId, prev);
+    }
+
+    const items = Array.from(grouped.values())
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 5);
+    return { items, grandTotal: Number(grandTotal.toFixed(2)) };
+  }, [baseLensTransactions, mode, budgetsData, allCategoriesById, isMemberLens, lens]);
+
+  // Ritmo de pagamento do mês (coluna lateral em modo Contas)
+  const paymentProgress = useMemo(() => {
+    const expenses = baseLensTransactions.filter((t) => t.type === 'expense');
+    let paidAmount = 0;
+    let pendingAmount = 0;
+    let paidCount = 0;
+    let pendingCount = 0;
+    for (const t of expenses) {
+      const amt = isMemberLens ? getMemberEffectiveAmount(t, lens) : t.amount;
+      if (t.status === 'paid') {
+        paidAmount += amt;
+        paidCount += 1;
+      } else {
+        pendingAmount += amt;
+        pendingCount += 1;
+      }
+    }
+    const totalAmount = paidAmount + pendingAmount;
+    const pctPaid = totalAmount > 0 ? Math.round((paidAmount / totalAmount) * 100) : 0;
+    return {
+      paidAmount: Number(paidAmount.toFixed(2)),
+      pendingAmount: Number(pendingAmount.toFixed(2)),
+      totalAmount: Number(totalAmount.toFixed(2)),
+      paidCount,
+      pendingCount,
+      totalCount: paidCount + pendingCount,
+      pctPaid,
+    };
+  }, [baseLensTransactions, isMemberLens, lens]);
+
+  // Participação na Renda por membro (coluna lateral em modo Proventos)
+  const incomeSummary = useMemo(() => {
+    if (mode !== 'income') return { byMember: [], grandTotal: 0, received: 0, pending: 0 };
+    const byMemberMap = new Map<string, { id: string; name: string; color: string; total: number; count: number }>();
+    let grandTotal = 0;
+    let received = 0;
+    let pending = 0;
+
+    for (const t of baseLensTransactions) {
+      if (t.type !== 'income') continue;
+      grandTotal += t.amount;
+      if (t.status === 'paid') received += t.amount;
+      else pending += t.amount;
+
+      const m = members.find((mem) => mem.id === t.owner_id);
+      const key = t.owner_id || 'family';
+      const prev = byMemberMap.get(key) || {
+        id: key,
+        name: m?.name || t.owner_name || 'Família',
+        color: m?.avatar_color || '#10b981',
+        total: 0,
+        count: 0,
+      };
+      prev.total = Number((prev.total + t.amount).toFixed(2));
+      prev.count += 1;
+      byMemberMap.set(key, prev);
+    }
+
+    return {
+      byMember: Array.from(byMemberMap.values()).sort((a, b) => b.total - a.total),
+      grandTotal: Number(grandTotal.toFixed(2)),
+      received: Number(received.toFixed(2)),
+      pending: Number(pending.toFixed(2)),
+    };
+  }, [baseLensTransactions, mode, members]);
 
   // Separa contas diretas (Boletos/Pix/Salários) de compras no Cartão de Crédito para agrupamento opcional
   const { directTransactions, groupedInvoices } = useMemo(() => {
@@ -275,6 +436,46 @@ export default function FinancePage({
     };
   }, [transactions, groupCardInvoices, isMemberLens, lens]);
 
+  // Agrupamento temporal para leitura instantânea (Atrasadas/Hoje → Próximos Vencimentos → Já Pagas)
+  const todayISO = getLocalTodayISO();
+  const { urgentBills, upcomingBills, paidBills } = useMemo(() => {
+    const urgent: Transaction[] = [];
+    const upcoming: Transaction[] = [];
+    const paid: Transaction[] = [];
+
+    for (const tx of directTransactions) {
+      if (tx.status === 'paid') {
+        paid.push(tx);
+      } else if (
+        mode !== 'income' &&
+        (tx.computed_status === 'overdue' || (tx.due_date && tx.due_date <= todayISO))
+      ) {
+        urgent.push(tx);
+      } else {
+        upcoming.push(tx);
+      }
+    }
+
+    urgent.sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''));
+    upcoming.sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''));
+    paid.sort((a, b) => (b.due_date || '').localeCompare(a.due_date || ''));
+    return { urgentBills: urgent, upcomingBills: upcoming, paidBills: paid };
+  }, [directTransactions, mode, todayISO]);
+
+  const sumTxList = (list: Transaction[]) =>
+    Number(
+      list
+        .reduce((acc, t) => acc + (isMemberLens ? getMemberEffectiveAmount(t, lens) : t.amount), 0)
+        .toFixed(2)
+    );
+
+  const activeCategoryLabel = useMemo(() => {
+    if (!categoryFilterId) return null;
+    if (categoryFilterId === 'uncategorized') return { name: 'Sem categoria', color: '#64748b' };
+    const cat = allCategoriesById.get(categoryFilterId);
+    return cat ? { name: cat.name, color: cat.color || '#0d9488' } : null;
+  }, [categoryFilterId, allCategoriesById]);
+
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ['transactions'] });
     queryClient.invalidateQueries({ queryKey: ['transactions-hub'] });
@@ -302,8 +503,47 @@ export default function FinancePage({
     );
   }, [form.type, form.split_type, form.amount, form.installment_total, form.split_member_ids, members, customValues, customMode, editing]);
 
+  // Validação em tempo real do rateio personalizado (FORM-004)
+  const customSplitValidation = useMemo(() => {
+    if (form.type !== 'expense' || form.split_type !== 'custom') {
+      return { valid: true, message: '' };
+    }
+    const totalAmt = Number(String(form.amount || '0').replace(',', '.'));
+    const installCount = !editing ? Math.max(1, Number(form.installment_total || 1)) : 1;
+    const perParcel = installCount > 1 ? totalAmt / installCount : totalAmt;
+    const entered = members.reduce((sum, m) => sum + Number(String(customValues[m.id] || '0').replace(',', '.')), 0);
+    if (entered <= 0) {
+      return { valid: false, message: 'Informe a participação de pelo menos um membro.' };
+    }
+    if (customMode === 'pct') {
+      const diff = Math.abs(entered - 100);
+      if (diff > 0.5) {
+        return {
+          valid: false,
+          message: `A soma dos percentuais está em ${entered.toFixed(1)}% (deve fechar em 100%).`,
+        };
+      }
+    } else if (perParcel > 0) {
+      const diff = Math.abs(entered - perParcel);
+      if (diff > 0.05) {
+        return {
+          valid: false,
+          message: `A soma dos valores (${formatCurrency(entered)}) difere do total (${formatCurrency(perParcel)}).`,
+        };
+      }
+    }
+    return { valid: true, message: '' };
+  }, [form.type, form.split_type, form.amount, form.installment_total, editing, members, customValues, customMode]);
+
   const saveMutation = useMutation({
     mutationFn: async () => {
+      if (!customSplitValidation.valid) {
+        throw new Error(customSplitValidation.message);
+      }
+      const amtNum = Number(String(form.amount).replace(',', '.'));
+      if (!Number.isFinite(amtNum) || amtNum <= 0) {
+        throw new Error('Informe um valor maior que zero.');
+      }
       const customSplitsPayload =
         form.split_type === 'custom'
           ? splitPreview.map((s) => ({
@@ -315,7 +555,7 @@ export default function FinancePage({
 
       const payload = {
         ...form,
-        amount: Number(String(form.amount).replace(',', '.')),
+        amount: amtNum,
         category_id: form.category_id || null,
         credit_card_id: form.payment_method === 'credito' && form.credit_card_id ? form.credit_card_id : null,
         project_id: form.project_id || null,
@@ -433,7 +673,8 @@ export default function FinancePage({
     });
   };
 
-  const exportMonthlyPdf = () => {
+  const exportMonthlyPdf = async () => {
+    const { jsPDF } = await import('jspdf');
     const doc = new jsPDF();
     const totalInc = transactions.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
     const totalExp = transactions
@@ -597,15 +838,10 @@ export default function FinancePage({
               variant="ghost"
               size="icon"
               className="h-8 w-8 text-destructive"
+              aria-label={`Excluir ${tx.title}`}
               onClick={async () => {
                 if (tx.installment_total || tx.is_recurring) {
-                  const delAll = await confirmDialog({
-                    title: `Excluir "${tx.title}" e futuras?`,
-                    description: 'Confirme para excluir esta e todas as parcelas/recorrências futuras.',
-                    confirmText: 'Excluir futuras',
-                    variant: 'destructive',
-                  });
-                  if (delAll) deleteMutation.mutate({ id: tx.id, deleteGroup: true });
+                  setPendingDeleteTx(tx);
                 } else if (await confirmDialog({ title: `Excluir "${tx.title}"?`, confirmText: 'Excluir', variant: 'destructive' })) {
                   deleteMutation.mutate({ id: tx.id });
                 }
@@ -642,235 +878,597 @@ export default function FinancePage({
       )}
 
       <div className={embedded ? 'space-y-4' : 'max-w-7xl mx-auto p-4 sm:p-6 space-y-4'}>
-        {/* Barra de Filtros Rápidos + Agrupamento de Faturas */}
-        <Card>
-          <CardContent className="p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              {!controlledMonth && (
-                <div className="flex items-center gap-1 bg-muted/60 rounded-lg p-1">
-                  <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setInternalMonth(shiftMonth(month, -1))}>
-                    <ChevronLeft className="w-4 h-4" />
-                  </Button>
-                  <span className="text-xs font-semibold px-2 capitalize min-w-[120px] text-center">
-                    {formatMonthLabel(month)}
-                  </span>
-                  <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setInternalMonth(shiftMonth(month, 1))}>
-                    <ChevronRight className="w-4 h-4" />
-                  </Button>
-                </div>
-              )}
-
-              {(mode === 'income'
-                ? [
-                    { id: 'all', label: 'Todos' },
-                    { id: 'open', label: 'A Receber' },
-                    { id: 'paid', label: 'Recebidos' },
-                  ]
-                : mode === 'expense'
-                ? [
-                    { id: 'all', label: 'Todos' },
-                    { id: 'open', label: 'A Pagar' },
-                    { id: 'paid', label: 'Pagos' },
-                  ]
-                : [
-                    { id: 'all', label: 'Tudo' },
-                    { id: 'open', label: 'A Pagar' },
-                    { id: 'paid', label: 'Pagas' },
-                    { id: 'income', label: 'Receitas' },
-                  ]
-              ).map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setQuickFilter(f.id as any)}
-                  className={cn(
-                    'px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer',
-                    quickFilter === f.id
-                      ? mode === 'income'
-                        ? 'bg-emerald-600 text-white border-emerald-700'
-                        : 'bg-teal-600 text-white border-teal-700'
-                      : 'bg-background text-muted-foreground hover:text-foreground border-border'
-                  )}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5 flex-1 justify-end">
-              {mode !== 'income' && (
-                <label className="flex items-center gap-2 text-xs font-semibold text-muted-foreground cursor-pointer select-none">
-                  <Switch checked={groupCardInvoices} onCheckedChange={setGroupCardInvoices} />
-                  <span>Agrupar compras de cartão por fatura</span>
-                </label>
-              )}
-
-              <div className="relative min-w-[180px] max-w-xs flex-1">
-                <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-2.5" />
-                <Input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder={
-                    mode === 'income'
-                      ? 'Buscar salário, entrada ou membro...'
-                      : 'Buscar gasto, categoria ou cartão...'
-                  }
-                  className="pl-9 h-9 text-xs"
-                />
+        {/* Barra Leve de Filtros & Busca (sem peso visual de card extra) */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {!controlledMonth && (
+              <div className="flex items-center gap-1 bg-muted/60 rounded-xl p-1 mr-1">
+                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setInternalMonth(shiftMonth(month, -1))}>
+                  <ChevronLeft className="w-4 h-4" />
+                </Button>
+                <span className="text-xs font-semibold px-2 capitalize min-w-[115px] text-center">
+                  {formatMonthLabel(month)}
+                </span>
+                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setInternalMonth(shiftMonth(month, 1))}>
+                  <ChevronRight className="w-4 h-4" />
+                </Button>
               </div>
+            )}
 
-              <Button variant="outline" size="sm" onClick={exportMonthlyPdf} className="h-9 gap-1.5 text-xs font-bold">
-                <FileDown className="w-3.5 h-3.5" /> PDF
-              </Button>
+            {(mode === 'income'
+              ? [
+                  { id: 'all', label: 'Todos' },
+                  { id: 'open', label: 'A Receber' },
+                  { id: 'paid', label: 'Recebidos' },
+                ]
+              : mode === 'expense'
+              ? [
+                  { id: 'all', label: 'Todos' },
+                  { id: 'open', label: 'A Pagar' },
+                  { id: 'paid', label: 'Pagos' },
+                ]
+              : [
+                  { id: 'all', label: 'Tudo' },
+                  { id: 'open', label: 'A Pagar' },
+                  { id: 'paid', label: 'Pagas' },
+                  { id: 'income', label: 'Receitas' },
+                ]
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setQuickFilter(f.id as any)}
+                className={cn(
+                  'px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer',
+                  quickFilter === f.id
+                    ? mode === 'income'
+                      ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                      : 'bg-teal-600 text-white border-teal-700 shadow-xs'
+                    : 'bg-card text-muted-foreground hover:text-foreground border-border/80'
+                )}
+              >
+                {f.label}
+              </button>
+            ))}
 
-              {embedded && mode === 'income' && (
-                <Button
-                  size="sm"
-                  onClick={() => openNew('income')}
-                  className="h-9 bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 text-xs font-bold"
-                >
-                  <ArrowUpCircle className="w-4 h-4" /> Novo Provento
-                </Button>
-              )}
+            {activeCategoryLabel && (
+              <button
+                type="button"
+                onClick={() => setCategoryFilterId(null)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-teal-500/15 text-teal-800 dark:text-teal-200 border border-teal-500/30 hover:bg-teal-500/20 cursor-pointer"
+                title="Remover filtro de categoria"
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: activeCategoryLabel.color }}
+                />
+                <span>{activeCategoryLabel.name}</span>
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
 
-              {embedded && mode === 'expense' && (
-                <Button
-                  size="sm"
-                  onClick={() => openNew('expense')}
-                  className="h-9 bg-teal-600 hover:bg-teal-700 text-white gap-1.5 text-xs font-bold"
-                >
-                  <Plus className="w-4 h-4" /> Novo Gasto
-                </Button>
-              )}
+          <div className="flex flex-wrap items-center gap-2 flex-1 lg:justify-end">
+            <div className="relative min-w-[180px] max-w-xs flex-1">
+              <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-2.5" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={
+                  mode === 'income'
+                    ? 'Buscar salário, entrada ou membro...'
+                    : 'Buscar conta, categoria ou cartão...'
+                }
+                className="pl-9 h-9 text-xs bg-card"
+              />
             </div>
-          </CardContent>
-        </Card>
 
-        {/* FATURAS DE CARTÃO AGRUPADAS (quando switch ligado e há compras no cartão) */}
-        {groupCardInvoices && groupedInvoices.length > 0 && (
-          <div className="space-y-2.5">
-            <p className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground px-1">
-              Faturas de Cartão de Crédito em {formatMonthLabel(month)} ({groupedInvoices.length})
-            </p>
-            <div className="space-y-2.5">
-              {groupedInvoices.map((inv) => {
-                const isExpanded = Boolean(expandedCards[inv.cardId]);
-                return (
-                  <Card key={inv.cardId} className="border-b-[3px] border-amber-500/30 overflow-hidden">
-                    <div className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-500/[0.04]">
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
-                          <CreditCardIcon className="w-5 h-5" />
-                        </div>
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="font-extrabold text-sm">Fatura {inv.cardName}</p>
-                            <Badge variant="outline" className="text-[10px] font-bold">
-                              {inv.items.length} compra(s)
-                            </Badge>
-                            {inv.allPaid ? (
-                              <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 text-[10px]">
-                                Paga ✓
-                              </Badge>
-                            ) : (
-                              <Badge className="bg-amber-500/20 text-amber-900 dark:text-amber-300 text-[10px]">
-                                Aberta
-                              </Badge>
-                            )}
-                          </div>
-                          <p className="text-xs text-muted-foreground">
-                            Agrupada para manter seus boletos e contas fixas limpos
-                          </p>
-                        </div>
+            {mode !== 'income' && (
+              <button
+                type="button"
+                onClick={() => setGroupCardInvoices((v) => !v)}
+                className={cn(
+                  'inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer',
+                  groupCardInvoices
+                    ? 'bg-amber-500/12 text-amber-800 dark:text-amber-200 border-amber-500/35'
+                    : 'bg-card text-muted-foreground hover:text-foreground border-border/80'
+                )}
+                title="Agrupar compras do cartão de crédito por fatura"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Agrupar cartões</span>
+              </button>
+            )}
+
+            <Button variant="outline" size="sm" onClick={exportMonthlyPdf} className="h-9 gap-1.5 text-xs font-bold bg-card">
+              <FileDown className="w-3.5 h-3.5" /> PDF
+            </Button>
+          </div>
+        </div>
+
+        {/* LAYOUT 2 COLUNAS: Lista Temporal à Esquerda (8 cols) + Resumo Inteligente à Direita (4 cols) */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* COLUNA PRINCIPAL (ESQUERDA) */}
+          <div className="lg:col-span-8 space-y-4">
+            {isLoading ? (
+              <Card>
+                <CardContent className="p-0">
+                  <ListSkeleton rows={5} />
+                </CardContent>
+              </Card>
+            ) : directTransactions.length === 0 && groupedInvoices.length === 0 ? (
+              <Card className="border-dashed">
+                <CardContent className="p-10 text-center space-y-3">
+                  <p className="text-sm font-bold">
+                    {search || categoryFilterId || quickFilter !== 'all'
+                      ? 'Nenhum lançamento encontrado para este filtro.'
+                      : mode === 'income'
+                        ? `Nenhum provento registrado em ${formatMonthLabel(month)}.`
+                        : mode === 'expense'
+                          ? `Nenhuma conta registrada em ${formatMonthLabel(month)}.`
+                          : `Nenhum lançamento em ${formatMonthLabel(month)}.`}
+                  </p>
+                  <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                    {search || categoryFilterId || quickFilter !== 'all'
+                      ? 'Limpe os filtros ativos para visualizar todos os lançamentos do mês.'
+                      : mode === 'income'
+                        ? 'Registre os salários e entradas da família para calcular o saldo livre e o rateio proporcional.'
+                        : 'Lance as contas fixas, boletos ou compras no cartão para acompanhar o mês.'}
+                  </p>
+                  <div className="flex items-center justify-center gap-2 pt-1">
+                    {(search || categoryFilterId || quickFilter !== 'all') ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setSearch('');
+                          setCategoryFilterId(null);
+                          setQuickFilter('all');
+                        }}
+                      >
+                        Limpar filtros
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        onClick={() => openNew(mode === 'income' ? 'income' : 'expense')}
+                        className={
+                          mode === 'income'
+                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 font-bold'
+                            : 'bg-teal-600 hover:bg-teal-700 text-white gap-1.5 font-bold'
+                        }
+                      >
+                        <Plus className="w-4 h-4" />
+                        {mode === 'income' ? 'Registrar Primeiro Provento' : 'Lançar Primeira Conta'}
+                      </Button>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            ) : (
+              <>
+                {/* 1. ATRASADAS E VENCE HOJE (Prioridade máxima em modo Contas) */}
+                {mode !== 'income' && urgentBills.length > 0 && (
+                  <Card className="border-rose-500/35 overflow-hidden shadow-xs">
+                    <div className="px-4 py-2.5 bg-rose-500/[0.08] border-b border-rose-500/20 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-rose-800 dark:text-rose-200">
+                          Atenção: Atrasadas &amp; Vence Hoje
+                        </span>
+                        <Badge className="bg-rose-600 text-white text-[10px] font-bold h-5 px-1.5">
+                          {urgentBills.length}
+                        </Badge>
                       </div>
+                      <span className="text-xs font-black tabular-nums text-rose-700 dark:text-rose-300">
+                        {formatCurrency(sumTxList(urgentBills))}
+                      </span>
+                    </div>
+                    <CardContent className="p-0 divide-y divide-border">
+                      {urgentBills.map((tx) => renderTxRow(tx, false))}
+                    </CardContent>
+                  </Card>
+                )}
 
-                      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5">
-                        <div className="text-right">
-                          <p className="text-base font-black tabular-nums text-rose-600">
-                            - {formatCurrency(isMemberLens ? inv.memberTotal : inv.total)}
-                          </p>
-                          {isMemberLens && Math.abs(inv.memberTotal - inv.total) > 0.01 && (
-                            <p className="text-[10px] text-muted-foreground tabular-nums">
-                              Sua parte (fatura total {formatCurrency(inv.total)})
-                            </p>
+                {/* 2. FATURAS DE CARTÃO AGRUPADAS */}
+                {groupCardInvoices && groupedInvoices.length > 0 && (
+                  <div className="space-y-2.5">
+                    {groupedInvoices.map((inv) => {
+                      const isExpanded = Boolean(expandedCards[inv.cardId]);
+                      return (
+                        <Card key={inv.cardId} className="border-amber-500/35 overflow-hidden">
+                          <div className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-500/[0.05]">
+                            <div className="flex items-center gap-3">
+                              <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                                <CreditCardIcon className="w-5 h-5" />
+                              </div>
+                              <div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <p className="font-extrabold text-sm">Fatura {inv.cardName}</p>
+                                  <Badge variant="outline" className="text-[10px] font-bold">
+                                    {inv.items.length} compra(s)
+                                  </Badge>
+                                  {inv.allPaid ? (
+                                    <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 text-[10px]">
+                                      Paga ✓
+                                    </Badge>
+                                  ) : (
+                                    <Badge className="bg-amber-500/20 text-amber-900 dark:text-amber-300 text-[10px]">
+                                      Aberta
+                                    </Badge>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-muted-foreground">
+                                  Compras agrupadas na fatura do mês
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
+                              <div className="text-right">
+                                <p className="text-base font-black tabular-nums text-rose-600">
+                                  - {formatCurrency(isMemberLens ? inv.memberTotal : inv.total)}
+                                </p>
+                                {isMemberLens && Math.abs(inv.memberTotal - inv.total) > 0.01 && (
+                                  <p className="text-[10px] text-muted-foreground tabular-nums">
+                                    Sua parte (total {formatCurrency(inv.total)})
+                                  </p>
+                                )}
+                              </div>
+                              {!inv.allPaid && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-8 text-xs font-bold border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                                  disabled={payCardInvoiceMutation.isPending}
+                                  onClick={() => payCardInvoiceMutation.mutate(inv.cardId)}
+                                >
+                                  Pagar Fatura
+                                </Button>
+                              )}
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-8 text-xs font-bold gap-1"
+                                onClick={() =>
+                                  setExpandedCards((p) => ({ ...p, [inv.cardId]: !p[inv.cardId] }))
+                                }
+                              >
+                                {isExpanded ? (
+                                  <>Recolher <ChevronUp className="w-3.5 h-3.5" /></>
+                                ) : (
+                                  <>Ver itens <ChevronDown className="w-3.5 h-3.5" /></>
+                                )}
+                              </Button>
+                            </div>
+                          </div>
+
+                          {isExpanded && (
+                            <div className="divide-y divide-border border-t">
+                              {inv.items.map((item) => renderTxRow(item, true))}
+                            </div>
+                          )}
+                        </Card>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* 3. PRÓXIMOS VENCIMENTOS (ou A RECEBER em Proventos) */}
+                {upcomingBills.length > 0 && (
+                  <Card className="overflow-hidden">
+                    <div className="px-4 py-2.5 bg-muted/40 border-b flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-foreground">
+                          {mode === 'income' ? 'A Receber no Mês' : 'Próximos Vencimentos'}
+                        </span>
+                        <Badge variant="secondary" className="text-[10px] font-bold h-5 px-1.5">
+                          {upcomingBills.length}
+                        </Badge>
+                      </div>
+                      <span
+                        className={cn(
+                          'text-xs font-black tabular-nums',
+                          mode === 'income'
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : 'text-foreground'
+                        )}
+                      >
+                        {formatCurrency(sumTxList(upcomingBills))}
+                      </span>
+                    </div>
+                    <CardContent className="p-0 divide-y divide-border">
+                      {upcomingBills.map((tx) => renderTxRow(tx, false))}
+                    </CardContent>
+                  </Card>
+                )}
+
+                {/* 4. JÁ PAGAS NO MÊS (colapsável para manter foco no que falta pagar) */}
+                {paidBills.length > 0 && (() => {
+                  const isPaidOpen =
+                    mode === 'income' ||
+                    showPaidGroup ||
+                    quickFilter === 'paid' ||
+                    (urgentBills.length === 0 && upcomingBills.length === 0);
+                  return (
+                    <Card className="overflow-hidden border-emerald-500/25">
+                      <button
+                        type="button"
+                        onClick={() => setShowPaidGroup((v) => !v)}
+                        className="w-full px-4 py-2.5 bg-emerald-500/[0.06] hover:bg-emerald-500/[0.1] transition-colors flex items-center justify-between gap-2 cursor-pointer text-left"
+                      >
+                        <div className="flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-800 dark:text-emerald-200">
+                            {mode === 'income' ? 'Já Recebidos' : 'Já Pagas no Mês'}
+                          </span>
+                          <Badge className="bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border-emerald-500/30 text-[10px] font-bold h-5 px-1.5">
+                            {paidBills.length}
+                          </Badge>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-black tabular-nums text-emerald-700 dark:text-emerald-300">
+                            {formatCurrency(sumTxList(paidBills))}
+                          </span>
+                          {mode !== 'income' && (
+                            isPaidOpen ? (
+                              <ChevronUp className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
+                            )
                           )}
                         </div>
-                        {!inv.allPaid && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-8 text-xs font-bold border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
-                            disabled={payCardInvoiceMutation.isPending}
-                            onClick={() => payCardInvoiceMutation.mutate(inv.cardId)}
-                          >
-                            Pagar Fatura
-                          </Button>
-                        )}
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-8 text-xs font-bold gap-1"
-                          onClick={() =>
-                            setExpandedCards((p) => ({ ...p, [inv.cardId]: !p[inv.cardId] }))
-                          }
-                        >
-                          {isExpanded ? (
-                            <>Recolher <ChevronUp className="w-3.5 h-3.5" /></>
-                          ) : (
-                            <>Ver itens <ChevronDown className="w-3.5 h-3.5" /></>
-                          )}
-                        </Button>
+                      </button>
+                      {isPaidOpen && (
+                        <CardContent className="p-0 divide-y divide-border border-t border-emerald-500/15">
+                          {paidBills.map((tx) => renderTxRow(tx, false))}
+                        </CardContent>
+                      )}
+                    </Card>
+                  );
+                })()}
+              </>
+            )}
+          </div>
+
+          {/* COLUNA LATERAL INTELIGENTE (DIREITA — 4 cols) */}
+          <div className="lg:col-span-4 space-y-4 lg:sticky lg:top-4">
+            {mode !== 'income' ? (
+              <>
+                {/* CARD 1: TOP 5 CATEGORIAS CLICÁVEIS */}
+                <Card>
+                  <CardHeader className="pb-2.5 pt-4 px-4 flex flex-row items-center justify-between space-y-0">
+                    <CardTitle className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                      <PieChart className="w-3.5 h-3.5 text-teal-600" />
+                      Para onde foi o dinheiro
+                    </CardTitle>
+                    {categoryFilterId && (
+                      <button
+                        type="button"
+                        onClick={() => setCategoryFilterId(null)}
+                        className="text-[11px] font-bold text-teal-600 hover:underline cursor-pointer"
+                      >
+                        Limpar
+                      </button>
+                    )}
+                  </CardHeader>
+                  <CardContent className="px-4 pb-4 space-y-2.5">
+                    {topCategories.items.length === 0 ? (
+                      <p className="text-xs text-muted-foreground py-3 text-center">
+                        Sem despesas classificadas neste mês.
+                      </p>
+                    ) : (
+                      <>
+                        {topCategories.items.map((cat) => {
+                          const sharePct =
+                            topCategories.grandTotal > 0
+                              ? Math.round((cat.total / topCategories.grandTotal) * 100)
+                              : 0;
+                          const hasLimit = cat.limit > 0;
+                          const budgetPct = hasLimit ? Math.round((cat.total / cat.limit) * 100) : sharePct;
+                          const barWidth = Math.min(100, budgetPct);
+                          const isSelected = categoryFilterId === cat.id;
+                          const barColor = hasLimit
+                            ? budgetPct > 100
+                              ? '#e11d48'
+                              : budgetPct >= 80
+                                ? '#d97706'
+                                : '#10b981'
+                            : cat.color;
+
+                          return (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              onClick={() =>
+                                setCategoryFilterId((prev) => (prev === cat.id ? null : cat.id))
+                              }
+                              className={cn(
+                                'w-full text-left p-2.5 rounded-xl border transition-all cursor-pointer space-y-1.5',
+                                isSelected
+                                  ? 'border-teal-500 bg-teal-500/8 ring-1 ring-teal-500/40'
+                                  : 'border-border/60 hover:border-border hover:bg-muted/30'
+                              )}
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="flex items-center gap-2 font-bold truncate">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: cat.color }}
+                                  />
+                                  <span className="truncate">{cat.name}</span>
+                                </span>
+                                <span className="font-black tabular-nums shrink-0">
+                                  {formatCurrency(cat.total)}
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                                <div
+                                  className="h-full rounded-full transition-all duration-300"
+                                  style={{ width: `${barWidth}%`, backgroundColor: barColor }}
+                                />
+                              </div>
+                              <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                                <span>{cat.count} lançamento(s) • {sharePct}% do mês</span>
+                                {hasLimit && (
+                                  <span
+                                    className={cn(
+                                      'font-bold tabular-nums',
+                                      budgetPct > 100
+                                        ? 'text-rose-600'
+                                        : budgetPct >= 80
+                                          ? 'text-amber-600'
+                                          : 'text-emerald-600'
+                                    )}
+                                  >
+                                    {budgetPct}% do teto
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                        <p className="text-[10px] text-muted-foreground text-center pt-1">
+                          Toque em uma categoria para filtrar a lista ao lado.
+                        </p>
+                      </>
+                    )}
+                  </CardContent>
+                </Card>
+
+                {/* CARD 2: RITMO DE PAGAMENTO DO MÊS */}
+                <Card>
+                  <CardHeader className="pb-2 pt-4 px-4">
+                    <CardTitle className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                      Ritmo de Pagamento
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="px-4 pb-4 space-y-3">
+                    <div className="flex items-baseline justify-between">
+                      <span className="text-2xl font-black tabular-nums text-emerald-600 dark:text-emerald-400">
+                        {paymentProgress.pctPaid}%
+                      </span>
+                      <span className="text-xs text-muted-foreground font-semibold">
+                        {paymentProgress.paidCount} de {paymentProgress.totalCount} pagas
+                      </span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+                        style={{ width: `${paymentProgress.pctPaid}%` }}
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <div className="rounded-xl bg-emerald-500/8 border border-emerald-500/20 p-2.5">
+                        <p className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300">
+                          Já Pago
+                        </p>
+                        <p className="text-sm font-black tabular-nums text-emerald-700 dark:text-emerald-300">
+                          {formatCurrency(paymentProgress.paidAmount)}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-amber-500/8 border border-amber-500/20 p-2.5">
+                        <p className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-300">
+                          Falta Pagar
+                        </p>
+                        <p className="text-sm font-black tabular-nums text-amber-700 dark:text-amber-300">
+                          {formatCurrency(paymentProgress.pendingAmount)}
+                        </p>
                       </div>
                     </div>
-
-                    {isExpanded && (
-                      <div className="divide-y divide-border border-t">
-                        {inv.items.map((item) => renderTxRow(item, true))}
-                      </div>
-                    )}
-                  </Card>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* LISTA PRINCIPAL DE CONTAS DIRETAS (BOLETOS, PIX, CONTAS FIXAS E SALÁRIOS) */}
-        <Card className="border-b-[3px]">
-          <CardContent className="p-0 divide-y divide-border">
-            {isLoading ? (
-              <ListSkeleton rows={5} />
-            ) : directTransactions.length === 0 && groupedInvoices.length === 0 ? (
-              <div className="p-10 text-center space-y-2">
-                <p className="text-sm font-bold">
-                  {mode === 'income'
-                    ? `Nenhum provento registrado em ${formatMonthLabel(month)}.`
-                    : mode === 'expense'
-                      ? `Nenhum gasto encontrado em ${formatMonthLabel(month)}.`
-                      : `Nenhum lançamento encontrado para esta visão em ${formatMonthLabel(month)}.`}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {mode === 'income'
-                    ? 'Clique em "+ Novo Provento" acima para registrar um salário ou entrada.'
-                    : mode === 'expense'
-                      ? 'Clique em "+ Novo Gasto" acima para lançar uma conta ou despesa.'
-                      : 'Clique no botão de lançamento acima para começar.'}
-                </p>
-              </div>
-            ) : directTransactions.length === 0 ? (
-              <div className="p-6 text-center text-xs text-muted-foreground">
-                Todos os gastos deste filtro estão agrupados nas faturas de cartão acima.
-              </div>
+                  </CardContent>
+                </Card>
+              </>
             ) : (
-              directTransactions.map((tx) => renderTxRow(tx, false))
+              <>
+                {/* MODO PROVENTOS: PARTICIPAÇÃO NA RENDA */}
+                <Card>
+                  <CardHeader className="pb-2.5 pt-4 px-4">
+                    <CardTitle className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-emerald-600" />
+                      Participação na Renda
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="px-4 pb-4 space-y-3">
+                    {incomeSummary.byMember.length === 0 ? (
+                      <p className="text-xs text-muted-foreground py-3 text-center">
+                        Nenhum provento registrado neste mês.
+                      </p>
+                    ) : (
+                      incomeSummary.byMember.map((m) => {
+                        const pct =
+                          incomeSummary.grandTotal > 0
+                            ? Math.round((m.total / incomeSummary.grandTotal) * 100)
+                            : 0;
+                        return (
+                          <div key={m.id} className="space-y-1.5">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="flex items-center gap-2 font-bold">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full"
+                                  style={{ backgroundColor: m.color }}
+                                />
+                                {m.name}
+                              </span>
+                              <span className="font-black tabular-nums text-emerald-700 dark:text-emerald-300">
+                                {formatCurrency(m.total)} ({pct}%)
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                              <div
+                                className="h-full rounded-full transition-all"
+                                style={{ width: `${pct}%`, backgroundColor: m.color }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </CardContent>
+                </Card>
+
+                <Card>
+                  <CardHeader className="pb-2 pt-4 px-4">
+                    <CardTitle className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                      Status dos Recebimentos
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="px-4 pb-4 grid grid-cols-2 gap-2">
+                    <div className="rounded-xl bg-emerald-500/8 border border-emerald-500/20 p-2.5">
+                      <p className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300">
+                        Recebido
+                      </p>
+                      <p className="text-sm font-black tabular-nums text-emerald-700 dark:text-emerald-300">
+                        {formatCurrency(incomeSummary.received)}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-amber-500/8 border border-amber-500/20 p-2.5">
+                      <p className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-300">
+                        A Receber
+                      </p>
+                      <p className="text-sm font-black tabular-nums text-amber-700 dark:text-amber-300">
+                        {formatCurrency(incomeSummary.pending)}
+                      </p>
+                    </div>
+                  </CardContent>
+                </Card>
+              </>
             )}
-          </CardContent>
-        </Card>
+          </div>
+        </div>
       </div>
 
       {/* ==================== MODAL CRIAR / EDITAR LANÇAMENTO INTELIGENTE ==================== */}
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogContent
+          className="max-w-2xl max-h-[90vh] overflow-y-auto"
+          onPointerDownOutside={(e) => {
+            if (form.title.trim() || String(form.amount || '').trim()) {
+              e.preventDefault();
+            }
+          }}
+        >
           <DialogHeader>
             <DialogTitle>
               {editing
@@ -975,13 +1573,11 @@ export default function FinancePage({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1.5">
-                <Label>{form.type === 'expense' && Number(form.installment_total) > 1 && !editing ? 'Valor Total da Compra (R$)' : 'Valor (R$) *'}</Label>
-                <Input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
+                <Label htmlFor="tx-amount">{form.type === 'expense' && Number(form.installment_total) > 1 && !editing ? 'Valor Total da Compra (R$)' : 'Valor (R$) *'}</Label>
+                <CurrencyInput
+                  id="tx-amount"
                   value={form.amount}
-                  onChange={(e) => setForm({ ...form, amount: e.target.value })}
+                  onValueChange={(v) => setForm({ ...form, amount: v })}
                   required
                 />
               </div>
@@ -1150,14 +1746,19 @@ export default function FinancePage({
               </div>
 
               <div className="space-y-1.5">
-                <Label>{form.status === 'paid' && form.type === 'expense' ? 'Quem pagou?' : form.type === 'income' ? 'Quem recebeu?' : 'Titular'}</Label>
+                <Label>{form.status === 'paid' && form.type === 'expense' ? (form.split_type === 'none' ? 'Titular / Quem pagou' : 'Quem pagou?') : form.type === 'income' ? 'Quem recebeu?' : 'Titular'}</Label>
                 <Select
                   value={form.status === 'paid' && form.type === 'expense' ? form.paid_by_id || form.owner_id : form.owner_id}
-                  onValueChange={(v) =>
-                    form.status === 'paid' && form.type === 'expense'
-                      ? setForm({ ...form, paid_by_id: v })
-                      : setForm({ ...form, owner_id: v })
-                  }
+                  onValueChange={(v) => {
+                    if (form.type === 'expense' && form.split_type === 'none') {
+                      // BUG-006: em gasto individual, o titular da conta acompanha quem pagou
+                      setForm({ ...form, owner_id: v, paid_by_id: v });
+                    } else if (form.status === 'paid' && form.type === 'expense') {
+                      setForm({ ...form, paid_by_id: v });
+                    } else {
+                      setForm({ ...form, owner_id: v });
+                    }
+                  }}
                 >
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
@@ -1439,13 +2040,62 @@ export default function FinancePage({
               )}
             </div>
 
+            {!customSplitValidation.valid && (
+              <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+                ⚠️ {customSplitValidation.message}
+              </p>
+            )}
+
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setOpen(false)}>Cancelar</Button>
-              <Button type="submit" className="bg-teal-600 hover:bg-teal-700 text-white font-bold" disabled={saveMutation.isPending}>
+              <Button
+                type="submit"
+                className="bg-teal-600 hover:bg-teal-700 text-white font-bold"
+                disabled={saveMutation.isPending || !customSplitValidation.valid}
+              >
                 {editing ? 'Salvar Alterações' : 'Salvar Lançamento'}
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal 3 Opções para Exclusão de Recorrentes / Parceladas (MOD-003) */}
+      <Dialog open={Boolean(pendingDeleteTx)} onOpenChange={(v) => !v && setPendingDeleteTx(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Excluir lançamento recorrente / parcelado</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            O lançamento <strong>"{pendingDeleteTx?.title}"</strong> faz parte de uma série. Como deseja excluir?
+          </p>
+          <DialogFooter className="flex-col sm:flex-row gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setPendingDeleteTx(null)}>
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                if (!pendingDeleteTx) return;
+                deleteMutation.mutate({ id: pendingDeleteTx.id, deleteGroup: false });
+                setPendingDeleteTx(null);
+              }}
+            >
+              Só este mês
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                if (!pendingDeleteTx) return;
+                deleteMutation.mutate({ id: pendingDeleteTx.id, deleteGroup: true });
+                setPendingDeleteTx(null);
+              }}
+            >
+              Este e futuros
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

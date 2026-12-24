@@ -16,7 +16,7 @@ import {
   ListTodo,
 } from 'lucide-react';
 import { api, Member, Project, TaskItem } from '@/lib/api';
-import { formatDateBR, getInitials } from '@/lib/format';
+import { formatDateBR, getInitials, getLocalTodayISO } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/hooks/useAuth';
 import { toast } from 'sonner';
@@ -49,7 +49,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalTodayISO();
 
   // Criação Rápida em 1 linha
   const [quickTitle, setQuickTitle] = useState('');
@@ -95,7 +95,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
   });
 
   const allTasks = tasksData?.tasks || [];
-  const members = membersData?.members || [];
+  const members = (membersData?.members || []).filter((m) => m.role !== 'tablet');
   const projects = projectsData?.projects || [];
 
   // Equilíbrio de carga da casa por membro

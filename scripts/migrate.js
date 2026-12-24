@@ -106,16 +106,31 @@ export async function runMigrations(customConnection = null) {
       const filePath = path.join(migrationsDir, file);
       const sqlContent = await fs.readFile(filePath, 'utf8');
 
-      // Executa apenas se o arquivo contiver instruções reais
+      // Executa instrução por instrução para garantir idempotência total mesmo após schema.sql consolidado
       if (sqlContent.trim().length > 0) {
-        try {
-          await connection.query(sqlContent);
-        } catch (queryErr) {
-          // Tratamento idempotente: caso a coluna (1060), tabela (1050) ou índice (1061) já exista no banco
-          if ([1050, 1060, 1061].includes(queryErr.errno)) {
-            console.warn(`[MIGRATIONS] ⚠️ Aviso idempotente em ${file} (${queryErr.code}): elemento já existe no banco. Marcando como aplicada.`);
-          } else {
-            throw queryErr;
+        const statements = sqlContent
+          .split(/;\s*(?:\r?\n|$)/)
+          .map((s) => s.trim())
+          .filter((s) => {
+            if (!s) return false;
+            const withoutComments = s
+              .split(/\r?\n/)
+              .filter((line) => !line.trim().startsWith('--'))
+              .join('\n')
+              .trim();
+            return withoutComments.length > 0;
+          });
+
+        for (const stmt of statements) {
+          try {
+            await connection.query(stmt);
+          } catch (queryErr) {
+            // Tratamento idempotente: tabela (1050), coluna (1060), índice (1061), PK múltipla (1068), drop inexistente (1091)
+            if ([1050, 1060, 1061, 1068, 1091].includes(queryErr.errno)) {
+              console.warn(`[MIGRATIONS] ⚠️ Aviso idempotente em ${file} (${queryErr.code}): elemento já atualizado.`);
+            } else {
+              throw queryErr;
+            }
           }
         }
       }

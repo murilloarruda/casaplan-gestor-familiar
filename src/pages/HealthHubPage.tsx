@@ -121,11 +121,11 @@ export default function HealthHubPage() {
 
   const { data: membersData } = useQuery({
     queryKey: ['members'],
-    queryFn: () => api.get<{ members: Array<{ id: string; name: string; color?: string }> }>('/api/members'),
+    queryFn: () => api.get<{ members: Array<{ id: string; name: string; color?: string; role?: string }> }>('/api/members'),
   });
 
   const profiles = profilesData?.profiles || [];
-  const familyMembers = membersData?.members || [];
+  const familyMembers = (membersData?.members || []).filter((m) => m.role !== 'tablet');
 
   useEffect(() => {
     if (profiles.length === 0) {
@@ -231,6 +231,7 @@ export default function HealthHubPage() {
       queryClient.invalidateQueries({ queryKey: ['emergency-profiles'] });
       toast.success('Dados clínicos sincronizados com o Cartão S.O.S.!');
     },
+    onError: (err: any) => toast.error(err.message || 'Não foi possível sincronizar com o Cartão S.O.S.'),
   });
 
   const openCreateProfile = (prefill?: { name?: string; type?: 'child' | 'adult' | 'pet'; color?: string }) => {

@@ -21,7 +21,7 @@ import {
   StickyNote,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { formatCurrency } from '@/lib/format';
+import { formatCurrency, getLocalTodayISO } from '@/lib/format';
 import { useAuth } from '@/hooks/useAuth';
 import { useAppSidebar } from '@/contexts/SidebarContext';
 import { toast } from 'sonner';
@@ -65,6 +65,7 @@ interface PeaceHubResponse {
     weeklyLimit: number;
     spentThisWeek: number;
     remainingWeek: number;
+    masked?: boolean;
     percentage: number;
     trafficLight: 'green' | 'yellow' | 'red';
     mondayStr: string;
@@ -126,7 +127,7 @@ function parseMysqlLocal(dtStr: string): Date {
 
 export function GuidedPeaceBar() {
   const { isAdmin } = useAuth();
-  const { isPrivacyMode } = useAppSidebar();
+  const { isPrivacyMode, openQuickAction } = useAppSidebar();
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const chimedCyclesRef = useRef<Set<string>>(new Set());
@@ -141,7 +142,7 @@ export function GuidedPeaceBar() {
   const [quickBarText, setQuickBarText] = useState('');
   const [tick, setTick] = useState(0);
 
-  const todayKey = `casaplan_defrost_${new Date().toISOString().slice(0, 10)}`;
+  const todayKey = `casaplan_defrost_${getLocalTodayISO()}`;
   const [defrostDismissed, setDefrostDismissed] = useState(
     () => localStorage.getItem(todayKey) === '1'
   );
@@ -446,20 +447,15 @@ export function GuidedPeaceBar() {
 
         <button
           type="button"
-          disabled={uploadingDoc}
-          onClick={() => fileInputRef.current?.click()}
-          className="group text-left p-3.5 sm:p-4 rounded-2xl border border-slate-200/95 dark:border-slate-800 border-b-[4px] border-b-pink-600/45 dark:border-b-pink-500/45 bg-gradient-to-b from-white via-white to-slate-50/90 dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 hover:border-pink-500/60 shadow-[0_4px_14px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[0_6px_16px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.06)] hover:shadow-md hover:-translate-y-[1px] active:translate-y-[2px] active:border-b-[2px] transition-all flex items-center gap-3 disabled:opacity-60 cursor-pointer"
+          onClick={() => openQuickAction('photo')}
+          className="group text-left p-3.5 sm:p-4 rounded-2xl border border-slate-200/95 dark:border-slate-800 border-b-[4px] border-b-pink-600/45 dark:border-b-pink-500/45 bg-gradient-to-b from-white via-white to-slate-50/90 dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 hover:border-pink-500/60 shadow-[0_4px_14px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[0_6px_16px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.06)] hover:shadow-md hover:-translate-y-[1px] active:translate-y-[2px] active:border-b-[2px] transition-all flex items-center gap-3 cursor-pointer"
         >
           <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-pink-500/15 to-pink-600/25 text-pink-700 dark:text-pink-300 ring-1 ring-inset ring-black/5 dark:ring-white/10 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-            {uploadingDoc ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
-            ) : (
-              <Camera className="w-5 h-5 stroke-[2.2]" />
-            )}
+            <Camera className="w-5 h-5 stroke-[2.2]" />
           </div>
           <div className="min-w-0">
             <p className="font-extrabold text-sm leading-tight truncate group-hover:text-pink-700 dark:group-hover:text-pink-300 transition-colors">
-              {uploadingDoc ? 'Salvando foto...' : 'Papel Médico'}
+              Papel Médico
             </p>
             <p className="text-[11px] text-muted-foreground truncate mt-0.5">
               1 foto guarda na Saúde
@@ -511,7 +507,7 @@ export function GuidedPeaceBar() {
                     )}
                   </div>
 
-                  {isPrivacyMode ? (
+                  {isPrivacyMode || sem.masked ? (
                     <div className="space-y-1">
                       <p className="text-base sm:text-lg font-extrabold leading-tight">
                         {sem.trafficLight === 'green'
@@ -521,7 +517,7 @@ export function GuidedPeaceBar() {
                             : 'Segurar delivery e extras nesta semana'}
                       </p>
                       <p className="text-[11px] text-muted-foreground">
-                        Modo Visitas ativo • valores em R$ ocultos no Painel
+                        {sem.masked ? 'Valores protegidos por PIN no Tablet' : 'Modo Visitas ativo • valores em R$ ocultos no Painel'}
                       </p>
                     </div>
                   ) : editingLimit ? (

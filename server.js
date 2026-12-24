@@ -24,16 +24,32 @@ const PORT = parseInt(process.env.PORT || '8086', 10);
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:8085';
 const JWT_SECRET = process.env.JWT_SECRET || 'casaplan_gestor_familiar_jwt_secret_2026';
 
-app.use(cors({ origin: '*' }));
+const ALLOWED_ORIGINS = process.env.CORS_ORIGINS
+  ? process.env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
+  : null;
+app.use(
+  cors({
+    origin: ALLOWED_ORIGINS || true,
+  })
+);
 app.use(express.json({ limit: '10mb' }));
 app.use('/api', (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   next();
 });
 
-// Servir uploads estáticos (avatares e comprovantes)
+// Servir uploads estáticos com cabeçalhos anti-XSS (bloqueia execução de scripts inline)
 const uploadsDir = path.join(__dirname, 'public', 'uploads');
-app.use('/uploads', express.static(uploadsDir));
+app.use(
+  '/uploads',
+  (_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox");
+    next();
+  },
+  express.static(uploadsDir)
+);
 
 // Rate limit leve para rotas de autenticação
 const authLimiter = rateLimit({
@@ -42,21 +58,68 @@ const authLimiter = rateLimit({
   message: { error: 'Muitas tentativas de acesso. Tente novamente em alguns minutos.' },
 });
 
-// Configuração do Multer para uploads locais
+const ALLOWED_UPLOAD_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.csv', '.txt']);
+const BLOCKED_MIME_PREFIXES = ['text/html', 'image/svg+xml', 'application/javascript', 'text/javascript', 'application/x-msdownload'];
+
+// Configuração do Multer para uploads locais seguros
 const storage = multer.diskStorage({
   destination: async (_req, _file, cb) => {
     await fs.mkdir(uploadsDir, { recursive: true });
     cb(null, uploadsDir);
   },
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname) || '.bin';
-    cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`);
+    const rawExt = (path.extname(file.originalname) || '').toLowerCase();
+    const safeExt = ALLOWED_UPLOAD_EXTS.has(rawExt) ? rawExt : '.bin';
+    cb(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${safeExt}`);
   },
 });
 const upload = multer({
   storage,
   limits: { fileSize: 8 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = (path.extname(file.originalname) || '').toLowerCase();
+    const mime = (file.mimetype || '').toLowerCase();
+    if (BLOCKED_MIME_PREFIXES.some((b) => mime.startsWith(b)) || ['.html', '.htm', '.svg', '.js', '.mjs', '.php', '.exe', '.bat', '.sh'].includes(ext)) {
+      return cb(new Error('Tipo de arquivo não permitido por segurança. Envie imagens (JPG/PNG/WebP) ou PDF.'));
+    }
+    if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
+      return cb(new Error('Formato inválido. Formatos aceitos: JPG, PNG, WebP, PDF, Office ou TXT.'));
+    }
+    cb(null, true);
+  },
 });
+
+// Criptografia simétrica AES-256-GCM para segredos sensíveis em repouso (ex: Pluggy client_secret)
+const SECRET_ENC_KEY = crypto
+  .createHash('sha256')
+  .update(process.env.ENCRYPTION_SECRET || `${JWT_SECRET}::casaplan_vault_aes256`)
+  .digest();
+
+function encryptSecret(plainText) {
+  if (!plainText) return '';
+  const str = String(plainText);
+  if (str.startsWith('enc:v1:')) return str;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', SECRET_ENC_KEY, iv);
+  const encrypted = Buffer.concat([cipher.update(str, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+function decryptSecret(storedText) {
+  if (!storedText) return '';
+  const str = String(storedText);
+  if (!str.startsWith('enc:v1:')) return str; // retrocompatível com registros anteriores
+  try {
+    const [, , ivHex, tagHex, dataHex] = str.split(':');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', SECRET_ENC_KEY, Buffer.from(ivHex, 'hex'));
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const decrypted = Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]);
+    return decrypted.toString('utf8');
+  } catch {
+    return '';
+  }
+}
 
 // ==============================================================================
 // 1. POOL MYSQL & INICIALIZAÇÃO
@@ -115,17 +178,27 @@ async function initDb() {
     console.warn('[MIGRATIONS] Aviso:', migErr.message || migErr);
   }
 
-  // Garante token seguro para o feed ICS
+  // Garante token seguro para o feed ICS e para o Webhook WhatsApp na família padrão
   const [tokenRows] = await connection.query(
-    `SELECT setting_value FROM family_settings WHERE setting_key = 'ics_feed_token'`
-  );
+    `SELECT setting_value FROM family_settings WHERE family_id = 'fam-default' AND setting_key = 'ics_feed_token'`
+  ).catch(() => [[]]);
   if (!tokenRows.length || tokenRows[0].setting_value === 'casaplan-feed-inicial-troque-em-configuracoes') {
     const newToken = crypto.randomBytes(24).toString('hex');
     await connection.query(
-      `INSERT INTO family_settings (setting_key, setting_value) VALUES ('ics_feed_token', ?)
+      `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES ('fam-default', 'ics_feed_token', ?)
        ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
       [newToken]
-    );
+    ).catch(() => {});
+  }
+  const [waSecRows] = await connection.query(
+    `SELECT setting_value FROM family_settings WHERE family_id = 'fam-default' AND setting_key = 'whatsapp_webhook_token'`
+  ).catch(() => [[]]);
+  if (!waSecRows.length || !waSecRows[0].setting_value) {
+    await connection.query(
+      `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES ('fam-default', 'whatsapp_webhook_token', ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+      [crypto.randomBytes(20).toString('hex')]
+    ).catch(() => {});
   }
 
   await connection.end();
@@ -231,6 +304,32 @@ function requireAdmin(req, res, next) {
   next();
 }
 
+// Protege dados financeiros, patrimoniais e do Cofre contra acesso direto pelo token do Tablet sem PIN validado
+function requireSensitiveAccess(req, res, next) {
+  if (req.userRole !== 'tablet') return next();
+  const pinToken = req.headers['x-pin-token'];
+  if (!pinToken || typeof pinToken !== 'string') {
+    return res.status(403).json({ error: 'Área protegida por PIN Parental no Tablet.', code: 'PIN_REQUIRED' });
+  }
+  try {
+    const decoded = jwt.verify(pinToken, JWT_SECRET);
+    if (decoded?.pinVerified && (decoded.family_id || 'fam-default') === req.familyId) {
+      return next();
+    }
+  } catch {
+    // token inválido ou expirado
+  }
+  return res.status(403).json({ error: 'Sessão de PIN expirada ou inválida. Digite o PIN de 4 dígitos.', code: 'PIN_REQUIRED' });
+}
+
+function signPinToken(req) {
+  return jwt.sign(
+    { userId: req.userId, family_id: req.familyId, pinVerified: true },
+    JWT_SECRET,
+    { expiresIn: '10m' }
+  );
+}
+
 function signToken(user) {
   return jwt.sign(
     { id: user.id, email: user.email, role: user.role, family_id: user.family_id || 'fam-default' },
@@ -268,18 +367,18 @@ app.get('/api/auth/status', async (_req, res) => {
   try {
     const [[countRow]] = await pool.query(`SELECT COUNT(*) AS total FROM users`);
     const [[nameRow]] = await pool.query(
-      `SELECT setting_value FROM family_settings WHERE setting_key = 'family_name'`
+      `SELECT setting_value FROM family_settings WHERE family_id = 'fam-default' AND setting_key = 'family_name' LIMIT 1`
     );
     res.json({
       hasUsers: Number(countRow.total) > 0,
-      familyName: nameRow?.setting_value || 'Nossa Família',
+      familyName: nameRow?.setting_value || 'CasaPlan',
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Criar Nova Família (Multi-Família: cria nova família isolada e conta do Administrador)
+// Criar Nova Família (Multi-Família: cria nova família 100% isolada e conta do Administrador)
 app.post('/api/auth/setup', authLimiter, async (req, res) => {
   try {
     const { name, email, password, familyName, relationship, monthly_income, parental_pin } = req.body;
@@ -309,21 +408,47 @@ app.post('/api/auth/setup', authLimiter, async (req, res) => {
     await pool.query(
       `INSERT INTO users (id, family_id, name, email, password_hash, role, relationship, monthly_income, color)
        VALUES (?, ?, ?, ?, ?, 'admin', ?, ?, '#0f766e')`,
-      [id, newFamilyId, name.trim(), normalizedEmail, hash, relationship || 'Administrador', Number(monthly_income || 0)]
+      [id, newFamilyId, name.trim(), normalizedEmail, hash, relationship || 'Administrador', Math.max(0, Number(monthly_income || 0))]
     );
 
-    if (isFirstFamily) {
+    const cleanPin = String(parental_pin || '').replace(/\D/g, '').slice(0, 4);
+    const initialSettings = [
+      ['family_name', cleanFamilyName],
+      ['default_split_mode', 'proportional'],
+      ['finance_default_split', 'proportional'],
+      ['ics_feed_token', crypto.randomBytes(24).toString('hex')],
+      ['whatsapp_webhook_token', crypto.randomBytes(20).toString('hex')],
+      ['weekly_spending_limit', '600'],
+      ['weather_city', 'São Paulo'],
+      ['weather_lat', '-23.5505'],
+      ['weather_lon', '-46.6333'],
+    ];
+    if (cleanPin.length === 4) {
+      initialSettings.push(['parental_pin', cleanPin]);
+    }
+    for (const [sKey, sVal] of initialSettings) {
       await pool.query(
-        `INSERT INTO family_settings (setting_key, setting_value) VALUES ('family_name', ?)
+        `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, ?, ?)
          ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-        [cleanFamilyName]
+        [newFamilyId, sKey, sVal]
       );
-      const cleanPin = String(parental_pin || '').replace(/\D/g, '').slice(0, 4);
-      if (cleanPin.length === 4) {
+    }
+
+    if (!isFirstFamily) {
+      const defaultStaples = [
+        ['Leite', '2 L', 'Mercado'],
+        ['Ovos', '1 dúzia', 'Hortifruti'],
+        ['Pão', '1 pct', 'Padaria'],
+        ['Café', '1 pct', 'Mercado'],
+        ['Arroz', '5 kg', 'Mercado'],
+        ['Feijão', '1 kg', 'Mercado'],
+        ['Frutas da semana', '1 kit', 'Hortifruti'],
+        ['Detergente', '2 un', 'Limpeza'],
+      ];
+      for (const [stName, stQty, stCat] of defaultStaples) {
         await pool.query(
-          `INSERT INTO family_settings (setting_key, setting_value) VALUES ('parental_pin', ?)
-           ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-          [cleanPin]
+          `INSERT IGNORE INTO pantry_staples (id, family_id, name, quantity, category) VALUES (?, ?, ?, ?, ?)`,
+          [uuid(), newFamilyId, stName, stQty, stCat]
         );
       }
     }
@@ -365,21 +490,21 @@ app.post('/api/auth/tablet/pair-code', authenticate, requireAdmin, async (req, r
   try {
     const { tablet_user_id, tablet_name, parental_pin } = req.body || {};
 
-    // Se o adulto informou um PIN de 4 dígitos, já salva/atualiza a proteção do Tablet
+    // Se o adulto informou um PIN de 4 dígitos, já salva/atualiza a proteção do Tablet desta família
     const cleanPin = String(parental_pin || '').replace(/\D/g, '').slice(0, 4);
     if (cleanPin.length === 4) {
       await pool.query(
-        `INSERT INTO family_settings (setting_key, setting_value) VALUES ('parental_pin', ?)
+        `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, 'parental_pin', ?)
          ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-        [cleanPin]
+        [req.familyId, cleanPin]
       );
     }
 
     let tabletUser = null;
     if (tablet_user_id) {
       const [[found]] = await pool.query(
-        `SELECT * FROM users WHERE id = ? AND role = 'tablet' AND is_active = 1`,
-        [tablet_user_id]
+        `SELECT * FROM users WHERE id = ? AND family_id = ? AND role = 'tablet' AND is_active = 1`,
+        [tablet_user_id, req.familyId]
       );
       tabletUser = found || null;
     }
@@ -500,9 +625,14 @@ app.put('/api/auth/me', authenticate, async (req, res) => {
   }
 });
 
-app.post('/api/uploads', authenticate, upload.single('file'), (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'Nenhum arquivo enviado.' });
-  res.json({ url: `/uploads/${req.file.filename}`, filename: req.file.originalname });
+app.post('/api/uploads', authenticate, (req, res) => {
+  upload.single('file')(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ error: err.message || 'Falha ao enviar arquivo.' });
+    }
+    if (!req.file) return res.status(400).json({ error: 'Nenhum arquivo enviado.' });
+    res.json({ url: `/uploads/${req.file.filename}`, filename: req.file.originalname });
+  });
 });
 
 // ==============================================================================
@@ -580,11 +710,12 @@ app.put('/api/members/:id', authenticate, requireAdmin, async (req, res) => {
     }
 
     if (fields.length > 0) {
-      params.push(req.params.id);
-      await pool.query(`UPDATE users SET ${fields.join(', ')} WHERE id = ?`, params);
+      params.push(req.params.id, req.familyId);
+      await pool.query(`UPDATE users SET ${fields.join(', ')} WHERE id = ? AND family_id = ?`, params);
     }
 
-    const [[member]] = await pool.query(`SELECT * FROM users WHERE id = ?`, [req.params.id]);
+    const [[member]] = await pool.query(`SELECT * FROM users WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
+    if (!member) return res.status(404).json({ error: 'Membro não encontrado.' });
     res.json({ member: sanitizeUser(member) });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -596,7 +727,7 @@ app.delete('/api/members/:id', authenticate, requireAdmin, async (req, res) => {
     if (req.params.id === req.userId) {
       return res.status(400).json({ error: 'Você não pode remover o seu próprio acesso.' });
     }
-    await pool.query(`DELETE FROM users WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM users WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -606,9 +737,12 @@ app.delete('/api/members/:id', authenticate, requireAdmin, async (req, res) => {
 // ==============================================================================
 // 5. CATEGORIAS
 // ==============================================================================
-app.get('/api/categories', authenticate, async (_req, res) => {
+app.get('/api/categories', authenticate, async (req, res) => {
   try {
-    const [rows] = await pool.query(`SELECT * FROM categories ORDER BY type ASC, (parent_id IS NOT NULL) ASC, name ASC`);
+    const [rows] = await pool.query(
+      `SELECT * FROM categories WHERE family_id IS NULL OR family_id = ? ORDER BY type ASC, (parent_id IS NOT NULL) ASC, name ASC`,
+      [req.familyId]
+    );
     res.json({ categories: rows });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -623,8 +757,8 @@ app.post('/api/categories', authenticate, async (req, res) => {
     }
     const id = uuid();
     await pool.query(
-      `INSERT INTO categories (id, name, type, parent_id, color, icon, is_default) VALUES (?, ?, ?, ?, ?, ?, 0)`,
-      [id, name.trim(), type, parent_id || null, color || '#64748b', icon || 'tag']
+      `INSERT INTO categories (id, family_id, name, type, parent_id, color, icon, is_default) VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
+      [id, req.familyId, name.trim(), type, parent_id || null, color || '#64748b', icon || 'tag']
     );
     const [[category]] = await pool.query(`SELECT * FROM categories WHERE id = ?`, [id]);
     res.status(201).json({ category });
@@ -655,10 +789,16 @@ app.put('/api/categories/:id', authenticate, async (req, res) => {
       params.push(String(icon).trim().slice(0, 40));
     }
     if (fields.length > 0) {
-      params.push(req.params.id);
-      await pool.query(`UPDATE categories SET ${fields.join(', ')} WHERE id = ?`, params);
+      params.push(req.params.id, req.familyId);
+      await pool.query(
+        `UPDATE categories SET ${fields.join(', ')} WHERE id = ? AND (family_id = ? OR (is_default = 1 AND ? = 'fam-default'))`,
+        [...params, req.familyId]
+      );
     }
-    const [[category]] = await pool.query(`SELECT * FROM categories WHERE id = ?`, [req.params.id]);
+    const [[category]] = await pool.query(
+      `SELECT * FROM categories WHERE id = ? AND (family_id IS NULL OR family_id = ?)`,
+      [req.params.id, req.familyId]
+    );
     res.json({ category });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -667,7 +807,7 @@ app.put('/api/categories/:id', authenticate, async (req, res) => {
 
 app.delete('/api/categories/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM categories WHERE id = ? AND is_default = 0`, [req.params.id]);
+    await pool.query(`DELETE FROM categories WHERE id = ? AND family_id = ? AND is_default = 0`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -677,7 +817,7 @@ app.delete('/api/categories/:id', authenticate, async (req, res) => {
 // ==============================================================================
 // 6. TRANSAÇÕES (CONTAS A PAGAR, SALÁRIOS, PARCELAS, RECORRÊNCIA & RATEIO)
 // ==============================================================================
-async function computeSplits(amount, splitType, splitMemberIds, customSplits) {
+async function computeSplits(amount, splitType, splitMemberIds, customSplits, familyId = 'fam-default') {
   if (!splitType || splitType === 'none') return [];
   const cleanAmount = Number(amount || 0);
 
@@ -717,12 +857,15 @@ async function computeSplits(amount, splitType, splitMemberIds, customSplits) {
   if (Array.isArray(splitMemberIds) && splitMemberIds.length > 0) {
     const placeholders = splitMemberIds.map(() => '?').join(',');
     const [rows] = await pool.query(
-      `SELECT id, monthly_income FROM users WHERE id IN (${placeholders}) AND is_active = 1 AND role != 'tablet'`,
-      splitMemberIds
+      `SELECT id, monthly_income FROM users WHERE family_id = ? AND id IN (${placeholders}) AND is_active = 1 AND role != 'tablet'`,
+      [familyId, ...splitMemberIds]
     );
     members = rows;
   } else {
-    const [rows] = await pool.query(`SELECT id, monthly_income FROM users WHERE is_active = 1 AND role != 'tablet'`);
+    const [rows] = await pool.query(
+      `SELECT id, monthly_income FROM users WHERE family_id = ? AND is_active = 1 AND role != 'tablet'`,
+      [familyId]
+    );
     members = rows;
   }
 
@@ -815,7 +958,7 @@ async function fetchTransactionsWithSplits(whereSql, params, userId) {
   });
 }
 
-app.get('/api/transactions', authenticate, async (req, res) => {
+app.get('/api/transactions', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { month, type, status, category_id, credit_card_id, project_id, owner_id } = req.query;
     const where = ['t.family_id = ?'];
@@ -846,7 +989,7 @@ app.get('/api/transactions', authenticate, async (req, res) => {
   }
 });
 
-app.post('/api/transactions', authenticate, async (req, res) => {
+app.post('/api/transactions', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const {
       title, description, type, amount, category_id, due_date, paid_date,
@@ -858,8 +1001,9 @@ app.post('/api/transactions', authenticate, async (req, res) => {
       attachment_url = null, is_irpf_deductible = false, irpf_category = null,
     } = req.body;
 
-    if (!title || !['expense', 'income'].includes(type) || !amount || !due_date) {
-      return res.status(400).json({ error: 'Título, tipo, valor e data de vencimento são obrigatórios.' });
+    const numericAmount = Number(amount);
+    if (!title?.trim() || !['expense', 'income'].includes(type) || !Number.isFinite(numericAmount) || numericAmount <= 0 || !due_date) {
+      return res.status(400).json({ error: 'Título, tipo, valor positivo válido e data de vencimento são obrigatórios.' });
     }
 
     const totalInstallments = Math.max(1, Math.min(60, parseInt(installment_total || 1, 10)));
@@ -870,7 +1014,7 @@ app.post('/api/transactions', authenticate, async (req, res) => {
     // Se tiver cartão de crédito, descobre o closing_day para calcular invoice_month
     let cardClosingDay = 10;
     if (credit_card_id) {
-      const [[card]] = await pool.query(`SELECT closing_day FROM credit_cards WHERE id = ?`, [credit_card_id]);
+      const [[card]] = await pool.query(`SELECT closing_day FROM credit_cards WHERE id = ? AND family_id = ?`, [credit_card_id, req.familyId]);
       if (card) cardClosingDay = card.closing_day;
     }
 
@@ -880,8 +1024,8 @@ app.post('/api/transactions', authenticate, async (req, res) => {
 
     const count = totalInstallments > 1 ? totalInstallments : totalRecurrences;
     const perItemAmount = totalInstallments > 1
-      ? Number((Number(amount) / totalInstallments).toFixed(2))
-      : Number(amount);
+      ? Number((numericAmount / totalInstallments).toFixed(2))
+      : Number(numericAmount.toFixed(2));
 
     for (let i = 0; i < count; i++) {
       const id = uuid();
@@ -945,7 +1089,7 @@ app.post('/api/transactions', authenticate, async (req, res) => {
       );
 
       if (type === 'expense' && split_type && split_type !== 'none') {
-        const splits = await computeSplits(perItemAmount, split_type, split_member_ids, custom_splits);
+        const splits = await computeSplits(perItemAmount, split_type, split_member_ids, custom_splits, req.familyId);
         for (const s of splits) {
           await pool.query(
             `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount, is_settled)
@@ -964,7 +1108,7 @@ app.post('/api/transactions', authenticate, async (req, res) => {
   }
 });
 
-app.put('/api/transactions/:id', authenticate, async (req, res) => {
+app.put('/api/transactions/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const {
       title, description, type, amount, category_id, due_date, paid_date,
@@ -974,7 +1118,11 @@ app.put('/api/transactions/:id', authenticate, async (req, res) => {
       is_irpf_deductible, irpf_category,
     } = req.body;
 
-    await pool.query(
+    if (amount !== undefined && (!Number.isFinite(Number(amount)) || Number(amount) <= 0)) {
+      return res.status(400).json({ error: 'Informe um valor positivo válido.' });
+    }
+
+    const [upd] = await pool.query(
       `UPDATE transactions SET
         title = COALESCE(?, title),
         description = ?,
@@ -996,7 +1144,7 @@ app.put('/api/transactions/:id', authenticate, async (req, res) => {
         attachment_url = COALESCE(?, attachment_url),
         is_irpf_deductible = COALESCE(?, is_irpf_deductible),
         irpf_category = ?
-       WHERE id = ?`,
+       WHERE id = ? AND family_id = ?`,
       [
         title?.trim() || null,
         description ?? null,
@@ -1019,20 +1167,24 @@ app.put('/api/transactions/:id', authenticate, async (req, res) => {
         is_irpf_deductible !== undefined ? (is_irpf_deductible ? 1 : 0) : null,
         is_irpf_deductible ? (irpf_category?.trim() || 'Saúde') : null,
         req.params.id,
+        req.familyId,
       ]
     );
+    if (upd.affectedRows === 0) return res.status(404).json({ error: 'Transação não encontrada.' });
 
     if (split_type !== undefined) {
       await pool.query(`DELETE FROM transaction_splits WHERE transaction_id = ?`, [req.params.id]);
       if (split_type !== 'none') {
-        const [[tx]] = await pool.query(`SELECT amount, paid_by_id, status FROM transactions WHERE id = ?`, [req.params.id]);
-        const splits = await computeSplits(Number(tx.amount), split_type, split_member_ids, custom_splits);
-        for (const s of splits) {
-          await pool.query(
-            `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount, is_settled)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-            [uuid(), req.params.id, s.member_id, s.share_percentage, s.share_amount, tx.paid_by_id === s.member_id && tx.status === 'paid' ? 1 : 0]
-          );
+        const [[tx]] = await pool.query(`SELECT amount, paid_by_id, status FROM transactions WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
+        if (tx) {
+          const splits = await computeSplits(Number(tx.amount), split_type, split_member_ids, custom_splits, req.familyId);
+          for (const s of splits) {
+            await pool.query(
+              `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount, is_settled)
+               VALUES (?, ?, ?, ?, ?, ?)`,
+              [uuid(), req.params.id, s.member_id, s.share_percentage, s.share_amount, tx.paid_by_id === s.member_id && tx.status === 'paid' ? 1 : 0]
+            );
+          }
         }
       }
     }
@@ -1043,17 +1195,18 @@ app.put('/api/transactions/:id', authenticate, async (req, res) => {
   }
 });
 
-app.patch('/api/transactions/:id/pay', authenticate, async (req, res) => {
+app.patch('/api/transactions/:id/pay', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { status, paid_by_id, paid_date } = req.body;
     const nextStatus = status || 'paid';
     const nextPaidDate = nextStatus === 'paid' ? (paid_date || formatDateOnly(new Date())) : null;
     const nextPaidBy = nextStatus === 'paid' ? (paid_by_id || req.userId) : null;
 
-    await pool.query(
-      `UPDATE transactions SET status = ?, paid_date = ?, paid_by_id = ? WHERE id = ?`,
-      [nextStatus, nextPaidDate, nextPaidBy, req.params.id]
+    const [upd] = await pool.query(
+      `UPDATE transactions SET status = ?, paid_date = ?, paid_by_id = ? WHERE id = ? AND family_id = ?`,
+      [nextStatus, nextPaidDate, nextPaidBy, req.params.id, req.familyId]
     );
+    if (upd.affectedRows === 0) return res.status(404).json({ error: 'Transação não encontrada.' });
 
     if (nextStatus === 'paid' && nextPaidBy) {
       await pool.query(
@@ -1075,12 +1228,15 @@ app.patch('/api/transactions/:id/pay', authenticate, async (req, res) => {
   }
 });
 
-app.patch('/api/splits/:splitId/settle', authenticate, async (req, res) => {
+app.patch('/api/splits/:splitId/settle', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { is_settled } = req.body;
     await pool.query(
-      `UPDATE transaction_splits SET is_settled = ?, settled_at = ? WHERE id = ?`,
-      [is_settled ? 1 : 0, is_settled ? new Date() : null, req.params.splitId]
+      `UPDATE transaction_splits s
+       JOIN transactions t ON t.id = s.transaction_id
+       SET s.is_settled = ?, s.settled_at = ?
+       WHERE s.id = ? AND t.family_id = ?`,
+      [is_settled ? 1 : 0, is_settled ? new Date() : null, req.params.splitId, req.familyId]
     );
     res.json({ ok: true });
   } catch (err) {
@@ -1089,7 +1245,7 @@ app.patch('/api/splits/:splitId/settle', authenticate, async (req, res) => {
 });
 
 // Quitar acertos abertos do mês (todos ou entre um par específico de membros)
-app.post('/api/splits/settle-month', authenticate, async (req, res) => {
+app.post('/api/splits/settle-month', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { month, from_member_id = null, to_member_id = null } = req.body;
     const targetMonth = month || formatDateOnly(new Date()).slice(0, 7);
@@ -1099,7 +1255,8 @@ app.post('/api/splits/settle-month', authenticate, async (req, res) => {
         `UPDATE transaction_splits s
          JOIN transactions t ON t.id = s.transaction_id
          SET s.is_settled = 1, s.settled_at = NOW()
-         WHERE s.is_settled = 0
+         WHERE t.family_id = ?
+           AND s.is_settled = 0
            AND t.type = 'expense' AND t.status = 'paid'
            AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?)
            AND (
@@ -1107,7 +1264,7 @@ app.post('/api/splits/settle-month', authenticate, async (req, res) => {
              OR
              (s.member_id = ? AND COALESCE(t.paid_by_id, t.owner_id) = ?)
            )`,
-        [targetMonth, targetMonth, from_member_id, to_member_id, to_member_id, from_member_id]
+        [req.familyId, targetMonth, targetMonth, from_member_id, to_member_id, to_member_id, from_member_id]
       );
       return res.json({ ok: true, settledCount: result.affectedRows || 0 });
     }
@@ -1116,10 +1273,11 @@ app.post('/api/splits/settle-month', authenticate, async (req, res) => {
       `UPDATE transaction_splits s
        JOIN transactions t ON t.id = s.transaction_id
        SET s.is_settled = 1, s.settled_at = NOW()
-       WHERE s.is_settled = 0
+       WHERE t.family_id = ?
+         AND s.is_settled = 0
          AND t.type = 'expense' AND t.status = 'paid'
          AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?)`,
-      [targetMonth, targetMonth]
+      [req.familyId, targetMonth, targetMonth]
     );
     res.json({ ok: true, settledCount: result.affectedRows || 0 });
   } catch (err) {
@@ -1127,56 +1285,61 @@ app.post('/api/splits/settle-month', authenticate, async (req, res) => {
   }
 });
 
-// Regra padrão de divisão das contas compartilhadas da família
-app.get('/api/finance/family-rule', authenticate, async (_req, res) => {
+// Regra padrão de divisão das contas compartilhadas da família (sincronizada com default_split_mode)
+app.get('/api/finance/family-rule', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const [[row]] = await pool.query(
-      `SELECT setting_value FROM family_settings WHERE setting_key = 'finance_default_split' LIMIT 1`
+      `SELECT setting_value FROM family_settings WHERE family_id = ? AND setting_key IN ('default_split_mode', 'finance_default_split') ORDER BY FIELD(setting_key, 'default_split_mode', 'finance_default_split') LIMIT 1`,
+      [req.familyId]
     );
-    res.json({ default_split_mode: row?.setting_value === 'equal' ? 'equal' : 'proportional' });
+    const val = row?.setting_value;
+    res.json({ default_split_mode: val === 'equal' ? 'equal' : val === 'none' ? 'none' : 'proportional' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.put('/api/finance/family-rule', authenticate, async (req, res) => {
+app.put('/api/finance/family-rule', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    const mode = req.body?.default_split_mode === 'equal' ? 'equal' : 'proportional';
-    await pool.query(
-      `INSERT INTO family_settings (setting_key, setting_value) VALUES ('finance_default_split', ?)
-       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-      [mode]
-    );
+    const raw = req.body?.default_split_mode;
+    const mode = raw === 'equal' ? 'equal' : raw === 'none' ? 'none' : 'proportional';
+    for (const k of ['default_split_mode', 'finance_default_split']) {
+      await pool.query(
+        `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+        [req.familyId, k, mode]
+      );
+    }
     res.json({ ok: true, default_split_mode: mode });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.delete('/api/transactions/:id', authenticate, async (req, res) => {
+app.delete('/api/transactions/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const deleteGroup = req.query.deleteGroup === 'true';
     if (deleteGroup) {
       const [[tx]] = await pool.query(
-        `SELECT installment_group_id, recurrence_group_id, due_date FROM transactions WHERE id = ?`,
-        [req.params.id]
+        `SELECT installment_group_id, recurrence_group_id, due_date FROM transactions WHERE id = ? AND family_id = ?`,
+        [req.params.id, req.familyId]
       );
       if (tx?.installment_group_id) {
         await pool.query(
-          `DELETE FROM transactions WHERE installment_group_id = ? AND due_date >= ?`,
-          [tx.installment_group_id, tx.due_date]
+          `DELETE FROM transactions WHERE family_id = ? AND installment_group_id = ? AND due_date >= ?`,
+          [req.familyId, tx.installment_group_id, tx.due_date]
         );
         return res.json({ ok: true });
       }
       if (tx?.recurrence_group_id) {
         await pool.query(
-          `DELETE FROM transactions WHERE recurrence_group_id = ? AND due_date >= ?`,
-          [tx.recurrence_group_id, tx.due_date]
+          `DELETE FROM transactions WHERE family_id = ? AND recurrence_group_id = ? AND due_date >= ?`,
+          [req.familyId, tx.recurrence_group_id, tx.due_date]
         );
         return res.json({ ok: true });
       }
     }
-    await pool.query(`DELETE FROM transactions WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM transactions WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1184,20 +1347,24 @@ app.delete('/api/transactions/:id', authenticate, async (req, res) => {
 });
 
 // Resumo Financeiro Consolidado + Rateio entre Membros
-app.get('/api/finance/summary', authenticate, async (req, res) => {
+app.get('/api/finance/summary', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const month = req.query.month || formatDateOnly(new Date()).slice(0, 7);
     const transactions = await fetchTransactionsWithSplits(
-      `WHERE DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?`,
-      [month, month],
+      `WHERE t.family_id = ? AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?)`,
+      [req.familyId, month, month],
       req.userId
     );
 
-    const [members] = await pool.query(`SELECT id, name, color, monthly_income, relationship FROM users WHERE is_active = 1`);
+    const [members] = await pool.query(
+      `SELECT id, name, color, monthly_income, relationship FROM users WHERE family_id = ? AND is_active = 1 AND role != 'tablet'`,
+      [req.familyId]
+    );
     const [[ruleRow]] = await pool.query(
-      `SELECT setting_value FROM family_settings WHERE setting_key = 'finance_default_split' LIMIT 1`
+      `SELECT setting_value FROM family_settings WHERE family_id = ? AND setting_key IN ('default_split_mode', 'finance_default_split') ORDER BY FIELD(setting_key, 'default_split_mode', 'finance_default_split') LIMIT 1`,
+      [req.familyId]
     ).catch(() => [[null]]);
-    const defaultSplitMode = ruleRow?.setting_value === 'equal' ? 'equal' : 'proportional';
+    const defaultSplitMode = ruleRow?.setting_value === 'equal' ? 'equal' : ruleRow?.setting_value === 'none' ? 'none' : 'proportional';
 
     let totalIncome = 0;
     let receivedIncome = 0;
@@ -1313,22 +1480,26 @@ app.get('/api/finance/summary', authenticate, async (req, res) => {
       }
     }
 
-    // Histórico dos últimos 6 meses
-    const history = [];
+    // Histórico dos últimos 6 meses em 1 única query agregada (sem N+1)
+    const targetMonths = [];
     for (let i = 5; i >= 0; i--) {
-      const targetMonth = addMonths(`${month}-01`, -i).slice(0, 7);
-      const [hRows] = await pool.query(
-        `SELECT type, SUM(amount) AS total
-         FROM transactions
-         WHERE status != 'cancelled' AND (DATE_FORMAT(due_date, '%Y-%m') = ? OR invoice_month = ?)
-           AND (visibility = 'family' OR owner_id = ?)
-         GROUP BY type`,
-        [targetMonth, targetMonth, req.userId]
-      );
-      const inc = Number(hRows.find((r) => r.type === 'income')?.total || 0);
-      const exp = Number(hRows.find((r) => r.type === 'expense')?.total || 0);
-      history.push({ month: targetMonth, income: inc, expense: exp, balance: inc - exp });
+      targetMonths.push(addMonths(`${month}-01`, -i).slice(0, 7));
     }
+    const monthPlaceholders = targetMonths.map(() => '?').join(',');
+    const [hAllRows] = await pool.query(
+      `SELECT COALESCE(invoice_month, DATE_FORMAT(due_date, '%Y-%m')) AS eff_month, type, SUM(amount) AS total
+       FROM transactions
+       WHERE family_id = ? AND status != 'cancelled'
+         AND COALESCE(invoice_month, DATE_FORMAT(due_date, '%Y-%m')) IN (${monthPlaceholders})
+         AND (visibility = 'family' OR owner_id = ?)
+       GROUP BY eff_month, type`,
+      [req.familyId, ...targetMonths, req.userId]
+    );
+    const history = targetMonths.map((tm) => {
+      const inc = Number(hAllRows.find((r) => r.eff_month === tm && r.type === 'income')?.total || 0);
+      const exp = Number(hAllRows.find((r) => r.eff_month === tm && r.type === 'expense')?.total || 0);
+      return { month: tm, income: inc, expense: exp, balance: Number((inc - exp).toFixed(2)) };
+    });
 
     const rawMembers = Array.from(memberStatsMap.values());
     const effectiveFamilyIncome = rawMembers.reduce(
@@ -1436,37 +1607,43 @@ app.get('/api/finance/summary', authenticate, async (req, res) => {
 // ==============================================================================
 // 7. CARTÕES DE CRÉDITO & FATURAS
 // ==============================================================================
-app.get('/api/credit-cards', authenticate, async (req, res) => {
+app.get('/api/credit-cards', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const month = req.query.month || formatDateOnly(new Date()).slice(0, 7);
     const [cards] = await pool.query(
       `SELECT cc.*, u.name AS owner_name, u.color AS owner_color
        FROM credit_cards cc
        JOIN users u ON u.id = cc.owner_id
-       WHERE cc.is_active = 1
-       ORDER BY cc.name ASC`
+       WHERE cc.family_id = ? AND cc.is_active = 1
+       ORDER BY cc.name ASC`,
+      [req.familyId]
     );
 
     const visibleCards = cards.filter((c) => c.visibility === 'family' || c.owner_id === req.userId);
-    const result = [];
+    if (visibleCards.length === 0) return res.json({ cards: [] });
 
-    for (const card of visibleCards) {
-      const items = await fetchTransactionsWithSplits(
-        `WHERE t.credit_card_id = ? AND t.invoice_month = ? AND t.status != 'cancelled'`,
-        [card.id, month],
-        req.userId
-      );
-      const [[openRow]] = await pool.query(
-        `SELECT COALESCE(SUM(amount), 0) AS total_open
-         FROM transactions
-         WHERE credit_card_id = ? AND status = 'pending'`,
-        [card.id]
-      );
+    const cardIds = visibleCards.map((c) => c.id);
+    const ph = cardIds.map(() => '?').join(',');
+    const allItems = await fetchTransactionsWithSplits(
+      `WHERE t.family_id = ? AND t.credit_card_id IN (${ph}) AND t.invoice_month = ? AND t.status != 'cancelled'`,
+      [req.familyId, ...cardIds, month],
+      req.userId
+    );
+    const [openRows] = await pool.query(
+      `SELECT credit_card_id, COALESCE(SUM(amount), 0) AS total_open
+       FROM transactions
+       WHERE family_id = ? AND credit_card_id IN (${ph}) AND status = 'pending'
+       GROUP BY credit_card_id`,
+      [req.familyId, ...cardIds]
+    );
+    const openByCard = new Map(openRows.map((r) => [r.credit_card_id, Number(r.total_open || 0)]));
+
+    const result = visibleCards.map((card) => {
+      const items = allItems.filter((i) => i.credit_card_id === card.id);
       const invoiceTotal = items.reduce((sum, i) => sum + i.amount, 0);
       const invoicePaid = items.length > 0 && items.every((i) => i.status === 'paid');
-      const totalOpen = Number(openRow.total_open || 0);
-
-      result.push({
+      const totalOpen = openByCard.get(card.id) || 0;
+      return {
         ...card,
         credit_limit: Number(card.credit_limit),
         invoice_month: month,
@@ -1475,8 +1652,8 @@ app.get('/api/credit-cards', authenticate, async (req, res) => {
         used_limit: Number(totalOpen.toFixed(2)),
         available_limit: Number(Math.max(0, Number(card.credit_limit) - totalOpen).toFixed(2)),
         items,
-      });
-    }
+      };
+    });
 
     res.json({ cards: result });
   } catch (err) {
@@ -1484,22 +1661,23 @@ app.get('/api/credit-cards', authenticate, async (req, res) => {
   }
 });
 
-app.post('/api/credit-cards', authenticate, async (req, res) => {
+app.post('/api/credit-cards', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { name, brand, last_four, credit_limit, closing_day, due_day, owner_id, visibility, color } = req.body;
-    if (!name) return res.status(400).json({ error: 'Nome do cartão é obrigatório.' });
+    if (!name?.trim()) return res.status(400).json({ error: 'Nome do cartão é obrigatório.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO credit_cards (id, name, brand, last_four, credit_limit, closing_day, due_day, owner_id, visibility, color)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO credit_cards (id, family_id, name, brand, last_four, credit_limit, closing_day, due_day, owner_id, visibility, color)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
+        req.familyId,
         name.trim(),
         brand || 'Mastercard',
-        last_four || null,
-        Number(credit_limit || 0),
-        parseInt(closing_day || 10, 10),
-        parseInt(due_day || 17, 10),
+        last_four ? String(last_four).replace(/\D/g, '').slice(-4) : null,
+        Math.max(0, Number(credit_limit || 0)),
+        Math.max(1, Math.min(31, parseInt(closing_day || 10, 10))),
+        Math.max(1, Math.min(31, parseInt(due_day || 17, 10))),
         owner_id || req.userId,
         visibility || 'family',
         color || '#1e293b',
@@ -1511,7 +1689,7 @@ app.post('/api/credit-cards', authenticate, async (req, res) => {
   }
 });
 
-app.put('/api/credit-cards/:id', authenticate, async (req, res) => {
+app.put('/api/credit-cards/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { name, brand, last_four, credit_limit, closing_day, due_day, owner_id, visibility, color } = req.body;
     await pool.query(
@@ -1525,18 +1703,19 @@ app.put('/api/credit-cards/:id', authenticate, async (req, res) => {
         owner_id = COALESCE(?, owner_id),
         visibility = COALESCE(?, visibility),
         color = COALESCE(?, color)
-       WHERE id = ?`,
+       WHERE id = ? AND family_id = ?`,
       [
         name?.trim() || null,
         brand || null,
-        last_four || null,
-        credit_limit !== undefined ? Number(credit_limit) : null,
-        closing_day !== undefined ? parseInt(closing_day, 10) : null,
-        due_day !== undefined ? parseInt(due_day, 10) : null,
+        last_four ? String(last_four).replace(/\D/g, '').slice(-4) : null,
+        credit_limit !== undefined ? Math.max(0, Number(credit_limit)) : null,
+        closing_day !== undefined ? Math.max(1, Math.min(31, parseInt(closing_day, 10))) : null,
+        due_day !== undefined ? Math.max(1, Math.min(31, parseInt(due_day, 10))) : null,
         owner_id || null,
         visibility || null,
         color || null,
         req.params.id,
+        req.familyId,
       ]
     );
     res.json({ ok: true });
@@ -1545,16 +1724,16 @@ app.put('/api/credit-cards/:id', authenticate, async (req, res) => {
   }
 });
 
-app.delete('/api/credit-cards/:id', authenticate, async (req, res) => {
+app.delete('/api/credit-cards/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    await pool.query(`UPDATE credit_cards SET is_active = 0 WHERE id = ?`, [req.params.id]);
+    await pool.query(`UPDATE credit_cards SET is_active = 0 WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/credit-cards/:id/pay-invoice', authenticate, async (req, res) => {
+app.post('/api/credit-cards/:id/pay-invoice', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { month, paid_by_id } = req.body;
     if (!month) return res.status(400).json({ error: 'Informe o mês da fatura (YYYY-MM).' });
@@ -1563,15 +1742,15 @@ app.post('/api/credit-cards/:id/pay-invoice', authenticate, async (req, res) => 
     await pool.query(
       `UPDATE transactions
        SET status = 'paid', paid_date = ?, paid_by_id = ?
-       WHERE credit_card_id = ? AND invoice_month = ? AND status = 'pending'`,
-      [today, payerId, req.params.id, month]
+       WHERE family_id = ? AND credit_card_id = ? AND invoice_month = ? AND status = 'pending'`,
+      [today, payerId, req.familyId, req.params.id, month]
     );
     await pool.query(
       `UPDATE transaction_splits s
        JOIN transactions t ON t.id = s.transaction_id
        SET s.is_settled = 1, s.settled_at = NOW()
-       WHERE t.credit_card_id = ? AND t.invoice_month = ? AND s.member_id = ?`,
-      [req.params.id, month, payerId]
+       WHERE t.family_id = ? AND t.credit_card_id = ? AND t.invoice_month = ? AND s.member_id = ?`,
+      [req.familyId, req.params.id, month, payerId]
     );
     res.json({ ok: true });
   } catch (err) {
@@ -1584,12 +1763,20 @@ app.post('/api/credit-cards/:id/pay-invoice', authenticate, async (req, res) => 
 // ==============================================================================
 app.get('/api/tasks', authenticate, async (req, res) => {
   try {
-    const { status, assigned_to, project_id } = req.query;
-    const where = ['1 = 1'];
-    const params = [];
-    if (status && status !== 'all') { where.push(`t.status = ?`); params.push(status); }
+    const { status, assigned_to, project_id, limit } = req.query;
+    const where = ['t.family_id = ?'];
+    const params = [req.familyId];
+    if (status === 'open') {
+      where.push(`t.status != 'done'`);
+    } else if (status && status !== 'all') {
+      where.push(`t.status = ?`);
+      params.push(status);
+    }
     if (assigned_to && assigned_to !== 'all') { where.push(`t.assigned_to = ?`); params.push(assigned_to); }
     if (project_id) { where.push(`t.project_id = ?`); params.push(project_id); }
+
+    const parsedLimit = limit ? Math.max(1, Math.min(500, parseInt(String(limit), 10))) : null;
+    const limitSql = parsedLimit ? ` LIMIT ${parsedLimit}` : '';
 
     const [rows] = await pool.query(
       `SELECT t.*,
@@ -1601,7 +1788,7 @@ app.get('/api/tasks', authenticate, async (req, res) => {
        LEFT JOIN users c ON c.id = t.created_by
        LEFT JOIN projects p ON p.id = t.project_id
        WHERE ${where.join(' AND ')}
-       ORDER BY FIELD(t.status, 'in_progress', 'todo', 'done'), t.due_date IS NULL, t.due_date ASC, FIELD(t.priority, 'urgent', 'high', 'medium', 'low')`,
+       ORDER BY FIELD(t.status, 'in_progress', 'todo', 'done'), t.due_date IS NULL, t.due_date ASC, FIELD(t.priority, 'urgent', 'high', 'medium', 'low')${limitSql}`,
       params
     );
 
@@ -1631,11 +1818,11 @@ app.post('/api/tasks', authenticate, async (req, res) => {
     const id = uuid();
     await pool.query(
       `INSERT INTO tasks (
-        id, title, description, status, priority, category, due_date, due_time,
+        id, family_id, title, description, status, priority, category, due_date, due_time,
         is_recurring, recurrence_interval, assigned_to, created_by, project_id, visibility, shared_with
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        id, title.trim(), description || null, status, priority, category,
+        id, req.familyId, title.trim(), description || null, status, priority, category,
         due_date || null, due_time || null, is_recurring ? 1 : 0,
         is_recurring ? (recurrence_interval || 'weekly') : null,
         assigned_to || null, req.userId, project_id || null,
@@ -1655,7 +1842,7 @@ app.put('/api/tasks/:id', authenticate, async (req, res) => {
       is_recurring, recurrence_interval, assigned_to, project_id, visibility, shared_with,
     } = req.body;
 
-    const [[prev]] = await pool.query(`SELECT * FROM tasks WHERE id = ?`, [req.params.id]);
+    const [[prev]] = await pool.query(`SELECT * FROM tasks WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     if (!prev) return res.status(404).json({ error: 'Tarefa não encontrada.' });
 
     const nextStatus = status || prev.status;
@@ -1677,7 +1864,7 @@ app.put('/api/tasks/:id', authenticate, async (req, res) => {
         visibility = COALESCE(?, visibility),
         shared_with = COALESCE(?, shared_with),
         completed_at = ?
-       WHERE id = ?`,
+       WHERE id = ? AND family_id = ?`,
       [
         title?.trim() || null,
         description !== undefined ? description : prev.description,
@@ -1694,6 +1881,7 @@ app.put('/api/tasks/:id', authenticate, async (req, res) => {
         shared_with !== undefined ? JSON.stringify(shared_with) : null,
         completedAt,
         req.params.id,
+        req.familyId,
       ]
     );
 
@@ -1717,11 +1905,11 @@ app.put('/api/tasks/:id', authenticate, async (req, res) => {
 
       await pool.query(
         `INSERT INTO tasks (
-          id, title, description, status, priority, category, due_date, due_time,
+          id, family_id, title, description, status, priority, category, due_date, due_time,
           is_recurring, recurrence_interval, assigned_to, created_by, project_id, visibility, shared_with
-        ) VALUES (?, ?, ?, 'todo', ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
         [
-          uuid(), prev.title, prev.description, prev.priority, prev.category, nextDue, prev.due_time,
+          uuid(), req.familyId, prev.title, prev.description, prev.priority, prev.category, nextDue, prev.due_time,
           prev.recurrence_interval, prev.assigned_to, prev.created_by, prev.project_id,
           prev.visibility, typeof prev.shared_with === 'string' ? prev.shared_with : JSON.stringify(prev.shared_with || []),
         ]
@@ -1736,7 +1924,7 @@ app.put('/api/tasks/:id', authenticate, async (req, res) => {
 
 app.delete('/api/tasks/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM tasks WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM tasks WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1744,7 +1932,7 @@ app.delete('/api/tasks/:id', authenticate, async (req, res) => {
 });
 
 // ==============================================================================
-// 9. PROJETOS FAMILIARES (+ ETAPAS + ORÇAMENTO INTEGRADO)
+// 9. PROJETOS FAMILIARES (+ ETAPAS + ORÇAMENTO INTEGRADO — SEM N+1)
 // ==============================================================================
 app.get('/api/projects', authenticate, async (req, res) => {
   try {
@@ -1752,42 +1940,57 @@ app.get('/api/projects', authenticate, async (req, res) => {
       `SELECT p.*, u.name AS owner_name, u.color AS owner_color
        FROM projects p
        JOIN users u ON u.id = p.owner_id
-       ORDER BY FIELD(p.status, 'active', 'planning', 'paused', 'completed', 'cancelled'), p.created_at DESC`
+       WHERE p.family_id = ?
+       ORDER BY FIELD(p.status, 'active', 'planning', 'paused', 'completed', 'cancelled'), p.created_at DESC`,
+      [req.familyId]
     );
 
     const visible = projects.filter((p) => canUserSee(p, req.userId));
-    const enriched = [];
+    if (visible.length === 0) return res.json({ projects: [] });
 
-    for (const proj of visible) {
-      const [milestones] = await pool.query(
-        `SELECT m.*, u.name AS assignee_name, u.color AS assignee_color
-         FROM project_milestones m
-         LEFT JOIN users u ON u.id = m.assigned_to
-         WHERE m.project_id = ?
-         ORDER BY m.sort_order ASC, m.created_at ASC`,
-        [proj.id]
-      );
-      const [[txStats]] = await pool.query(
-        `SELECT
-           COALESCE(SUM(CASE WHEN type = 'expense' AND status != 'cancelled' THEN amount ELSE 0 END), 0) AS total_spent,
-           COALESCE(SUM(CASE WHEN type = 'expense' AND status = 'paid' THEN amount ELSE 0 END), 0) AS paid_spent,
-           COUNT(*) AS tx_count
-         FROM transactions
-         WHERE project_id = ?`,
-        [proj.id]
-      );
-      const [[taskStats]] = await pool.query(
-        `SELECT COUNT(*) AS total_tasks,
-                SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done_tasks
-         FROM tasks WHERE project_id = ?`,
-        [proj.id]
-      );
+    const projIds = visible.map((p) => p.id);
+    const ph = projIds.map(() => '?').join(',');
 
+    const [allMilestones] = await pool.query(
+      `SELECT m.*, u.name AS assignee_name, u.color AS assignee_color
+       FROM project_milestones m
+       LEFT JOIN users u ON u.id = m.assigned_to
+       WHERE m.project_id IN (${ph})
+       ORDER BY m.sort_order ASC, m.created_at ASC`,
+      projIds
+    );
+    const [txStatsRows] = await pool.query(
+      `SELECT project_id,
+              COALESCE(SUM(CASE WHEN type = 'expense' AND status != 'cancelled' THEN amount ELSE 0 END), 0) AS total_spent,
+              COALESCE(SUM(CASE WHEN type = 'expense' AND status = 'paid' THEN amount ELSE 0 END), 0) AS paid_spent,
+              COUNT(*) AS tx_count
+       FROM transactions
+       WHERE family_id = ? AND project_id IN (${ph})
+       GROUP BY project_id`,
+      [req.familyId, ...projIds]
+    );
+    const [taskStatsRows] = await pool.query(
+      `SELECT project_id,
+              COUNT(*) AS total_tasks,
+              SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done_tasks
+       FROM tasks
+       WHERE family_id = ? AND project_id IN (${ph})
+       GROUP BY project_id`,
+      [req.familyId, ...projIds]
+    );
+
+    const txByProj = new Map(txStatsRows.map((r) => [r.project_id, r]));
+    const taskByProj = new Map(taskStatsRows.map((r) => [r.project_id, r]));
+
+    const enriched = visible.map((proj) => {
+      const milestones = allMilestones.filter((m) => m.project_id === proj.id);
+      const txStats = txByProj.get(proj.id) || {};
+      const taskStats = taskByProj.get(proj.id) || {};
       const totalSteps = milestones.length;
       const doneSteps = milestones.filter((m) => m.is_completed).length;
       const progress = totalSteps > 0 ? Math.round((doneSteps / totalSteps) * 100) : 0;
 
-      enriched.push({
+      return {
         ...proj,
         budget: Number(proj.budget || 0),
         total_spent: Number(txStats.total_spent || 0),
@@ -1802,8 +2005,8 @@ app.get('/api/projects', authenticate, async (req, res) => {
           is_completed: Boolean(m.is_completed),
           estimated_cost: Number(m.estimated_cost || 0),
         })),
-      });
-    }
+      };
+    });
 
     res.json({ projects: enriched });
   } catch (err) {
@@ -1818,14 +2021,14 @@ app.post('/api/projects', authenticate, async (req, res) => {
       start_date = null, target_date = null, visibility = 'family',
       shared_with = [], color = '#0f766e',
     } = req.body;
-    if (!title) return res.status(400).json({ error: 'Título do projeto é obrigatório.' });
+    if (!title?.trim()) return res.status(400).json({ error: 'Título do projeto é obrigatório.' });
 
     const id = uuid();
     await pool.query(
-      `INSERT INTO projects (id, title, description, status, budget, start_date, target_date, owner_id, visibility, shared_with, color)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO projects (id, family_id, title, description, status, budget, start_date, target_date, owner_id, visibility, shared_with, color)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        id, title.trim(), description || null, status, Number(budget || 0),
+        id, req.familyId, title.trim(), description || null, status, Math.max(0, Number(budget || 0)),
         start_date || null, target_date || null, req.userId, visibility,
         JSON.stringify(Array.isArray(shared_with) ? shared_with : []), color,
       ]
@@ -1850,13 +2053,13 @@ app.put('/api/projects/:id', authenticate, async (req, res) => {
         visibility = COALESCE(?, visibility),
         shared_with = COALESCE(?, shared_with),
         color = COALESCE(?, color)
-       WHERE id = ?`,
+       WHERE id = ? AND family_id = ?`,
       [
         title?.trim() || null, description ?? null, status || null,
-        budget !== undefined ? Number(budget) : null,
+        budget !== undefined ? Math.max(0, Number(budget)) : null,
         start_date || null, target_date || null, visibility || null,
         shared_with !== undefined ? JSON.stringify(shared_with) : null,
-        color || null, req.params.id,
+        color || null, req.params.id, req.familyId,
       ]
     );
     res.json({ ok: true });
@@ -1867,7 +2070,7 @@ app.put('/api/projects/:id', authenticate, async (req, res) => {
 
 app.delete('/api/projects/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM projects WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM projects WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1877,12 +2080,14 @@ app.delete('/api/projects/:id', authenticate, async (req, res) => {
 app.post('/api/projects/:id/milestones', authenticate, async (req, res) => {
   try {
     const { title, due_date, assigned_to, estimated_cost } = req.body;
-    if (!title) return res.status(400).json({ error: 'Título da etapa é obrigatório.' });
+    if (!title?.trim()) return res.status(400).json({ error: 'Título da etapa é obrigatório.' });
+    const [[proj]] = await pool.query(`SELECT id FROM projects WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
+    if (!proj) return res.status(404).json({ error: 'Projeto não encontrado.' });
     const id = uuid();
     await pool.query(
       `INSERT INTO project_milestones (id, project_id, title, due_date, assigned_to, estimated_cost)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [id, req.params.id, title.trim(), due_date || null, assigned_to || null, Number(estimated_cost || 0)]
+      [id, req.params.id, title.trim(), due_date || null, assigned_to || null, Math.max(0, Number(estimated_cost || 0))]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -1895,15 +2100,18 @@ app.patch('/api/milestones/:id', authenticate, async (req, res) => {
     const { is_completed, title, due_date, assigned_to, estimated_cost } = req.body;
     const fields = [];
     const params = [];
-    if (is_completed !== undefined) { fields.push('is_completed = ?'); params.push(is_completed ? 1 : 0); }
-    if (title !== undefined) { fields.push('title = ?'); params.push(title.trim()); }
-    if (due_date !== undefined) { fields.push('due_date = ?'); params.push(due_date || null); }
-    if (assigned_to !== undefined) { fields.push('assigned_to = ?'); params.push(assigned_to || null); }
-    if (estimated_cost !== undefined) { fields.push('estimated_cost = ?'); params.push(Number(estimated_cost || 0)); }
+    if (is_completed !== undefined) { fields.push('m.is_completed = ?'); params.push(is_completed ? 1 : 0); }
+    if (title !== undefined) { fields.push('m.title = ?'); params.push(title.trim()); }
+    if (due_date !== undefined) { fields.push('m.due_date = ?'); params.push(due_date || null); }
+    if (assigned_to !== undefined) { fields.push('m.assigned_to = ?'); params.push(assigned_to || null); }
+    if (estimated_cost !== undefined) { fields.push('m.estimated_cost = ?'); params.push(Math.max(0, Number(estimated_cost || 0))); }
 
     if (fields.length > 0) {
-      params.push(req.params.id);
-      await pool.query(`UPDATE project_milestones SET ${fields.join(', ')} WHERE id = ?`, params);
+      params.push(req.params.id, req.familyId);
+      await pool.query(
+        `UPDATE project_milestones m JOIN projects p ON p.id = m.project_id SET ${fields.join(', ')} WHERE m.id = ? AND p.family_id = ?`,
+        params
+      );
     }
     res.json({ ok: true });
   } catch (err) {
@@ -1913,7 +2121,10 @@ app.patch('/api/milestones/:id', authenticate, async (req, res) => {
 
 app.delete('/api/milestones/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM project_milestones WHERE id = ?`, [req.params.id]);
+    await pool.query(
+      `DELETE m FROM project_milestones m JOIN projects p ON p.id = m.project_id WHERE m.id = ? AND p.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -2015,9 +2226,9 @@ app.get('/api/calendar/unified', authenticate, async (req, res) => {
       `SELECT e.*, u.name AS owner_name, u.color AS owner_color
        FROM calendar_events e
        JOIN users u ON u.id = e.owner_id
-       WHERE DATE(e.start_at) <= ? AND DATE(e.end_at) >= ?
+       WHERE e.family_id = ? AND DATE(e.start_at) <= ? AND DATE(e.end_at) >= ?
        ORDER BY e.start_at ASC`,
-      [end, start]
+      [req.familyId, end, start]
     );
     const events = eventRows
       .filter((e) => canUserSee(e, req.userId))
@@ -2057,8 +2268,8 @@ app.get('/api/calendar/unified', authenticate, async (req, res) => {
       `SELECT t.*, a.name AS assignee_name
        FROM tasks t
        LEFT JOIN users a ON a.id = t.assigned_to
-       WHERE t.due_date BETWEEN ? AND ?`,
-      [start, end]
+       WHERE t.family_id = ? AND t.due_date BETWEEN ? AND ?`,
+      [req.familyId, start, end]
     );
     const taskEvents = taskRows
       .filter((t) => canUserSee(t, req.userId, 'created_by'))
@@ -2082,8 +2293,8 @@ app.get('/api/calendar/unified', authenticate, async (req, res) => {
       `SELECT a.*, s.name AS student_name, s.color AS student_color
        FROM school_assignments a
        JOIN students s ON s.id = a.student_id
-       WHERE a.due_date BETWEEN ? AND ? AND a.status != 'done'`,
-      [start, end]
+       WHERE s.family_id = ? AND a.due_date BETWEEN ? AND ? AND a.status != 'done'`,
+      [req.familyId, start, end]
     ).catch(() => [[]]);
 
     for (const a of schoolRows || []) {
@@ -2107,8 +2318,8 @@ app.get('/api/calendar/unified', authenticate, async (req, res) => {
       `SELECT t.id, t.title, t.follow_up_date, t.doctor_name, t.specialty_or_place, p.name AS profile_name, p.avatar_color
        FROM health_timeline_events t
        JOIN vaccine_profiles p ON p.id = t.profile_id
-       WHERE t.follow_up_date BETWEEN ? AND ?`,
-      [start, end]
+       WHERE p.family_id = ? AND t.follow_up_date BETWEEN ? AND ?`,
+      [req.familyId, start, end]
     ).catch(() => [[]]);
 
     for (const f of followRows || []) {
@@ -2131,8 +2342,8 @@ app.get('/api/calendar/unified', authenticate, async (req, res) => {
       `SELECT c.id, c.title, c.next_due_date, c.doctor_or_clinic, p.name AS profile_name, p.avatar_color
        FROM health_checkups c
        JOIN vaccine_profiles p ON p.id = c.profile_id
-       WHERE c.next_due_date BETWEEN ? AND ?`,
-      [start, end]
+       WHERE p.family_id = ? AND c.next_due_date BETWEEN ? AND ?`,
+      [req.familyId, start, end]
     ).catch(() => [[]]);
 
     for (const c of ckRows || []) {
@@ -2164,19 +2375,22 @@ app.post('/api/calendar/events', authenticate, async (req, res) => {
       category = 'Família', color = '#0f766e', visibility = 'family',
       participants = [], sync_google = true,
     } = req.body;
-    if (!title || !start_at || !end_at) {
+    if (!title?.trim() || !start_at || !end_at) {
       return res.status(400).json({ error: 'Título, início e término são obrigatórios.' });
     }
 
     const id = uuid();
-    const normStart = start_at.replace('T', ' ').slice(0, 19);
-    const normEnd = end_at.replace('T', ' ').slice(0, 19);
+    const normStart = String(start_at).replace('T', ' ').slice(0, 19);
+    const normEnd = String(end_at).replace('T', ' ').slice(0, 19);
+    if (normEnd < normStart) {
+      return res.status(400).json({ error: 'O horário de término não pode ser anterior ao horário de início.' });
+    }
 
     await pool.query(
-      `INSERT INTO calendar_events (id, title, description, location, start_at, end_at, all_day, category, color, owner_id, visibility, participants)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO calendar_events (id, family_id, title, description, location, start_at, end_at, all_day, category, color, owner_id, visibility, participants)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        id, title.trim(), description || null, location || null,
+        id, req.familyId, title.trim(), description || null, location || null,
         normStart, normEnd, all_day ? 1 : 0, category, color,
         req.userId, visibility, JSON.stringify(Array.isArray(participants) ? participants : []),
       ]
@@ -2199,10 +2413,13 @@ app.post('/api/calendar/events', authenticate, async (req, res) => {
 app.put('/api/calendar/events/:id', authenticate, async (req, res) => {
   try {
     const { title, description, location, start_at, end_at, all_day, category, color, visibility, participants } = req.body;
-    const normStart = start_at ? start_at.replace('T', ' ').slice(0, 19) : null;
-    const normEnd = end_at ? end_at.replace('T', ' ').slice(0, 19) : null;
+    const normStart = start_at ? String(start_at).replace('T', ' ').slice(0, 19) : null;
+    const normEnd = end_at ? String(end_at).replace('T', ' ').slice(0, 19) : null;
+    if (normStart && normEnd && normEnd < normStart) {
+      return res.status(400).json({ error: 'O horário de término não pode ser anterior ao horário de início.' });
+    }
 
-    await pool.query(
+    const [upd] = await pool.query(
       `UPDATE calendar_events SET
         title = COALESCE(?, title),
         description = ?,
@@ -2214,17 +2431,18 @@ app.put('/api/calendar/events/:id', authenticate, async (req, res) => {
         color = COALESCE(?, color),
         visibility = COALESCE(?, visibility),
         participants = COALESCE(?, participants)
-       WHERE id = ?`,
+       WHERE id = ? AND family_id = ?`,
       [
         title?.trim() || null, description ?? null, location ?? null,
         normStart, normEnd, all_day !== undefined ? (all_day ? 1 : 0) : null,
         category || null, color || null, visibility || null,
         participants !== undefined ? JSON.stringify(participants) : null,
-        req.params.id,
+        req.params.id, req.familyId,
       ]
     );
+    if (upd.affectedRows === 0) return res.status(404).json({ error: 'Compromisso não encontrado.' });
 
-    const [[ev]] = await pool.query(`SELECT * FROM calendar_events WHERE id = ?`, [req.params.id]);
+    const [[ev]] = await pool.query(`SELECT * FROM calendar_events WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     if (ev?.google_event_id) {
       await pushEventToGoogle(req.userId, ev);
     }
@@ -2237,8 +2455,9 @@ app.put('/api/calendar/events/:id', authenticate, async (req, res) => {
 
 app.delete('/api/calendar/events/:id', authenticate, async (req, res) => {
   try {
-    const [[ev]] = await pool.query(`SELECT * FROM calendar_events WHERE id = ?`, [req.params.id]);
-    if (ev?.google_event_id) {
+    const [[ev]] = await pool.query(`SELECT * FROM calendar_events WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
+    if (!ev) return res.status(404).json({ error: 'Compromisso não encontrado.' });
+    if (ev.google_event_id) {
       const auth = await getValidGoogleAccessToken(req.userId);
       if (auth) {
         await fetch(
@@ -2247,7 +2466,7 @@ app.delete('/api/calendar/events/:id', authenticate, async (req, res) => {
         ).catch(() => {});
       }
     }
-    await pool.query(`DELETE FROM calendar_events WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM calendar_events WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -2268,23 +2487,29 @@ function toIcsDate(dateStr, allDay = false) {
 app.get('/api/calendar/feed.ics', async (req, res) => {
   try {
     const { token } = req.query;
+    if (!token) return res.status(401).send('Token do feed de calendário inválido.');
     const [[tokenRow]] = await pool.query(
-      `SELECT setting_value FROM family_settings WHERE setting_key = 'ics_feed_token'`
+      `SELECT family_id, setting_value FROM family_settings WHERE setting_key = 'ics_feed_token' AND setting_value = ? LIMIT 1`,
+      [String(token)]
     );
-    if (!token || !tokenRow || token !== tokenRow.setting_value) {
+    if (!tokenRow) {
       return res.status(401).send('Token do feed de calendário inválido.');
     }
+    const feedFamilyId = tokenRow.family_id || 'fam-default';
 
     const [[nameRow]] = await pool.query(
-      `SELECT setting_value FROM family_settings WHERE setting_key = 'family_name'`
+      `SELECT setting_value FROM family_settings WHERE family_id = ? AND setting_key = 'family_name'`,
+      [feedFamilyId]
     );
     const calName = nameRow?.setting_value ? `${nameRow.setting_value} — CasaPlan` : 'CasaPlan — Agenda Familiar';
 
     const [events] = await pool.query(
-      `SELECT * FROM calendar_events WHERE visibility = 'family' ORDER BY start_at ASC`
+      `SELECT * FROM calendar_events WHERE family_id = ? AND visibility = 'family' ORDER BY start_at ASC`,
+      [feedFamilyId]
     );
     const [bills] = await pool.query(
-      `SELECT * FROM transactions WHERE visibility = 'family' AND status = 'pending' AND due_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)`
+      `SELECT * FROM transactions WHERE family_id = ? AND visibility = 'family' AND status = 'pending' AND due_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)`,
+      [feedFamilyId]
     );
 
     const lines = [
@@ -2337,14 +2562,25 @@ app.get('/api/google-calendar/status', authenticate, async (req, res) => {
       `SELECT google_access_token, google_refresh_token, google_calendar_id FROM users WHERE id = ?`,
       [req.userId]
     );
-    const [[tokenRow]] = await pool.query(
-      `SELECT setting_value FROM family_settings WHERE setting_key = 'ics_feed_token'`
+    let [[tokenRow]] = await pool.query(
+      `SELECT setting_value FROM family_settings WHERE family_id = ? AND setting_key = 'ics_feed_token'`,
+      [req.familyId]
     );
+    if (!tokenRow?.setting_value) {
+      const freshToken = crypto.randomBytes(24).toString('hex');
+      await pool.query(
+        `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, 'ics_feed_token', ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+        [req.familyId, freshToken]
+      );
+      tokenRow = { setting_value: freshToken };
+    }
+    const baseHost = `${req.protocol}://${req.get('host') || `localhost:${PORT}`}`;
     res.json({
       oauthConfigured: isGoogleOAuthConfigured(),
       connected: Boolean(user?.google_access_token || user?.google_refresh_token),
       calendarId: user?.google_calendar_id || 'primary',
-      icsFeedUrl: `http://localhost:${PORT}/api/calendar/feed.ics?token=${tokenRow?.setting_value || ''}`,
+      icsFeedUrl: `${baseHost}/api/calendar/feed.ics?token=${tokenRow.setting_value}`,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -2425,7 +2661,7 @@ app.post('/api/google-calendar/sync', authenticate, async (req, res) => {
     let imported = 0;
     for (const item of data.items || []) {
       if (!item.id || item.status === 'cancelled') continue;
-      const [[exists]] = await pool.query(`SELECT id FROM calendar_events WHERE google_event_id = ?`, [item.id]);
+      const [[exists]] = await pool.query(`SELECT id FROM calendar_events WHERE family_id = ? AND google_event_id = ?`, [req.familyId, item.id]);
       if (exists) continue;
 
       const isAllDay = Boolean(item.start?.date && !item.start?.dateTime);
@@ -2437,17 +2673,17 @@ app.post('/api/google-calendar/sync', authenticate, async (req, res) => {
         : new Date(item.end?.dateTime || item.start.dateTime).toISOString().replace('T', ' ').slice(0, 19);
 
       await pool.query(
-        `INSERT INTO calendar_events (id, title, description, location, start_at, end_at, all_day, category, color, owner_id, visibility, google_event_id, google_html_link)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'Google Calendar', '#4285F4', ?, 'family', ?, ?)`,
-        [uuid(), item.summary || 'Evento Google', item.description || null, item.location || null, startAt, endAt, isAllDay ? 1 : 0, req.userId, item.id, item.htmlLink || null]
+        `INSERT INTO calendar_events (id, family_id, title, description, location, start_at, end_at, all_day, category, color, owner_id, visibility, google_event_id, google_html_link)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Google Calendar', '#4285F4', ?, 'family', ?, ?)`,
+        [uuid(), req.familyId, item.summary || 'Evento Google', item.description || null, item.location || null, startAt, endAt, isAllDay ? 1 : 0, req.userId, item.id, item.htmlLink || null]
       );
       imported++;
     }
 
     // 2. Envia eventos locais ainda não sincronizados
     const [unsynced] = await pool.query(
-      `SELECT * FROM calendar_events WHERE owner_id = ? AND google_event_id IS NULL AND start_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)`,
-      [req.userId]
+      `SELECT * FROM calendar_events WHERE family_id = ? AND owner_id = ? AND google_event_id IS NULL AND start_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)`,
+      [req.familyId, req.userId]
     );
     let pushed = 0;
     for (const ev of unsynced) {
@@ -2476,17 +2712,47 @@ app.post('/api/google-calendar/disconnect', authenticate, async (req, res) => {
 // ==============================================================================
 // 11. CONFIGURAÇÕES DA FAMÍLIA & DASHBOARD CONSOLIDADO
 // ==============================================================================
+async function geocodeCityOpenMeteo(cityName) {
+  if (!cityName || !String(cityName).trim()) return null;
+  try {
+    const clean = String(cityName).trim();
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(clean)}&count=1&language=pt&format=json`;
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const hit = data?.results?.[0];
+    if (!hit || typeof hit.latitude !== 'number' || typeof hit.longitude !== 'number') return null;
+    return {
+      name: hit.name || clean,
+      lat: String(hit.latitude),
+      lon: String(hit.longitude),
+    };
+  } catch {
+    return null;
+  }
+}
+
 app.get('/api/settings', authenticate, async (req, res) => {
   try {
-    const [rows] = await pool.query(`SELECT setting_key, setting_value FROM family_settings`);
+    const [rows] = await pool.query(
+      `SELECT setting_key, setting_value FROM family_settings WHERE family_id = ?`,
+      [req.familyId]
+    );
     const settings = {};
     for (const r of rows) settings[r.setting_key] = r.setting_value;
+    // Garante unificação entre default_split_mode e finance_default_split
+    const unifiedSplit = settings.default_split_mode || settings.finance_default_split || 'proportional';
+    settings.default_split_mode = unifiedSplit;
+    settings.finance_default_split = unifiedSplit;
+
     const hasPin = Boolean((settings.parental_pin || '').trim());
     settings.has_parental_pin = hasPin ? '1' : '0';
     // Nunca expõe o PIN em texto claro nem tokens privados para o usuário Tablet ou não-admin
     if (!req.isAdmin || req.userRole === 'tablet') {
       delete settings.parental_pin;
       delete settings.ics_feed_token;
+      delete settings.gemini_api_key;
+      delete settings.whatsapp_webhook_token;
     }
     res.json({ settings });
   } catch (err) {
@@ -2498,14 +2764,18 @@ app.post('/api/auth/verify-pin', authenticate, authLimiter, async (req, res) => 
   try {
     const candidate = String(req.body?.pin || '').replace(/\D/g, '').trim();
     const [[row]] = await pool.query(
-      `SELECT setting_value FROM family_settings WHERE setting_key = 'parental_pin'`
+      `SELECT setting_value FROM family_settings WHERE family_id = ? AND setting_key = 'parental_pin'`,
+      [req.familyId]
     );
     const configured = String(row?.setting_value || '').trim();
     if (!configured) {
-      return res.json({ valid: req.userRole !== 'tablet', hasPin: false });
+      if (req.userRole === 'tablet') {
+        return res.status(403).json({ valid: false, hasPin: false, error: 'Defina um PIN Parental no Administrador antes de desbloquear no Tablet.' });
+      }
+      return res.json({ valid: true, hasPin: false, pin_token: signPinToken(req) });
     }
     if (candidate && candidate === configured) {
-      return res.json({ valid: true, hasPin: true });
+      return res.json({ valid: true, hasPin: true, pin_token: signPinToken(req) });
     }
     return res.status(401).json({ valid: false, hasPin: true, error: 'PIN incorreto.' });
   } catch (err) {
@@ -2516,23 +2786,46 @@ app.post('/api/auth/verify-pin', authenticate, authLimiter, async (req, res) => 
 app.put('/api/settings', authenticate, requireAdmin, async (req, res) => {
   try {
     const {
-      family_name, default_split_mode, regenerate_ics_token,
+      family_name, default_split_mode, regenerate_ics_token, regenerate_webhook_token,
       weather_city, weather_lat, weather_lon, home_address, home_reference, parental_pin, weekly_spending_limit,
       proactive_morning_enabled, proactive_morning_time, proactive_alerts_enabled, auto_backup_enabled,
     } = req.body;
     const upsertSetting = async (key, val) => {
       if (val === undefined) return;
       await pool.query(
-        `INSERT INTO family_settings (setting_key, setting_value) VALUES (?, ?)
+        `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, ?, ?)
          ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-        [key, String(val).trim()]
+        [req.familyId, key, String(val).trim()]
       );
     };
-    await upsertSetting('family_name', family_name);
-    await upsertSetting('default_split_mode', default_split_mode);
-    await upsertSetting('weather_city', weather_city);
-    await upsertSetting('weather_lat', weather_lat);
-    await upsertSetting('weather_lon', weather_lon);
+
+    if (family_name !== undefined && String(family_name).trim()) {
+      await upsertSetting('family_name', family_name);
+      await pool.query(`UPDATE families SET name = ? WHERE id = ?`, [String(family_name).trim(), req.familyId]).catch(() => {});
+    }
+    if (default_split_mode !== undefined) {
+      const cleanMode = ['proportional', 'equal', 'none'].includes(default_split_mode) ? default_split_mode : 'proportional';
+      await upsertSetting('default_split_mode', cleanMode);
+      await upsertSetting('finance_default_split', cleanMode);
+    }
+    if (weather_city !== undefined) {
+      await upsertSetting('weather_city', weather_city);
+      if (weather_lat !== undefined && weather_lon !== undefined) {
+        await upsertSetting('weather_lat', weather_lat);
+        await upsertSetting('weather_lon', weather_lon);
+      } else {
+        const geo = await geocodeCityOpenMeteo(weather_city);
+        if (geo) {
+          await upsertSetting('weather_lat', geo.lat);
+          await upsertSetting('weather_lon', geo.lon);
+        }
+      }
+      weatherCaches.delete(req.familyId);
+    } else {
+      await upsertSetting('weather_lat', weather_lat);
+      await upsertSetting('weather_lon', weather_lon);
+    }
+
     await upsertSetting('home_address', home_address);
     await upsertSetting('home_reference', home_reference);
     await upsertSetting('parental_pin', parental_pin);
@@ -2544,7 +2837,10 @@ app.put('/api/settings', authenticate, requireAdmin, async (req, res) => {
     if (regenerate_ics_token) {
       await upsertSetting('ics_feed_token', crypto.randomBytes(24).toString('hex'));
     }
-    const [rows] = await pool.query(`SELECT setting_key, setting_value FROM family_settings`);
+    if (regenerate_webhook_token) {
+      await upsertSetting('whatsapp_webhook_token', crypto.randomBytes(20).toString('hex'));
+    }
+    const [rows] = await pool.query(`SELECT setting_key, setting_value FROM family_settings WHERE family_id = ?`, [req.familyId]);
     const settings = {};
     for (const r of rows) settings[r.setting_key] = r.setting_value;
     res.json({ settings });
@@ -2556,13 +2852,27 @@ app.put('/api/settings', authenticate, requireAdmin, async (req, res) => {
 // ==============================================================================
 // 12. FASE 2 — CASA & ROTINA (COMPRAS, CARDÁPIO, MURAL DE RECADOS, CONTATOS)
 // ==============================================================================
-app.get('/api/shopping', authenticate, async (_req, res) => {
+function hasSensitivePinAccess(req) {
+  if (req.userRole !== 'tablet') return true;
+  const pinToken = req.headers['x-pin-token'];
+  if (!pinToken || typeof pinToken !== 'string') return false;
+  try {
+    const decoded = jwt.verify(pinToken, JWT_SECRET);
+    return Boolean(decoded?.pinVerified && (decoded.family_id || 'fam-default') === req.familyId);
+  } catch {
+    return false;
+  }
+}
+
+app.get('/api/shopping', authenticate, async (req, res) => {
   try {
     const [items] = await pool.query(
       `SELECT s.*, u.name AS added_by_name
        FROM shopping_items s
        LEFT JOIN users u ON u.id = s.added_by
-       ORDER BY s.is_checked ASC, s.category ASC, s.created_at DESC`
+       WHERE s.family_id = ?
+       ORDER BY s.is_checked ASC, s.category ASC, s.created_at DESC`,
+      [req.familyId]
     );
     res.json({
       items: items.map((i) => ({
@@ -2579,12 +2889,12 @@ app.get('/api/shopping', authenticate, async (_req, res) => {
 app.post('/api/shopping', authenticate, async (req, res) => {
   try {
     const { name, quantity = '1 un', category = 'Mercado', estimated_price = 0 } = req.body;
-    if (!name) return res.status(400).json({ error: 'Nome do item é obrigatório.' });
+    if (!name || !String(name).trim()) return res.status(400).json({ error: 'Nome do item é obrigatório.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO shopping_items (id, name, quantity, category, estimated_price, added_by)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [id, name.trim(), quantity, category, Number(estimated_price || 0), req.userId]
+      `INSERT INTO shopping_items (id, family_id, name, quantity, category, estimated_price, added_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, String(name).trim(), quantity, category, Number(estimated_price || 0), req.userId]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -2598,13 +2908,13 @@ app.patch('/api/shopping/:id', authenticate, async (req, res) => {
     const fields = [];
     const params = [];
     if (is_checked !== undefined) { fields.push('is_checked = ?'); params.push(is_checked ? 1 : 0); }
-    if (name !== undefined) { fields.push('name = ?'); params.push(name.trim()); }
+    if (name !== undefined) { fields.push('name = ?'); params.push(String(name).trim()); }
     if (quantity !== undefined) { fields.push('quantity = ?'); params.push(quantity); }
     if (category !== undefined) { fields.push('category = ?'); params.push(category); }
     if (estimated_price !== undefined) { fields.push('estimated_price = ?'); params.push(Number(estimated_price || 0)); }
     if (fields.length > 0) {
-      params.push(req.params.id);
-      await pool.query(`UPDATE shopping_items SET ${fields.join(', ')} WHERE id = ?`, params);
+      params.push(req.params.id, req.familyId);
+      await pool.query(`UPDATE shopping_items SET ${fields.join(', ')} WHERE id = ? AND family_id = ?`, params);
     }
     res.json({ ok: true });
   } catch (err) {
@@ -2612,9 +2922,9 @@ app.patch('/api/shopping/:id', authenticate, async (req, res) => {
   }
 });
 
-app.delete('/api/shopping/checked', authenticate, async (_req, res) => {
+app.delete('/api/shopping/checked', authenticate, async (req, res) => {
   try {
-    const [result] = await pool.query(`DELETE FROM shopping_items WHERE is_checked = 1`);
+    const [result] = await pool.query(`DELETE FROM shopping_items WHERE family_id = ? AND is_checked = 1`, [req.familyId]);
     res.json({ ok: true, deleted: result.affectedRows || 0 });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -2623,7 +2933,7 @@ app.delete('/api/shopping/checked', authenticate, async (_req, res) => {
 
 app.delete('/api/shopping/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM shopping_items WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM shopping_items WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -2635,22 +2945,25 @@ app.post('/api/shopping/checkout', authenticate, async (req, res) => {
   try {
     const { total_amount, title = 'Compras de Supermercado', payment_method = 'debito', split_type = 'proportional', clear_checked = true } = req.body;
     const amount = Number(total_amount || 0);
-    if (amount <= 0) return res.status(400).json({ error: 'Informe o valor total da compra.' });
+    if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ error: 'Informe o valor total da compra.' });
 
     const txId = uuid();
     const today = formatDateOnly(new Date());
-    const [[marketCat]] = await pool.query(`SELECT id FROM categories WHERE id = 'cat-exp-mercado' LIMIT 1`);
+    const [[marketCat]] = await pool.query(
+      `SELECT id FROM categories WHERE (id = 'cat-exp-mercado' OR LOWER(name) = 'mercado') AND (family_id IS NULL OR family_id = ?) LIMIT 1`,
+      [req.familyId]
+    );
 
     await pool.query(
       `INSERT INTO transactions (
-        id, title, type, amount, category_id, due_date, paid_date, status,
+        id, family_id, title, type, amount, category_id, due_date, paid_date, status,
         payment_method, owner_id, paid_by_id, visibility, split_type
-      ) VALUES (?, ?, 'expense', ?, ?, ?, ?, 'paid', ?, ?, ?, 'family', ?)`,
-      [txId, title.trim(), amount, marketCat?.id || null, today, today, payment_method, req.userId, req.userId, split_type]
+      ) VALUES (?, ?, ?, 'expense', ?, ?, ?, ?, 'paid', ?, ?, ?, 'family', ?)`,
+      [txId, req.familyId, String(title).trim(), amount, marketCat?.id || null, today, today, payment_method, req.userId, req.userId, split_type]
     );
 
     if (split_type && split_type !== 'none') {
-      const splits = await computeSplits(amount, split_type, [], []);
+      const splits = await computeSplits(amount, split_type, [], [], req.familyId);
       for (const s of splits) {
         await pool.query(
           `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount, is_settled)
@@ -2661,7 +2974,7 @@ app.post('/api/shopping/checkout', authenticate, async (req, res) => {
     }
 
     if (clear_checked) {
-      await pool.query(`DELETE FROM shopping_items WHERE is_checked = 1`);
+      await pool.query(`DELETE FROM shopping_items WHERE family_id = ? AND is_checked = 1`, [req.familyId]);
     }
 
     res.status(201).json({ transaction_id: txId });
@@ -2671,9 +2984,12 @@ app.post('/api/shopping/checkout', authenticate, async (req, res) => {
 });
 
 // Cardápio Semanal
-app.get('/api/meals', authenticate, async (_req, res) => {
+app.get('/api/meals', authenticate, async (req, res) => {
   try {
-    const [meals] = await pool.query(`SELECT * FROM meal_plans ORDER BY day_of_week ASC, meal_type ASC`);
+    const [meals] = await pool.query(
+      `SELECT * FROM meal_plans WHERE family_id = ? ORDER BY day_of_week ASC, meal_type ASC`,
+      [req.familyId]
+    );
     res.json({ meals });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -2687,14 +3003,17 @@ app.put('/api/meals', authenticate, async (req, res) => {
       return res.status(400).json({ error: 'Dia da semana e refeição são obrigatórios.' });
     }
     if (!title || !title.trim()) {
-      await pool.query(`DELETE FROM meal_plans WHERE day_of_week = ? AND meal_type = ?`, [day_of_week, meal_type]);
+      await pool.query(
+        `DELETE FROM meal_plans WHERE family_id = ? AND day_of_week = ? AND meal_type = ?`,
+        [req.familyId, day_of_week, meal_type]
+      );
       return res.json({ ok: true });
     }
     await pool.query(
-      `INSERT INTO meal_plans (id, day_of_week, meal_type, title, ingredients, updated_by)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO meal_plans (id, family_id, day_of_week, meal_type, title, ingredients, updated_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE title = VALUES(title), ingredients = VALUES(ingredients), updated_by = VALUES(updated_by)`,
-      [uuid(), day_of_week, meal_type, title.trim(), ingredients || null, req.userId]
+      [uuid(), req.familyId, day_of_week, meal_type, title.trim(), ingredients || null, req.userId]
     );
     res.json({ ok: true });
   } catch (err) {
@@ -2711,8 +3030,8 @@ app.post('/api/meals/to-shopping', authenticate, async (req, res) => {
       .filter(Boolean);
     for (const item of list) {
       await pool.query(
-        `INSERT INTO shopping_items (id, name, quantity, category, added_by) VALUES (?, ?, '1 un', 'Mercado', ?)`,
-        [uuid(), item, req.userId]
+        `INSERT INTO shopping_items (id, family_id, name, quantity, category, added_by) VALUES (?, ?, ?, '1 un', 'Mercado', ?)`,
+        [uuid(), req.familyId, item, req.userId]
       );
     }
     res.json({ added: list.length });
@@ -2722,13 +3041,15 @@ app.post('/api/meals/to-shopping', authenticate, async (req, res) => {
 });
 
 // Mural de Recados (Post-its)
-app.get('/api/notes', authenticate, async (_req, res) => {
+app.get('/api/notes', authenticate, async (req, res) => {
   try {
     const [notes] = await pool.query(
       `SELECT n.*, u.name AS author_name, u.color AS author_color
        FROM family_notes n
        JOIN users u ON u.id = n.author_id
-       ORDER BY n.is_pinned DESC, n.created_at DESC`
+       WHERE n.family_id = ?
+       ORDER BY n.is_pinned DESC, n.created_at DESC`,
+      [req.familyId]
     );
     res.json({ notes });
   } catch (err) {
@@ -2742,8 +3063,8 @@ app.post('/api/notes', authenticate, async (req, res) => {
     if (!content?.trim()) return res.status(400).json({ error: 'Escreva um recado.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO family_notes (id, content, color, author_id) VALUES (?, ?, ?, ?)`,
-      [id, content.trim(), color, req.userId]
+      `INSERT INTO family_notes (id, family_id, content, color, author_id) VALUES (?, ?, ?, ?, ?)`,
+      [id, req.familyId, content.trim(), color, req.userId]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -2759,12 +3080,13 @@ app.put('/api/notes/:id', authenticate, async (req, res) => {
        SET content = COALESCE(?, content),
            color = COALESCE(?, color),
            is_pinned = COALESCE(?, is_pinned)
-       WHERE id = ?`,
+       WHERE id = ? AND family_id = ?`,
       [
         content?.trim() || null,
         color || null,
         is_pinned !== undefined ? (is_pinned ? 1 : 0) : null,
         req.params.id,
+        req.familyId,
       ]
     );
     res.json({ ok: true });
@@ -2775,7 +3097,7 @@ app.put('/api/notes/:id', authenticate, async (req, res) => {
 
 app.delete('/api/notes/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM family_notes WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM family_notes WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -2783,9 +3105,12 @@ app.delete('/api/notes/:id', authenticate, async (req, res) => {
 });
 
 // Contatos Úteis
-app.get('/api/contacts', authenticate, async (_req, res) => {
+app.get('/api/contacts', authenticate, async (req, res) => {
   try {
-    const [contacts] = await pool.query(`SELECT * FROM useful_contacts ORDER BY category ASC, name ASC`);
+    const [contacts] = await pool.query(
+      `SELECT * FROM useful_contacts WHERE family_id = ? ORDER BY category ASC, name ASC`,
+      [req.familyId]
+    );
     res.json({ contacts });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -2795,11 +3120,11 @@ app.get('/api/contacts', authenticate, async (_req, res) => {
 app.post('/api/contacts', authenticate, async (req, res) => {
   try {
     const { name, category = 'Casa', phone, notes } = req.body;
-    if (!name || !phone) return res.status(400).json({ error: 'Nome e telefone são obrigatórios.' });
+    if (!name?.trim() || !phone?.trim()) return res.status(400).json({ error: 'Nome e telefone são obrigatórios.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO useful_contacts (id, name, category, phone, notes) VALUES (?, ?, ?, ?, ?)`,
-      [id, name.trim(), category, phone.trim(), notes || null]
+      `INSERT INTO useful_contacts (id, family_id, name, category, phone, notes) VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, name.trim(), category, phone.trim(), notes || null]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -2812,8 +3137,8 @@ app.put('/api/contacts/:id', authenticate, async (req, res) => {
     const { name, category = 'Casa', phone, notes = null } = req.body;
     if (!name?.trim() || !phone?.trim()) return res.status(400).json({ error: 'Nome e telefone são obrigatórios.' });
     await pool.query(
-      `UPDATE useful_contacts SET name = ?, category = ?, phone = ?, notes = ? WHERE id = ?`,
-      [name.trim(), category, phone.trim(), notes?.trim() || null, req.params.id]
+      `UPDATE useful_contacts SET name = ?, category = ?, phone = ?, notes = ? WHERE id = ? AND family_id = ?`,
+      [name.trim(), category, phone.trim(), notes?.trim() || null, req.params.id, req.familyId]
     );
     res.json({ ok: true });
   } catch (err) {
@@ -2823,7 +3148,7 @@ app.put('/api/contacts/:id', authenticate, async (req, res) => {
 
 app.delete('/api/contacts/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM useful_contacts WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM useful_contacts WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -2833,42 +3158,60 @@ app.delete('/api/contacts/:id', authenticate, async (req, res) => {
 // ==============================================================================
 // 13. FASE 2 — INTELIGÊNCIA FINANCEIRA (COFRINHOS, TETO DE GASTOS, RADAR & CSV)
 // ==============================================================================
-app.get('/api/goals', authenticate, async (req, res) => {
+app.get('/api/goals', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const [goals] = await pool.query(
-      `SELECT g.*, u.name AS owner_name FROM savings_goals g JOIN users u ON u.id = g.owner_id ORDER BY g.created_at DESC`
+      `SELECT g.*, u.name AS owner_name
+       FROM savings_goals g
+       JOIN users u ON u.id = g.owner_id
+       WHERE g.family_id = ?
+       ORDER BY g.created_at DESC`,
+      [req.familyId]
     );
     const visible = goals.filter((g) => g.visibility === 'family' || g.owner_id === req.userId);
-    const result = [];
-    for (const g of visible) {
-      const [contribs] = await pool.query(
+    const contribsByGoal = new Map();
+    if (visible.length > 0) {
+      const goalIds = visible.map((g) => g.id);
+      const placeholders = goalIds.map(() => '?').join(',');
+      const [allContribs] = await pool.query(
         `SELECT c.*, u.name AS member_name, u.color AS member_color
          FROM goal_contributions c JOIN users u ON u.id = c.member_id
-         WHERE c.goal_id = ? ORDER BY c.created_at DESC LIMIT 10`,
-        [g.id]
+         WHERE c.goal_id IN (${placeholders})
+         ORDER BY c.created_at DESC`,
+        goalIds
       );
-      result.push({
-        ...g,
-        target_amount: Number(g.target_amount),
-        current_amount: Number(g.current_amount),
-        contributions: contribs.map((c) => ({ ...c, amount: Number(c.amount) })),
-      });
+      for (const c of allContribs) {
+        const list = contribsByGoal.get(c.goal_id) || [];
+        if (list.length < 10) {
+          list.push({ ...c, amount: Number(c.amount) });
+          contribsByGoal.set(c.goal_id, list);
+        }
+      }
     }
+    const result = visible.map((g) => ({
+      ...g,
+      target_amount: Number(g.target_amount),
+      current_amount: Number(g.current_amount),
+      contributions: contribsByGoal.get(g.id) || [],
+    }));
     res.json({ goals: result });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/goals', authenticate, async (req, res) => {
+app.post('/api/goals', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { title, target_amount, current_amount = 0, target_date = null, color = '#0f766e', visibility = 'family' } = req.body;
-    if (!title || !target_amount) return res.status(400).json({ error: 'Título e valor da meta são obrigatórios.' });
+    const targetVal = Number(target_amount);
+    if (!title?.trim() || !Number.isFinite(targetVal) || targetVal <= 0) {
+      return res.status(400).json({ error: 'Título e valor positivo da meta são obrigatórios.' });
+    }
     const id = uuid();
     await pool.query(
-      `INSERT INTO savings_goals (id, title, target_amount, current_amount, target_date, color, owner_id, visibility)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, title.trim(), Number(target_amount), Number(current_amount || 0), target_date || null, color, req.userId, visibility]
+      `INSERT INTO savings_goals (id, family_id, title, target_amount, current_amount, target_date, color, owner_id, visibility)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, title.trim(), targetVal, Math.max(0, Number(current_amount || 0)), target_date || null, color, req.userId, visibility]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -2876,18 +3219,21 @@ app.post('/api/goals', authenticate, async (req, res) => {
   }
 });
 
-app.post('/api/goals/:id/contribute', authenticate, async (req, res) => {
+app.post('/api/goals/:id/contribute', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { amount, note } = req.body;
     const val = Number(amount || 0);
-    if (!val) return res.status(400).json({ error: 'Informe o valor do aporte.' });
+    if (!Number.isFinite(val) || val === 0) return res.status(400).json({ error: 'Informe o valor do aporte.' });
+    const [[goal]] = await pool.query(`SELECT id FROM savings_goals WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
+    if (!goal) return res.status(404).json({ error: 'Cofrinho não encontrado.' });
+
     await pool.query(
       `INSERT INTO goal_contributions (id, goal_id, member_id, amount, note) VALUES (?, ?, ?, ?, ?)`,
       [uuid(), req.params.id, req.userId, val, note || null]
     );
     await pool.query(
-      `UPDATE savings_goals SET current_amount = GREATEST(0, current_amount + ?) WHERE id = ?`,
-      [val, req.params.id]
+      `UPDATE savings_goals SET current_amount = GREATEST(0, current_amount + ?) WHERE id = ? AND family_id = ?`,
+      [val, req.params.id, req.familyId]
     );
     res.json({ ok: true });
   } catch (err) {
@@ -2895,9 +3241,9 @@ app.post('/api/goals/:id/contribute', authenticate, async (req, res) => {
   }
 });
 
-app.delete('/api/goals/:id', authenticate, async (req, res) => {
+app.delete('/api/goals/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM savings_goals WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM savings_goals WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -2905,7 +3251,7 @@ app.delete('/api/goals/:id', authenticate, async (req, res) => {
 });
 
 // Teto de Gastos por Categoria (soma subcategorias automaticamente nos Grupos Principais)
-app.get('/api/budgets', authenticate, async (req, res) => {
+app.get('/api/budgets', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const month = req.query.month || formatDateOnly(new Date()).slice(0, 7);
     const [rows] = await pool.query(
@@ -2913,12 +3259,12 @@ app.get('/api/budgets', authenticate, async (req, res) => {
               COALESCE(b.monthly_limit, 0) AS monthly_limit,
               COALESCE(SUM(CASE WHEN t.type = 'expense' AND t.status != 'cancelled' AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?) THEN t.amount ELSE 0 END), 0) AS direct_spent
        FROM categories c
-       LEFT JOIN category_budgets b ON b.category_id = c.id
-       LEFT JOIN transactions t ON t.category_id = c.id AND (t.visibility = 'family' OR t.owner_id = ?)
-       WHERE c.type = 'expense'
+       LEFT JOIN category_budgets b ON b.category_id = c.id AND b.family_id = ?
+       LEFT JOIN transactions t ON t.category_id = c.id AND t.family_id = ? AND (t.visibility = 'family' OR t.owner_id = ?)
+       WHERE c.type = 'expense' AND (c.family_id IS NULL OR c.family_id = ?)
        GROUP BY c.id, c.name, c.parent_id, c.color, b.monthly_limit
        ORDER BY (c.parent_id IS NOT NULL) ASC, c.name ASC`,
-      [month, month, req.userId]
+      [month, month, req.familyId, req.familyId, req.userId, req.familyId]
     );
 
     const childrenSpentByParent = new Map();
@@ -2954,13 +3300,14 @@ app.get('/api/budgets', authenticate, async (req, res) => {
   }
 });
 
-app.put('/api/budgets/:categoryId', authenticate, async (req, res) => {
+app.put('/api/budgets/:categoryId', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { monthly_limit } = req.body;
+    const limitVal = Math.max(0, Number(monthly_limit || 0));
     await pool.query(
-      `INSERT INTO category_budgets (id, category_id, monthly_limit) VALUES (?, ?, ?)
+      `INSERT INTO category_budgets (id, family_id, category_id, monthly_limit) VALUES (?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE monthly_limit = VALUES(monthly_limit)`,
-      [uuid(), req.params.categoryId, Number(monthly_limit || 0)]
+      [uuid(), req.familyId, req.params.categoryId, limitVal]
     );
     res.json({ ok: true });
   } catch (err) {
@@ -2969,17 +3316,17 @@ app.put('/api/budgets/:categoryId', authenticate, async (req, res) => {
 });
 
 // Radar de Assinaturas & Custo Fixo Mensal
-app.get('/api/finance/subscriptions-radar', authenticate, async (req, res) => {
+app.get('/api/finance/subscriptions-radar', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const [rows] = await pool.query(
       `SELECT t.title, t.amount, t.recurrence_interval, t.due_date, c.name AS category_name, c.color AS category_color,
               COALESCE(t.recurrence_group_id, t.id) AS grp
        FROM transactions t
        LEFT JOIN categories c ON c.id = t.category_id
-       WHERE t.type = 'expense' AND t.is_recurring = 1 AND t.status != 'cancelled'
+       WHERE t.family_id = ? AND t.type = 'expense' AND t.is_recurring = 1 AND t.status != 'cancelled'
          AND (t.visibility = 'family' OR t.owner_id = ?)
        ORDER BY t.due_date DESC`,
-      [req.userId]
+      [req.familyId, req.userId]
     );
     const seen = new Map();
     for (const r of rows) {
@@ -3010,7 +3357,7 @@ app.get('/api/finance/subscriptions-radar', authenticate, async (req, res) => {
 });
 
 // Importação em lote via CSV
-app.post('/api/transactions/import-csv', authenticate, async (req, res) => {
+app.post('/api/transactions/import-csv', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { items, credit_card_id = null, visibility = 'family', split_type = 'none' } = req.body;
     if (!Array.isArray(items) || items.length === 0) {
@@ -3020,13 +3367,15 @@ app.post('/api/transactions/import-csv', authenticate, async (req, res) => {
     for (const it of items) {
       if (!it.title || !it.amount || !it.due_date) continue;
       const amt = Math.abs(Number(it.amount));
+      if (!Number.isFinite(amt) || amt <= 0) continue;
       const txId = uuid();
       await pool.query(
         `INSERT INTO transactions (
-          id, title, type, amount, category_id, due_date, status, payment_method, credit_card_id, invoice_month, owner_id, visibility, split_type
-        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+          id, family_id, title, type, amount, category_id, due_date, status, payment_method, credit_card_id, invoice_month, owner_id, visibility, split_type
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
         [
           txId,
+          req.familyId,
           String(it.title).trim().slice(0, 180),
           it.type === 'income' ? 'income' : 'expense',
           amt,
@@ -3041,7 +3390,7 @@ app.post('/api/transactions/import-csv', authenticate, async (req, res) => {
         ]
       );
       if (it.type !== 'income' && split_type !== 'none') {
-        const splits = await computeSplits(amt, split_type, [], []);
+        const splits = await computeSplits(amt, split_type, [], [], req.familyId);
         for (const s of splits) {
           await pool.query(
             `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount) VALUES (?, ?, ?, ?, ?)`,
@@ -3060,10 +3409,15 @@ app.post('/api/transactions/import-csv', authenticate, async (req, res) => {
 // ==============================================================================
 // 14. FASE 2 — COFRE DA CASA, GARAGEM/MANUTENÇÃO & SAÚDE/PETS
 // ==============================================================================
-app.get('/api/vault', authenticate, async (req, res) => {
+app.get('/api/vault', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const [docs] = await pool.query(
-      `SELECT v.*, u.name AS owner_name FROM vault_documents v JOIN users u ON u.id = v.owner_id ORDER BY v.created_at DESC`
+      `SELECT v.*, u.name AS owner_name
+       FROM vault_documents v
+       JOIN users u ON u.id = v.owner_id
+       WHERE v.family_id = ?
+       ORDER BY v.created_at DESC`,
+      [req.familyId]
     );
     res.json({ documents: docs.filter((d) => d.visibility === 'family' || d.owner_id === req.userId) });
   } catch (err) {
@@ -3071,15 +3425,15 @@ app.get('/api/vault', authenticate, async (req, res) => {
   }
 });
 
-app.post('/api/vault', authenticate, async (req, res) => {
+app.post('/api/vault', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { title, category = 'Documento', file_url = null, notes = null, warranty_expiry = null, visibility = 'family' } = req.body;
-    if (!title) return res.status(400).json({ error: 'Título é obrigatório.' });
+    if (!title?.trim()) return res.status(400).json({ error: 'Título é obrigatório.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO vault_documents (id, title, category, file_url, notes, warranty_expiry, owner_id, visibility)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, title.trim(), category, file_url, notes, warranty_expiry || null, req.userId, visibility]
+      `INSERT INTO vault_documents (id, family_id, title, category, file_url, notes, warranty_expiry, owner_id, visibility)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, title.trim(), category, file_url, notes, warranty_expiry || null, req.userId, visibility]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -3087,15 +3441,15 @@ app.post('/api/vault', authenticate, async (req, res) => {
   }
 });
 
-app.put('/api/vault/:id', authenticate, async (req, res) => {
+app.put('/api/vault/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { title, category = 'Documento', file_url, notes = null, warranty_expiry = null, visibility = 'family' } = req.body;
     if (!title?.trim()) return res.status(400).json({ error: 'Título é obrigatório.' });
     await pool.query(
       `UPDATE vault_documents
        SET title = ?, category = ?, file_url = COALESCE(?, file_url), notes = ?, warranty_expiry = ?, visibility = ?
-       WHERE id = ?`,
-      [title.trim(), category, file_url !== undefined ? (file_url || null) : null, notes?.trim() || null, warranty_expiry || null, visibility, req.params.id]
+       WHERE id = ? AND family_id = ?`,
+      [title.trim(), category, file_url !== undefined ? (file_url || null) : null, notes?.trim() || null, warranty_expiry || null, visibility, req.params.id, req.familyId]
     );
     res.json({ ok: true });
   } catch (err) {
@@ -3103,9 +3457,9 @@ app.put('/api/vault/:id', authenticate, async (req, res) => {
   }
 });
 
-app.delete('/api/vault/:id', authenticate, async (req, res) => {
+app.delete('/api/vault/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM vault_documents WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM vault_documents WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3113,9 +3467,12 @@ app.delete('/api/vault/:id', authenticate, async (req, res) => {
 });
 
 // Garagem & Manutenção Preventiva
-app.get('/api/maintenance', authenticate, async (_req, res) => {
+app.get('/api/maintenance', authenticate, async (req, res) => {
   try {
-    const [items] = await pool.query(`SELECT * FROM maintenance_items ORDER BY next_due_date IS NULL, next_due_date ASC`);
+    const [items] = await pool.query(
+      `SELECT * FROM maintenance_items WHERE family_id = ? ORDER BY next_due_date IS NULL, next_due_date ASC`,
+      [req.familyId]
+    );
     res.json({ items: items.map((i) => ({ ...i, estimated_cost: Number(i.estimated_cost || 0) })) });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3125,12 +3482,12 @@ app.get('/api/maintenance', authenticate, async (_req, res) => {
 app.post('/api/maintenance', authenticate, async (req, res) => {
   try {
     const { asset_name, asset_type = 'vehicle', service_title, last_done_date, next_due_date, current_km, next_due_km, estimated_cost = 0, notes } = req.body;
-    if (!asset_name || !service_title) return res.status(400).json({ error: 'Bem/Veículo e serviço são obrigatórios.' });
+    if (!asset_name?.trim() || !service_title?.trim()) return res.status(400).json({ error: 'Bem/Veículo e serviço são obrigatórios.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO maintenance_items (id, asset_name, asset_type, service_title, last_done_date, next_due_date, current_km, next_due_km, estimated_cost, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, asset_name.trim(), asset_type, service_title.trim(), last_done_date || null, next_due_date || null, current_km || null, next_due_km || null, Number(estimated_cost || 0), notes || null]
+      `INSERT INTO maintenance_items (id, family_id, asset_name, asset_type, service_title, last_done_date, next_due_date, current_km, next_due_km, estimated_cost, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, asset_name.trim(), asset_type, service_title.trim(), last_done_date || null, next_due_date || null, current_km || null, next_due_km || null, Number(estimated_cost || 0), notes || null]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -3146,13 +3503,13 @@ app.put('/api/maintenance/:id', authenticate, async (req, res) => {
       `UPDATE maintenance_items
        SET asset_name = ?, asset_type = ?, service_title = ?, last_done_date = ?, next_due_date = ?,
            current_km = ?, next_due_km = ?, estimated_cost = ?, notes = ?
-       WHERE id = ?`,
+       WHERE id = ? AND family_id = ?`,
       [
         asset_name.trim(), asset_type, service_title.trim(),
         last_done_date || null, next_due_date || null,
         current_km !== '' && current_km !== null && current_km !== undefined ? Number(current_km) : null,
         next_due_km !== '' && next_due_km !== null && next_due_km !== undefined ? Number(next_due_km) : null,
-        Number(estimated_cost || 0), notes?.trim() || null, req.params.id,
+        Number(estimated_cost || 0), notes?.trim() || null, req.params.id, req.familyId,
       ]
     );
     res.json({ ok: true });
@@ -3163,7 +3520,7 @@ app.put('/api/maintenance/:id', authenticate, async (req, res) => {
 
 app.patch('/api/maintenance/:id/done', authenticate, async (req, res) => {
   try {
-    const [[item]] = await pool.query(`SELECT * FROM maintenance_items WHERE id = ?`, [req.params.id]);
+    const [[item]] = await pool.query(`SELECT * FROM maintenance_items WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     if (!item) return res.status(404).json({ error: 'Manutenção não encontrada.' });
     const today = formatDateOnly(new Date());
     const {
@@ -3186,31 +3543,34 @@ app.patch('/api/maintenance/:id/done', authenticate, async (req, res) => {
     await pool.query(
       `UPDATE maintenance_items
        SET last_done_date = ?, next_due_date = ?, current_km = ?, next_due_km = ?
-       WHERE id = ?`,
-      [cleanDone, computedNext, newCurKm || null, newNextKm || null, req.params.id]
+       WHERE id = ? AND family_id = ?`,
+      [cleanDone, computedNext, newCurKm || null, newNextKm || null, req.params.id, req.familyId]
     );
 
     let transactionId = null;
     const costVal = Number(actual_cost || 0);
     if (launch_expense && costVal > 0) {
       const [[ruleRow]] = await pool.query(
-        `SELECT setting_value FROM family_settings WHERE setting_key = 'finance_default_split' LIMIT 1`
+        `SELECT setting_value FROM family_settings WHERE family_id = ? AND setting_key IN ('default_split_mode', 'finance_default_split') LIMIT 1`,
+        [req.familyId]
       ).catch(() => [[null]]);
-      const splitMode = ruleRow?.setting_value === 'equal' ? 'equal' : 'proportional';
+      const splitMode = ruleRow?.setting_value === 'equal' ? 'equal' : ruleRow?.setting_value === 'none' ? 'none' : 'proportional';
       transactionId = uuid();
       await pool.query(
         `INSERT INTO transactions (
-          id, title, type, amount, due_date, paid_date, status, payment_method, owner_id, paid_by_id, visibility, split_type
-        ) VALUES (?, ?, 'expense', ?, ?, ?, 'paid', 'pix', ?, ?, 'family', ?)`,
-        [transactionId, `${item.asset_name}: ${item.service_title}`, costVal, cleanDone, cleanDone, req.userId, req.userId, splitMode]
+          id, family_id, title, type, amount, due_date, paid_date, status, payment_method, owner_id, paid_by_id, visibility, split_type
+        ) VALUES (?, ?, ?, 'expense', ?, ?, ?, 'paid', 'pix', ?, ?, 'family', ?)`,
+        [transactionId, req.familyId, `${item.asset_name}: ${item.service_title}`, costVal, cleanDone, cleanDone, req.userId, req.userId, splitMode]
       );
-      const splits = await computeSplits(costVal, splitMode, [], []);
-      for (const s of splits) {
-        await pool.query(
-          `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount, is_settled)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-          [uuid(), transactionId, s.member_id, s.share_percentage, s.share_amount, s.member_id === req.userId ? 1 : 0]
-        );
+      if (splitMode !== 'none') {
+        const splits = await computeSplits(costVal, splitMode, [], [], req.familyId);
+        for (const s of splits) {
+          await pool.query(
+            `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount, is_settled)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [uuid(), transactionId, s.member_id, s.share_percentage, s.share_amount, s.member_id === req.userId ? 1 : 0]
+          );
+        }
       }
     }
 
@@ -3222,7 +3582,7 @@ app.patch('/api/maintenance/:id/done', authenticate, async (req, res) => {
 
 app.delete('/api/maintenance/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM maintenance_items WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM maintenance_items WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3230,9 +3590,12 @@ app.delete('/api/maintenance/:id', authenticate, async (req, res) => {
 });
 
 // Saúde & Pets
-app.get('/api/health-records', authenticate, async (_req, res) => {
+app.get('/api/health-records', authenticate, async (req, res) => {
   try {
-    const [records] = await pool.query(`SELECT * FROM health_records ORDER BY next_due_date IS NULL, next_due_date ASC, created_at DESC`);
+    const [records] = await pool.query(
+      `SELECT * FROM health_records WHERE family_id = ? ORDER BY next_due_date IS NULL, next_due_date ASC, created_at DESC`,
+      [req.familyId]
+    );
     res.json({ records });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3242,12 +3605,12 @@ app.get('/api/health-records', authenticate, async (_req, res) => {
 app.post('/api/health-records', authenticate, async (req, res) => {
   try {
     const { subject_name, subject_type = 'member', record_type = 'vaccine', title, schedule_info, record_date, next_due_date, provider_name, notes } = req.body;
-    if (!subject_name || !title) return res.status(400).json({ error: 'Pessoa/Pet e título são obrigatórios.' });
+    if (!subject_name?.trim() || !title?.trim()) return res.status(400).json({ error: 'Pessoa/Pet e título são obrigatórios.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO health_records (id, subject_name, subject_type, record_type, title, schedule_info, record_date, next_due_date, provider_name, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, subject_name.trim(), subject_type, record_type, title.trim(), schedule_info || null, record_date || null, next_due_date || null, provider_name || null, notes || null]
+      `INSERT INTO health_records (id, family_id, subject_name, subject_type, record_type, title, schedule_info, record_date, next_due_date, provider_name, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, subject_name.trim(), subject_type, record_type, title.trim(), schedule_info || null, record_date || null, next_due_date || null, provider_name || null, notes || null]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -3257,7 +3620,7 @@ app.post('/api/health-records', authenticate, async (req, res) => {
 
 app.delete('/api/health-records/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM health_records WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM health_records WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3267,21 +3630,36 @@ app.delete('/api/health-records/:id', authenticate, async (req, res) => {
 // ==============================================================================
 // 15. FASE 2 — ENGAJAMENTO (PONTOS, MESADA/RECOMPENSAS) & RESUMO DIÁRIO
 // ==============================================================================
-app.get('/api/gamification', authenticate, async (_req, res) => {
+app.get('/api/gamification', authenticate, async (req, res) => {
   try {
-    const [members] = await pool.query(`SELECT id, name, color, relationship FROM users WHERE is_active = 1`);
-    const [logs] = await pool.query(`SELECT member_id, SUM(points) AS total_points FROM member_points_log GROUP BY member_id`);
+    const [members] = await pool.query(
+      `SELECT id, name, color, relationship FROM users WHERE family_id = ? AND is_active = 1 AND role != 'tablet'`,
+      [req.familyId]
+    );
+    const [logs] = await pool.query(
+      `SELECT l.member_id, SUM(l.points) AS total_points
+       FROM member_points_log l
+       JOIN users u ON u.id = l.member_id
+       WHERE u.family_id = ?
+       GROUP BY l.member_id`,
+      [req.familyId]
+    );
     const ptsMap = new Map(logs.map((l) => [l.member_id, Number(l.total_points || 0)]));
 
     const leaderboard = members
       .map((m) => ({ ...m, points: ptsMap.get(m.id) || 0 }))
       .sort((a, b) => b.points - a.points);
 
-    const [rewards] = await pool.query(`SELECT * FROM family_rewards WHERE is_active = 1 ORDER BY points_cost ASC`);
+    const [rewards] = await pool.query(
+      `SELECT * FROM family_rewards WHERE family_id = ? AND is_active = 1 ORDER BY points_cost ASC`,
+      [req.familyId]
+    );
     const [history] = await pool.query(
       `SELECT l.*, u.name AS member_name, u.color AS member_color
        FROM member_points_log l JOIN users u ON u.id = l.member_id
-       ORDER BY l.created_at DESC LIMIT 20`
+       WHERE u.family_id = ? AND u.role != 'tablet'
+       ORDER BY l.created_at DESC LIMIT 20`,
+      [req.familyId]
     );
 
     res.json({
@@ -3297,11 +3675,11 @@ app.get('/api/gamification', authenticate, async (_req, res) => {
 app.post('/api/rewards', authenticate, async (req, res) => {
   try {
     const { title, points_cost = 50, allowance_value = 0 } = req.body;
-    if (!title) return res.status(400).json({ error: 'Título da recompensa é obrigatório.' });
+    if (!title?.trim()) return res.status(400).json({ error: 'Título da recompensa é obrigatório.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO family_rewards (id, title, points_cost, allowance_value) VALUES (?, ?, ?, ?)`,
-      [id, title.trim(), Number(points_cost), Number(allowance_value || 0)]
+      `INSERT INTO family_rewards (id, family_id, title, points_cost, allowance_value) VALUES (?, ?, ?, ?, ?)`,
+      [id, req.familyId, title.trim(), Math.max(1, Number(points_cost)), Number(allowance_value || 0)]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -3312,7 +3690,7 @@ app.post('/api/rewards', authenticate, async (req, res) => {
 app.post('/api/rewards/:id/redeem', authenticate, async (req, res) => {
   try {
     const memberId = req.body.member_id || req.userId;
-    const [[reward]] = await pool.query(`SELECT * FROM family_rewards WHERE id = ?`, [req.params.id]);
+    const [[reward]] = await pool.query(`SELECT * FROM family_rewards WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     if (!reward) return res.status(404).json({ error: 'Recompensa não encontrada.' });
 
     const [[ptsRow]] = await pool.query(
@@ -3339,7 +3717,7 @@ app.post('/api/rewards/:id/redeem', authenticate, async (req, res) => {
 
 app.delete('/api/rewards/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`UPDATE family_rewards SET is_active = 0 WHERE id = ?`, [req.params.id]);
+    await pool.query(`UPDATE family_rewards SET is_active = 0 WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3353,8 +3731,8 @@ app.get('/api/digest/today', authenticate, async (req, res) => {
     const inThreeDays = addDays(today, 3);
     const inThirtyDays = addDays(today, 30);
 
-    const isTablet = req.userRole === 'tablet';
-    const [bills] = isTablet
+    const canSeeSensitive = hasSensitivePinAccess(req);
+    const [bills] = !canSeeSensitive
       ? [[]]
       : await pool.query(
           `SELECT title, amount, due_date, type FROM transactions
@@ -3365,33 +3743,33 @@ app.get('/api/digest/today', authenticate, async (req, res) => {
     const [tasks] = await pool.query(
       `SELECT t.title, t.priority, t.due_date, u.name AS assignee_name
        FROM tasks t LEFT JOIN users u ON u.id = t.assigned_to
-       WHERE t.status != 'done' AND (t.due_date IS NULL OR t.due_date <= ?)
+       WHERE t.family_id = ? AND t.status != 'done' AND (t.due_date IS NULL OR t.due_date <= ?)
          AND (t.visibility = 'family' OR t.created_by = ? OR t.assigned_to = ?)
        ORDER BY t.due_date ASC LIMIT 10`,
-      [inThreeDays, req.userId, req.userId]
+      [req.familyId, inThreeDays, req.userId, req.userId]
     );
     const [events] = await pool.query(
       `SELECT title, start_at, location FROM calendar_events
-       WHERE DATE(start_at) = ? AND (visibility = 'family' OR owner_id = ?)
+       WHERE family_id = ? AND DATE(start_at) = ? AND (visibility = 'family' OR owner_id = ?)
        ORDER BY start_at ASC`,
-      [today, req.userId]
+      [req.familyId, today, req.userId]
     );
     const [alertsMaint] = await pool.query(
       `SELECT asset_name, service_title, next_due_date FROM maintenance_items
-       WHERE next_due_date IS NOT NULL AND next_due_date <= ?`,
-      [inThirtyDays]
+       WHERE family_id = ? AND next_due_date IS NOT NULL AND next_due_date <= ?`,
+      [req.familyId, inThirtyDays]
     );
     const [alertsHealth] = await pool.query(
       `SELECT subject_name, title, next_due_date FROM health_records
-       WHERE next_due_date IS NOT NULL AND next_due_date <= ?`,
-      [inThirtyDays]
+       WHERE family_id = ? AND next_due_date IS NOT NULL AND next_due_date <= ?`,
+      [req.familyId, inThirtyDays]
     );
-    const [alertsWarranty] = isTablet
+    const [alertsWarranty] = !canSeeSensitive
       ? [[]]
       : await pool.query(
           `SELECT title, warranty_expiry FROM vault_documents
-           WHERE warranty_expiry IS NOT NULL AND warranty_expiry <= ? AND (visibility = 'family' OR owner_id = ?)`,
-          [inThirtyDays, req.userId]
+           WHERE family_id = ? AND warranty_expiry IS NOT NULL AND warranty_expiry <= ? AND (visibility = 'family' OR owner_id = ?)`,
+          [req.familyId, inThirtyDays, req.userId]
         );
 
     res.json({
@@ -3413,9 +3791,9 @@ app.get('/api/digest/today', authenticate, async (req, res) => {
 // ==============================================================================
 // 16. FASE 3 — GESTÃO ESCOLAR COMPLETA PARA AS CRIANÇAS
 // ==============================================================================
-app.get('/api/school/students', authenticate, async (_req, res) => {
+app.get('/api/school/students', authenticate, async (req, res) => {
   try {
-    const [students] = await pool.query(`SELECT * FROM students ORDER BY name ASC`);
+    const [students] = await pool.query(`SELECT * FROM students WHERE family_id = ? ORDER BY name ASC`, [req.familyId]);
     res.json({ students });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3428,9 +3806,9 @@ app.post('/api/school/students', authenticate, async (req, res) => {
     if (!name?.trim()) return res.status(400).json({ error: 'Nome da criança é obrigatório.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO students (id, name, school_name, grade_level, shift, teacher_name, school_phone, portal_url, color)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, name.trim(), school_name || null, grade_level || null, shift, teacher_name || null, school_phone || null, portal_url || null, color]
+      `INSERT INTO students (id, family_id, name, school_name, grade_level, shift, teacher_name, school_phone, portal_url, color)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, name.trim(), school_name || null, grade_level || null, shift, teacher_name || null, school_phone || null, portal_url || null, color]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -3438,9 +3816,25 @@ app.post('/api/school/students', authenticate, async (req, res) => {
   }
 });
 
+app.put('/api/school/students/:id', authenticate, async (req, res) => {
+  try {
+    const { name, school_name, grade_level, shift = 'morning', teacher_name, school_phone, portal_url, color = '#7c3aed' } = req.body;
+    if (!name?.trim()) return res.status(400).json({ error: 'Nome da criança é obrigatório.' });
+    await pool.query(
+      `UPDATE students
+       SET name = ?, school_name = ?, grade_level = ?, shift = ?, teacher_name = ?, school_phone = ?, portal_url = ?, color = ?
+       WHERE id = ? AND family_id = ?`,
+      [name.trim(), school_name?.trim() || null, grade_level?.trim() || null, shift, teacher_name?.trim() || null, school_phone?.trim() || null, portal_url?.trim() || null, color || '#7c3aed', req.params.id, req.familyId]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.delete('/api/school/students/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM students WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM students WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3451,15 +3845,16 @@ app.delete('/api/school/students/:id', authenticate, async (req, res) => {
 app.get('/api/school/schedule', authenticate, async (req, res) => {
   try {
     const { student_id } = req.query;
-    const where = student_id ? `WHERE sc.student_id = ?` : '';
-    const params = student_id ? [student_id] : [];
-    const [items] = await pool.query(
-      `SELECT sc.*, s.name AS student_name, s.color AS student_color
-       FROM school_schedule sc JOIN students s ON s.id = sc.student_id
-       ${where}
-       ORDER BY sc.day_of_week ASC, sc.start_time ASC`,
-      params
-    );
+    let sql = `SELECT sc.*, s.name AS student_name, s.color AS student_color
+               FROM school_schedule sc JOIN students s ON s.id = sc.student_id
+               WHERE s.family_id = ?`;
+    const params = [req.familyId];
+    if (student_id) {
+      sql += ` AND sc.student_id = ?`;
+      params.push(student_id);
+    }
+    sql += ` ORDER BY sc.day_of_week ASC, sc.start_time ASC`;
+    const [items] = await pool.query(sql, params);
     res.json({ items });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3469,9 +3864,14 @@ app.get('/api/school/schedule', authenticate, async (req, res) => {
 app.post('/api/school/schedule', authenticate, async (req, res) => {
   try {
     const { student_id, day_of_week, start_time, end_time, subject, activity_type = 'class', bring_items, location } = req.body;
-    if (!student_id || day_of_week === undefined || !start_time || !subject) {
+    if (!student_id || day_of_week === undefined || !start_time || !subject?.trim()) {
       return res.status(400).json({ error: 'Criança, dia, horário e matéria/atividade são obrigatórios.' });
     }
+    if (end_time && String(end_time) < String(start_time)) {
+      return res.status(400).json({ error: 'O horário de término não pode ser anterior ao início.' });
+    }
+    const [[st]] = await pool.query(`SELECT id FROM students WHERE id = ? AND family_id = ?`, [student_id, req.familyId]);
+    if (!st) return res.status(404).json({ error: 'Criança não encontrada.' });
     const id = uuid();
     await pool.query(
       `INSERT INTO school_schedule (id, student_id, day_of_week, start_time, end_time, subject, activity_type, bring_items, location)
@@ -3484,9 +3884,41 @@ app.post('/api/school/schedule', authenticate, async (req, res) => {
   }
 });
 
+app.put('/api/school/schedule/:id', authenticate, async (req, res) => {
+  try {
+    const { student_id, day_of_week, start_time, end_time, subject, activity_type = 'class', bring_items, location } = req.body;
+    if (day_of_week === undefined || !start_time || !subject?.trim()) {
+      return res.status(400).json({ error: 'Dia, horário e matéria/atividade são obrigatórios.' });
+    }
+    if (end_time && String(end_time) < String(start_time)) {
+      return res.status(400).json({ error: 'O horário de término não pode ser anterior ao início.' });
+    }
+    await pool.query(
+      `UPDATE school_schedule sc
+       JOIN students s ON s.id = sc.student_id
+       SET sc.student_id = COALESCE(?, sc.student_id),
+           sc.day_of_week = ?,
+           sc.start_time = ?,
+           sc.end_time = ?,
+           sc.subject = ?,
+           sc.activity_type = ?,
+           sc.bring_items = ?,
+           sc.location = ?
+       WHERE sc.id = ? AND s.family_id = ?`,
+      [student_id || null, Number(day_of_week), start_time, end_time || null, subject.trim(), activity_type, bring_items?.trim() || null, location?.trim() || null, req.params.id, req.familyId]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.delete('/api/school/schedule/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM school_schedule WHERE id = ?`, [req.params.id]);
+    await pool.query(
+      `DELETE sc FROM school_schedule sc JOIN students s ON s.id = sc.student_id WHERE sc.id = ? AND s.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3497,15 +3929,16 @@ app.delete('/api/school/schedule/:id', authenticate, async (req, res) => {
 app.get('/api/school/assignments', authenticate, async (req, res) => {
   try {
     const { student_id } = req.query;
-    const where = student_id ? `WHERE a.student_id = ?` : '';
-    const params = student_id ? [student_id] : [];
-    const [items] = await pool.query(
-      `SELECT a.*, s.name AS student_name, s.color AS student_color
-       FROM school_assignments a JOIN students s ON s.id = a.student_id
-       ${where}
-       ORDER BY FIELD(a.status, 'pending', 'studying', 'done'), a.due_date ASC`,
-      params
-    );
+    let sql = `SELECT a.*, s.name AS student_name, s.color AS student_color
+               FROM school_assignments a JOIN students s ON s.id = a.student_id
+               WHERE s.family_id = ?`;
+    const params = [req.familyId];
+    if (student_id) {
+      sql += ` AND a.student_id = ?`;
+      params.push(student_id);
+    }
+    sql += ` ORDER BY FIELD(a.status, 'pending', 'studying', 'done'), a.due_date ASC`;
+    const [items] = await pool.query(sql, params);
     res.json({ items });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3515,9 +3948,11 @@ app.get('/api/school/assignments', authenticate, async (req, res) => {
 app.post('/api/school/assignments', authenticate, async (req, res) => {
   try {
     const { student_id, subject, title, assignment_type = 'homework', due_date, status = 'pending', notes } = req.body;
-    if (!student_id || !subject || !title || !due_date) {
+    if (!student_id || !subject?.trim() || !title?.trim() || !due_date) {
       return res.status(400).json({ error: 'Criança, matéria, título e data são obrigatórios.' });
     }
+    const [[st]] = await pool.query(`SELECT id FROM students WHERE id = ? AND family_id = ?`, [student_id, req.familyId]);
+    if (!st) return res.status(404).json({ error: 'Criança não encontrada.' });
     const id = uuid();
     await pool.query(
       `INSERT INTO school_assignments (id, student_id, subject, title, assignment_type, due_date, status, notes)
@@ -3530,10 +3965,38 @@ app.post('/api/school/assignments', authenticate, async (req, res) => {
   }
 });
 
+app.put('/api/school/assignments/:id', authenticate, async (req, res) => {
+  try {
+    const { student_id, subject, title, assignment_type = 'homework', due_date, status = 'pending', notes = null } = req.body;
+    if (!subject?.trim() || !title?.trim() || !due_date) {
+      return res.status(400).json({ error: 'Matéria, título e data são obrigatórios.' });
+    }
+    await pool.query(
+      `UPDATE school_assignments a
+       JOIN students s ON s.id = a.student_id
+       SET a.student_id = COALESCE(?, a.student_id),
+           a.subject = ?,
+           a.title = ?,
+           a.assignment_type = ?,
+           a.due_date = ?,
+           a.status = ?,
+           a.notes = ?
+       WHERE a.id = ? AND s.family_id = ?`,
+      [student_id || null, subject.trim(), title.trim(), assignment_type, due_date, status, notes?.trim() || null, req.params.id, req.familyId]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.patch('/api/school/assignments/:id', authenticate, async (req, res) => {
   try {
     const { status } = req.body;
-    await pool.query(`UPDATE school_assignments SET status = ? WHERE id = ?`, [status, req.params.id]);
+    await pool.query(
+      `UPDATE school_assignments a JOIN students s ON s.id = a.student_id SET a.status = ? WHERE a.id = ? AND s.family_id = ?`,
+      [status, req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3542,7 +4005,10 @@ app.patch('/api/school/assignments/:id', authenticate, async (req, res) => {
 
 app.delete('/api/school/assignments/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM school_assignments WHERE id = ?`, [req.params.id]);
+    await pool.query(
+      `DELETE a FROM school_assignments a JOIN students s ON s.id = a.student_id WHERE a.id = ? AND s.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3553,15 +4019,16 @@ app.delete('/api/school/assignments/:id', authenticate, async (req, res) => {
 app.get('/api/school/grades', authenticate, async (req, res) => {
   try {
     const { student_id } = req.query;
-    const where = student_id ? `WHERE g.student_id = ?` : '';
-    const params = student_id ? [student_id] : [];
-    const [items] = await pool.query(
-      `SELECT g.*, s.name AS student_name
-       FROM school_grades g JOIN students s ON s.id = g.student_id
-       ${where}
-       ORDER BY g.subject ASC, g.term ASC`,
-      params
-    );
+    let sql = `SELECT g.*, s.name AS student_name
+               FROM school_grades g JOIN students s ON s.id = g.student_id
+               WHERE s.family_id = ?`;
+    const params = [req.familyId];
+    if (student_id) {
+      sql += ` AND g.student_id = ?`;
+      params.push(student_id);
+    }
+    sql += ` ORDER BY g.subject ASC, g.term ASC`;
+    const [items] = await pool.query(sql, params);
     res.json({
       items: items.map((g) => ({
         ...g,
@@ -3577,14 +4044,21 @@ app.get('/api/school/grades', authenticate, async (req, res) => {
 app.post('/api/school/grades', authenticate, async (req, res) => {
   try {
     const { student_id, subject, term = '1º Bimestre', score, max_score = 10, notes } = req.body;
-    if (!student_id || !subject || score === undefined) {
+    if (!student_id || !subject?.trim() || score === undefined || score === '') {
       return res.status(400).json({ error: 'Criança, matéria e nota são obrigatórios.' });
     }
+    const scoreNum = Number(String(score).replace(',', '.'));
+    const maxNum = Number(String(max_score || 10).replace(',', '.'));
+    if (!Number.isFinite(scoreNum) || !Number.isFinite(maxNum) || maxNum <= 0 || scoreNum < 0 || scoreNum > maxNum) {
+      return res.status(400).json({ error: 'Informe uma nota válida entre 0 e a nota máxima.' });
+    }
+    const [[st]] = await pool.query(`SELECT id FROM students WHERE id = ? AND family_id = ?`, [student_id, req.familyId]);
+    if (!st) return res.status(404).json({ error: 'Criança não encontrada.' });
     const id = uuid();
     await pool.query(
       `INSERT INTO school_grades (id, student_id, subject, term, score, max_score, notes)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [id, student_id, subject.trim(), term, Number(score), Number(max_score || 10), notes || null]
+      [id, student_id, subject.trim(), term, scoreNum, maxNum, notes || null]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -3592,9 +4066,41 @@ app.post('/api/school/grades', authenticate, async (req, res) => {
   }
 });
 
+app.put('/api/school/grades/:id', authenticate, async (req, res) => {
+  try {
+    const { student_id, subject, term = '1º Bimestre', score, max_score = 10, notes = null } = req.body;
+    if (!subject?.trim() || score === undefined || score === '') {
+      return res.status(400).json({ error: 'Matéria e nota são obrigatórios.' });
+    }
+    const scoreNum = Number(String(score).replace(',', '.'));
+    const maxNum = Number(String(max_score || 10).replace(',', '.'));
+    if (!Number.isFinite(scoreNum) || !Number.isFinite(maxNum) || maxNum <= 0 || scoreNum < 0 || scoreNum > maxNum) {
+      return res.status(400).json({ error: 'Informe uma nota válida entre 0 e a nota máxima.' });
+    }
+    await pool.query(
+      `UPDATE school_grades g
+       JOIN students s ON s.id = g.student_id
+       SET g.student_id = COALESCE(?, g.student_id),
+           g.subject = ?,
+           g.term = ?,
+           g.score = ?,
+           g.max_score = ?,
+           g.notes = ?
+       WHERE g.id = ? AND s.family_id = ?`,
+      [student_id || null, subject.trim(), term, scoreNum, maxNum, notes?.trim() || null, req.params.id, req.familyId]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.delete('/api/school/grades/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM school_grades WHERE id = ?`, [req.params.id]);
+    await pool.query(
+      `DELETE g FROM school_grades g JOIN students s ON s.id = g.student_id WHERE g.id = ? AND s.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3605,15 +4111,16 @@ app.delete('/api/school/grades/:id', authenticate, async (req, res) => {
 app.get('/api/school/supplies', authenticate, async (req, res) => {
   try {
     const { student_id } = req.query;
-    const where = student_id ? `WHERE sp.student_id = ?` : '';
-    const params = student_id ? [student_id] : [];
-    const [items] = await pool.query(
-      `SELECT sp.*, s.name AS student_name
-       FROM school_supplies sp JOIN students s ON s.id = sp.student_id
-       ${where}
-       ORDER BY sp.is_acquired ASC, sp.category ASC, sp.item_name ASC`,
-      params
-    );
+    let sql = `SELECT sp.*, s.name AS student_name
+               FROM school_supplies sp JOIN students s ON s.id = sp.student_id
+               WHERE s.family_id = ?`;
+    const params = [req.familyId];
+    if (student_id) {
+      sql += ` AND sp.student_id = ?`;
+      params.push(student_id);
+    }
+    sql += ` ORDER BY sp.is_acquired ASC, sp.category ASC, sp.item_name ASC`;
+    const [items] = await pool.query(sql, params);
     res.json({ items: items.map((i) => ({ ...i, is_acquired: Boolean(i.is_acquired) })) });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3623,7 +4130,9 @@ app.get('/api/school/supplies', authenticate, async (req, res) => {
 app.post('/api/school/supplies', authenticate, async (req, res) => {
   try {
     const { student_id, item_name, quantity = '1 un', category = 'Material' } = req.body;
-    if (!student_id || !item_name) return res.status(400).json({ error: 'Criança e item são obrigatórios.' });
+    if (!student_id || !item_name?.trim()) return res.status(400).json({ error: 'Criança e item são obrigatórios.' });
+    const [[st]] = await pool.query(`SELECT id FROM students WHERE id = ? AND family_id = ?`, [student_id, req.familyId]);
+    if (!st) return res.status(404).json({ error: 'Criança não encontrada.' });
     const id = uuid();
     await pool.query(
       `INSERT INTO school_supplies (id, student_id, item_name, quantity, category) VALUES (?, ?, ?, ?, ?)`,
@@ -3635,9 +4144,29 @@ app.post('/api/school/supplies', authenticate, async (req, res) => {
   }
 });
 
+app.put('/api/school/supplies/:id', authenticate, async (req, res) => {
+  try {
+    const { item_name, quantity = '1 un', category = 'Material' } = req.body;
+    if (!item_name?.trim()) return res.status(400).json({ error: 'O nome do item é obrigatório.' });
+    await pool.query(
+      `UPDATE school_supplies sp
+       JOIN students s ON s.id = sp.student_id
+       SET sp.item_name = ?, sp.quantity = ?, sp.category = ?
+       WHERE sp.id = ? AND s.family_id = ?`,
+      [item_name.trim(), quantity, category, req.params.id, req.familyId]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.patch('/api/school/supplies/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`UPDATE school_supplies SET is_acquired = ? WHERE id = ?`, [req.body.is_acquired ? 1 : 0, req.params.id]);
+    await pool.query(
+      `UPDATE school_supplies sp JOIN students s ON s.id = sp.student_id SET sp.is_acquired = ? WHERE sp.id = ? AND s.family_id = ?`,
+      [req.body.is_acquired ? 1 : 0, req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3647,12 +4176,19 @@ app.patch('/api/school/supplies/:id', authenticate, async (req, res) => {
 app.post('/api/school/supplies/to-shopping', authenticate, async (req, res) => {
   try {
     const { student_id } = req.body;
-    const where = student_id ? `WHERE is_acquired = 0 AND student_id = ?` : `WHERE is_acquired = 0`;
-    const [pending] = await pool.query(`SELECT item_name, quantity FROM school_supplies ${where}`, student_id ? [student_id] : []);
+    let sql = `SELECT sp.item_name, sp.quantity
+               FROM school_supplies sp JOIN students s ON s.id = sp.student_id
+               WHERE s.family_id = ? AND sp.is_acquired = 0`;
+    const params = [req.familyId];
+    if (student_id) {
+      sql += ` AND sp.student_id = ?`;
+      params.push(student_id);
+    }
+    const [pending] = await pool.query(sql, params);
     for (const it of pending) {
       await pool.query(
-        `INSERT INTO shopping_items (id, name, quantity, category, added_by) VALUES (?, ?, ?, 'Outros', ?)`,
-        [uuid(), `🎒 ${it.item_name}`, it.quantity || '1 un', req.userId]
+        `INSERT INTO shopping_items (id, family_id, name, quantity, category, added_by) VALUES (?, ?, ?, ?, 'Outros', ?)`,
+        [uuid(), req.familyId, `🎒 ${it.item_name}`, it.quantity || '1 un', req.userId]
       );
     }
     res.json({ added: pending.length });
@@ -3663,7 +4199,10 @@ app.post('/api/school/supplies/to-shopping', authenticate, async (req, res) => {
 
 app.delete('/api/school/supplies/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM school_supplies WHERE id = ?`, [req.params.id]);
+    await pool.query(
+      `DELETE sp FROM school_supplies sp JOIN students s ON s.id = sp.student_id WHERE sp.id = ? AND s.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3675,14 +4214,15 @@ app.delete('/api/school/supplies/:id', authenticate, async (req, res) => {
 // ==============================================================================
 
 // Item 1: Previsão Financeira 12 Meses ("Bola de Cristal")
-app.get('/api/finance/forecast', authenticate, async (req, res) => {
+app.get('/api/finance/forecast', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const monthsCount = Math.min(12, Math.max(3, parseInt(req.query.months || '12', 10)));
     const startMonth = formatDateOnly(new Date()).slice(0, 7);
 
-    // Renda mensal base dos membros como referência caso algum mês futuro ainda não tenha salário lançado
+    // Renda mensal base dos membros adultos como referência caso algum mês futuro ainda não tenha salário lançado
     const [[incomeBaseRow]] = await pool.query(
-      `SELECT COALESCE(SUM(monthly_income), 0) AS total_base FROM users WHERE is_active = 1`
+      `SELECT COALESCE(SUM(monthly_income), 0) AS total_base FROM users WHERE family_id = ? AND is_active = 1 AND role != 'tablet'`,
+      [req.familyId]
     );
     const baseSalarySum = Number(incomeBaseRow.total_base || 0);
 
@@ -3690,9 +4230,9 @@ app.get('/api/finance/forecast', authenticate, async (req, res) => {
     const [recRows] = await pool.query(
       `SELECT COALESCE(recurrence_group_id, id) AS grp, amount, recurrence_interval
        FROM transactions
-       WHERE type = 'expense' AND is_recurring = 1 AND status != 'cancelled'
+       WHERE family_id = ? AND type = 'expense' AND is_recurring = 1 AND status != 'cancelled'
          AND (visibility = 'family' OR owner_id = ?)`,
-      [req.userId]
+      [req.familyId, req.userId]
     );
     const seenRec = new Map();
     for (const r of recRows) {
@@ -3703,22 +4243,32 @@ app.get('/api/finance/forecast', authenticate, async (req, res) => {
     }
     const recurringBaseline = Array.from(seenRec.values()).reduce((s, v) => s + v, 0);
 
+    const endMonth = addMonths(`${startMonth}-01`, monthsCount - 1).slice(0, 7);
+    const [allMonthRows] = await pool.query(
+      `SELECT COALESCE(invoice_month, DATE_FORMAT(due_date, '%Y-%m')) AS ref_month,
+              type,
+              SUM(amount) AS total,
+              SUM(CASE WHEN installment_total IS NOT NULL AND installment_total > 1 THEN amount ELSE 0 END) AS installments_total
+       FROM transactions
+       WHERE family_id = ? AND status != 'cancelled'
+         AND COALESCE(invoice_month, DATE_FORMAT(due_date, '%Y-%m')) BETWEEN ? AND ?
+         AND (visibility = 'family' OR owner_id = ?)
+       GROUP BY ref_month, type`,
+      [req.familyId, startMonth, endMonth, req.userId]
+    );
+    const rowsByMonth = new Map();
+    for (const r of allMonthRows) {
+      const list = rowsByMonth.get(r.ref_month) || [];
+      list.push(r);
+      rowsByMonth.set(r.ref_month, list);
+    }
+
     const forecast = [];
     let cumulative = 0;
 
     for (let i = 0; i < monthsCount; i++) {
       const m = addMonths(`${startMonth}-01`, i).slice(0, 7);
-      const [rows] = await pool.query(
-        `SELECT type,
-                SUM(amount) AS total,
-                SUM(CASE WHEN installment_total IS NOT NULL AND installment_total > 1 THEN amount ELSE 0 END) AS installments_total
-         FROM transactions
-         WHERE status != 'cancelled'
-           AND (DATE_FORMAT(due_date, '%Y-%m') = ? OR invoice_month = ?)
-           AND (visibility = 'family' OR owner_id = ?)
-         GROUP BY type`,
-        [m, m, req.userId]
-      );
+      const rows = rowsByMonth.get(m) || [];
 
       const scheduledIncome = Number(rows.find((r) => r.type === 'income')?.total || 0);
       const scheduledExpense = Number(rows.find((r) => r.type === 'expense')?.total || 0);
@@ -3746,8 +4296,8 @@ app.get('/api/finance/forecast', authenticate, async (req, res) => {
   }
 });
 
-// Item 4: Clima ao Vivo (Open-Meteo gratuito, com cache de 15 min)
-let weatherCache = { key: '', fetchedAt: 0, data: null };
+// Item 4: Clima ao Vivo por Família (Open-Meteo gratuito, com cache de 15 min + geocodificação automática)
+const weatherCaches = new Map();
 
 function decodeWeatherCode(code) {
   if (code === 0) return { label: 'Céu limpo', icon: 'sun', rainAlert: false };
@@ -3758,20 +4308,36 @@ function decodeWeatherCode(code) {
   return { label: 'Tempo estável', icon: 'cloud', rainAlert: false };
 }
 
-app.get('/api/weather', authenticate, async (_req, res) => {
+app.get('/api/weather', authenticate, async (req, res) => {
   try {
     const [rows] = await pool.query(
-      `SELECT setting_key, setting_value FROM family_settings WHERE setting_key IN ('weather_city','weather_lat','weather_lon')`
+      `SELECT setting_key, setting_value FROM family_settings WHERE family_id = ? AND setting_key IN ('weather_city','weather_lat','weather_lon')`,
+      [req.familyId]
     );
     const cfg = {};
     for (const r of rows) cfg[r.setting_key] = r.setting_value;
     const city = cfg.weather_city || 'São Paulo';
-    const lat = cfg.weather_lat || '-23.5505';
-    const lon = cfg.weather_lon || '-46.6333';
-    const cacheKey = `${lat},${lon}`;
+    let lat = cfg.weather_lat || '-23.5505';
+    let lon = cfg.weather_lon || '-46.6333';
 
-    if (weatherCache.data && weatherCache.key === cacheKey && Date.now() - weatherCache.fetchedAt < 15 * 60 * 1000) {
-      return res.json(weatherCache.data);
+    // Se a família trocou a cidade antes da geocodificação existir e ainda está nas coordenadas default de SP, geocodifica automaticamente
+    if (city.toLowerCase() !== 'são paulo' && city.toLowerCase() !== 'sao paulo' && lat === '-23.5505' && lon === '-46.6333') {
+      const geo = await geocodeCityOpenMeteo(city);
+      if (geo) {
+        lat = geo.lat;
+        lon = geo.lon;
+        await pool.query(
+          `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, 'weather_lat', ?), (?, 'weather_lon', ?)
+           ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+          [req.familyId, lat, req.familyId, lon]
+        ).catch(() => {});
+      }
+    }
+
+    const cacheKey = `${city}:${lat},${lon}`;
+    const existingCache = weatherCaches.get(req.familyId);
+    if (existingCache?.data && existingCache.key === cacheKey && Date.now() - existingCache.fetchedAt < 15 * 60 * 1000) {
+      return res.json(existingCache.data);
     }
 
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1`;
@@ -3794,7 +4360,7 @@ app.get('/api/weather', authenticate, async (_req, res) => {
       rainAlert: decoded.rainAlert || rainProb >= 50,
     };
 
-    weatherCache = { key: cacheKey, fetchedAt: Date.now(), data: payload };
+    weatherCaches.set(req.familyId, { key: cacheKey, fetchedAt: Date.now(), data: payload });
     res.json(payload);
   } catch {
     res.json({
@@ -3811,15 +4377,15 @@ app.get('/api/weather', authenticate, async (_req, res) => {
 });
 
 // Item 4: Mochila de Hoje (itens escolares do dia da semana atual)
-app.get('/api/school/backpack-today', authenticate, async (_req, res) => {
+app.get('/api/school/backpack-today', authenticate, async (req, res) => {
   try {
     const todayDow = new Date().getDay(); // 0=Dom, 1=Seg..6=Sab
     const [items] = await pool.query(
       `SELECT sc.*, s.name AS student_name, s.color AS student_color
        FROM school_schedule sc JOIN students s ON s.id = sc.student_id
-       WHERE sc.day_of_week = ?
+       WHERE s.family_id = ? AND sc.day_of_week = ?
        ORDER BY sc.start_time ASC`,
-      [todayDow]
+      [req.familyId, todayDow]
     );
     res.json({ dayOfWeek: todayDow, items });
   } catch (err) {
@@ -3828,9 +4394,12 @@ app.get('/api/school/backpack-today', authenticate, async (_req, res) => {
 });
 
 // Item 2: Cartão de Emergência
-app.get('/api/emergency/profiles', authenticate, async (_req, res) => {
+app.get('/api/emergency/profiles', authenticate, async (req, res) => {
   try {
-    const [profiles] = await pool.query(`SELECT * FROM emergency_profiles ORDER BY member_name ASC`);
+    const [profiles] = await pool.query(
+      `SELECT * FROM emergency_profiles WHERE family_id = ? ORDER BY member_name ASC`,
+      [req.familyId]
+    );
     res.json({ profiles });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3840,20 +4409,20 @@ app.get('/api/emergency/profiles', authenticate, async (_req, res) => {
 app.post('/api/emergency/profiles', authenticate, async (req, res) => {
   try {
     const {
-      member_name, blood_type, allergies, health_plan_name, health_plan_number,
+      member_name, blood_type, allergies, doctor_name, health_plan_name, health_plan_number,
       emergency_medications, emergency_contact_name, emergency_contact_phone, notes,
     } = req.body;
     if (!member_name?.trim()) return res.status(400).json({ error: 'Nome é obrigatório.' });
     const id = uuid();
     await pool.query(
       `INSERT INTO emergency_profiles (
-        id, member_name, blood_type, allergies, health_plan_name, health_plan_number,
+        id, family_id, member_name, blood_type, allergies, doctor_name, health_plan_name, health_plan_number,
         emergency_medications, emergency_contact_name, emergency_contact_phone, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        id, member_name.trim(), blood_type || null, allergies || null, health_plan_name || null,
-        health_plan_number || null, emergency_medications || null, emergency_contact_name || null,
-        emergency_contact_phone || null, notes || null,
+        id, req.familyId, member_name.trim(), blood_type || null, allergies || null, doctor_name || null,
+        health_plan_name || null, health_plan_number || null, emergency_medications || null,
+        emergency_contact_name || null, emergency_contact_phone || null, notes || null,
       ]
     );
     res.status(201).json({ id });
@@ -3864,7 +4433,7 @@ app.post('/api/emergency/profiles', authenticate, async (req, res) => {
 
 app.delete('/api/emergency/profiles/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM emergency_profiles WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM emergency_profiles WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3872,9 +4441,12 @@ app.delete('/api/emergency/profiles/:id', authenticate, async (req, res) => {
 });
 
 // Item 5: Aniversários & Datas Especiais
-app.get('/api/special-dates', authenticate, async (_req, res) => {
+app.get('/api/special-dates', authenticate, async (req, res) => {
   try {
-    const [dates] = await pool.query(`SELECT * FROM special_dates ORDER BY MONTH(event_date) ASC, DAY(event_date) ASC`);
+    const [dates] = await pool.query(
+      `SELECT * FROM special_dates WHERE family_id = ? ORDER BY MONTH(event_date) ASC, DAY(event_date) ASC`,
+      [req.familyId]
+    );
     res.json({ dates });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3884,11 +4456,11 @@ app.get('/api/special-dates', authenticate, async (_req, res) => {
 app.post('/api/special-dates', authenticate, async (req, res) => {
   try {
     const { title, person_name, event_date, category = 'birthday', notes } = req.body;
-    if (!title || !event_date) return res.status(400).json({ error: 'Título e data são obrigatórios.' });
+    if (!title?.trim() || !event_date) return res.status(400).json({ error: 'Título e data são obrigatórios.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO special_dates (id, title, person_name, event_date, category, notes) VALUES (?, ?, ?, ?, ?, ?)`,
-      [id, title.trim(), person_name || null, event_date, category, notes || null]
+      `INSERT INTO special_dates (id, family_id, title, person_name, event_date, category, notes) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, title.trim(), person_name || null, event_date, category, notes || null]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -3898,7 +4470,7 @@ app.post('/api/special-dates', authenticate, async (req, res) => {
 
 app.delete('/api/special-dates/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM special_dates WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM special_dates WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3906,9 +4478,12 @@ app.delete('/api/special-dates/:id', authenticate, async (req, res) => {
 });
 
 // Item 5: Lista de Desejos (Wishlists)
-app.get('/api/wishlist', authenticate, async (_req, res) => {
+app.get('/api/wishlist', authenticate, async (req, res) => {
   try {
-    const [items] = await pool.query(`SELECT * FROM wishlist_items ORDER BY is_fulfilled ASC, FIELD(priority, 'high', 'medium', 'low'), created_at DESC`);
+    const [items] = await pool.query(
+      `SELECT * FROM wishlist_items WHERE family_id = ? ORDER BY is_fulfilled ASC, FIELD(priority, 'high', 'medium', 'low'), created_at DESC`,
+      [req.familyId]
+    );
     res.json({
       items: items.map((i) => ({ ...i, estimated_price: Number(i.estimated_price || 0), is_fulfilled: Boolean(i.is_fulfilled) })),
     });
@@ -3920,11 +4495,11 @@ app.get('/api/wishlist', authenticate, async (_req, res) => {
 app.post('/api/wishlist', authenticate, async (req, res) => {
   try {
     const { member_name, title, estimated_price = 0, link_url, priority = 'medium' } = req.body;
-    if (!member_name || !title) return res.status(400).json({ error: 'Membro e item são obrigatórios.' });
+    if (!member_name?.trim() || !title?.trim()) return res.status(400).json({ error: 'Membro e item são obrigatórios.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO wishlist_items (id, member_name, title, estimated_price, link_url, priority) VALUES (?, ?, ?, ?, ?, ?)`,
-      [id, member_name.trim(), title.trim(), Number(estimated_price || 0), link_url || null, priority]
+      `INSERT INTO wishlist_items (id, family_id, member_name, title, estimated_price, link_url, priority) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, member_name.trim(), title.trim(), Number(estimated_price || 0), link_url || null, priority]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -3934,7 +4509,7 @@ app.post('/api/wishlist', authenticate, async (req, res) => {
 
 app.patch('/api/wishlist/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`UPDATE wishlist_items SET is_fulfilled = ? WHERE id = ?`, [req.body.is_fulfilled ? 1 : 0, req.params.id]);
+    await pool.query(`UPDATE wishlist_items SET is_fulfilled = ? WHERE id = ? AND family_id = ?`, [req.body.is_fulfilled ? 1 : 0, req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3943,7 +4518,7 @@ app.patch('/api/wishlist/:id', authenticate, async (req, res) => {
 
 app.delete('/api/wishlist/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM wishlist_items WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM wishlist_items WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3978,20 +4553,30 @@ const PACKING_TEMPLATES = {
   ],
 };
 
-app.get('/api/trips', authenticate, async (_req, res) => {
+app.get('/api/trips', authenticate, async (req, res) => {
   try {
-    const [trips] = await pool.query(`SELECT * FROM trips ORDER BY start_date IS NULL, start_date ASC, created_at DESC`);
-    const result = [];
-    for (const t of trips) {
-      const [packing] = await pool.query(
-        `SELECT * FROM trip_packing_items WHERE trip_id = ? ORDER BY is_packed ASC, person_name ASC, category ASC`,
-        [t.id]
+    const [trips] = await pool.query(
+      `SELECT * FROM trips WHERE family_id = ? ORDER BY start_date IS NULL, start_date ASC, created_at DESC`,
+      [req.familyId]
+    );
+    const packingByTrip = new Map();
+    if (trips.length > 0) {
+      const tripIds = trips.map((t) => t.id);
+      const placeholders = tripIds.map(() => '?').join(',');
+      const [allPacking] = await pool.query(
+        `SELECT * FROM trip_packing_items WHERE trip_id IN (${placeholders}) ORDER BY is_packed ASC, person_name ASC, category ASC`,
+        tripIds
       );
-      result.push({
-        ...t,
-        packing: packing.map((p) => ({ ...p, is_packed: Boolean(p.is_packed) })),
-      });
+      for (const p of allPacking) {
+        const list = packingByTrip.get(p.trip_id) || [];
+        list.push({ ...p, is_packed: Boolean(p.is_packed) });
+        packingByTrip.set(p.trip_id, list);
+      }
     }
+    const result = trips.map((t) => ({
+      ...t,
+      packing: packingByTrip.get(t.id) || [],
+    }));
     res.json({ trips: result });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -4001,12 +4586,15 @@ app.get('/api/trips', authenticate, async (_req, res) => {
 app.post('/api/trips', authenticate, async (req, res) => {
   try {
     const { title, destination, start_date, end_date, template_type = 'custom', hotel_info, transport_info, notes } = req.body;
-    if (!title || !destination) return res.status(400).json({ error: 'Título e destino são obrigatórios.' });
+    if (!title?.trim() || !destination?.trim()) return res.status(400).json({ error: 'Título e destino são obrigatórios.' });
+    if (start_date && end_date && String(end_date) < String(start_date)) {
+      return res.status(400).json({ error: 'A data de volta não pode ser anterior à data de ida.' });
+    }
     const id = uuid();
     await pool.query(
-      `INSERT INTO trips (id, title, destination, start_date, end_date, template_type, hotel_info, transport_info, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, title.trim(), destination.trim(), start_date || null, end_date || null, template_type, hotel_info || null, transport_info || null, notes || null]
+      `INSERT INTO trips (id, family_id, title, destination, start_date, end_date, template_type, hotel_info, transport_info, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, title.trim(), destination.trim(), start_date || null, end_date || null, template_type, hotel_info || null, transport_info || null, notes || null]
     );
 
     const templateItems = PACKING_TEMPLATES[template_type] || [];
@@ -4025,7 +4613,7 @@ app.post('/api/trips', authenticate, async (req, res) => {
 
 app.delete('/api/trips/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM trips WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM trips WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -4036,6 +4624,8 @@ app.post('/api/trips/:id/packing', authenticate, async (req, res) => {
   try {
     const { person_name = 'Família', item_name, category = 'Roupas' } = req.body;
     if (!item_name?.trim()) return res.status(400).json({ error: 'Item é obrigatório.' });
+    const [[trip]] = await pool.query(`SELECT id FROM trips WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
+    if (!trip) return res.status(404).json({ error: 'Viagem não encontrada.' });
     const id = uuid();
     await pool.query(
       `INSERT INTO trip_packing_items (id, trip_id, person_name, item_name, category) VALUES (?, ?, ?, ?, ?)`,
@@ -4049,7 +4639,10 @@ app.post('/api/trips/:id/packing', authenticate, async (req, res) => {
 
 app.patch('/api/packing/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`UPDATE trip_packing_items SET is_packed = ? WHERE id = ?`, [req.body.is_packed ? 1 : 0, req.params.id]);
+    await pool.query(
+      `UPDATE trip_packing_items p JOIN trips t ON t.id = p.trip_id SET p.is_packed = ? WHERE p.id = ? AND t.family_id = ?`,
+      [req.body.is_packed ? 1 : 0, req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -4058,41 +4651,95 @@ app.patch('/api/packing/:id', authenticate, async (req, res) => {
 
 app.delete('/api/packing/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM trip_packing_items WHERE id = ?`, [req.params.id]);
+    await pool.query(
+      `DELETE p FROM trip_packing_items p JOIN trips t ON t.id = p.trip_id WHERE p.id = ? AND t.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Item 7: Backup Completo do Banco em 1 Clique (Admin)
-app.get('/api/admin/backup', authenticate, requireAdmin, async (_req, res) => {
+// Item 7: Backup Completo Isolado por Família (Admin)
+const FAMILY_SCOPED_BACKUP_QUERIES = {
+  categories: `SELECT * FROM categories WHERE family_id = ?`,
+  credit_cards: `SELECT * FROM credit_cards WHERE family_id = ?`,
+  projects: `SELECT * FROM projects WHERE family_id = ?`,
+  project_milestones: `SELECT m.* FROM project_milestones m JOIN projects p ON p.id = m.project_id WHERE p.family_id = ?`,
+  transactions: `SELECT * FROM transactions WHERE family_id = ?`,
+  transaction_splits: `SELECT s.* FROM transaction_splits s JOIN transactions t ON t.id = s.transaction_id WHERE t.family_id = ?`,
+  tasks: `SELECT * FROM tasks WHERE family_id = ?`,
+  calendar_events: `SELECT * FROM calendar_events WHERE family_id = ?`,
+  family_settings: `SELECT * FROM family_settings WHERE family_id = ?`,
+  shopping_items: `SELECT * FROM shopping_items WHERE family_id = ?`,
+  meal_plans: `SELECT * FROM meal_plans WHERE family_id = ?`,
+  family_notes: `SELECT * FROM family_notes WHERE family_id = ?`,
+  useful_contacts: `SELECT * FROM useful_contacts WHERE family_id = ?`,
+  savings_goals: `SELECT * FROM savings_goals WHERE family_id = ?`,
+  goal_contributions: `SELECT c.* FROM goal_contributions c JOIN savings_goals g ON g.id = c.goal_id WHERE g.family_id = ?`,
+  category_budgets: `SELECT * FROM category_budgets WHERE family_id = ?`,
+  vault_documents: `SELECT * FROM vault_documents WHERE family_id = ?`,
+  maintenance_items: `SELECT * FROM maintenance_items WHERE family_id = ?`,
+  health_records: `SELECT * FROM health_records WHERE family_id = ?`,
+  family_rewards: `SELECT * FROM family_rewards WHERE family_id = ?`,
+  member_points_log: `SELECT l.* FROM member_points_log l JOIN users u ON u.id = l.member_id WHERE u.family_id = ?`,
+  students: `SELECT * FROM students WHERE family_id = ?`,
+  school_schedule: `SELECT sc.* FROM school_schedule sc JOIN students s ON s.id = sc.student_id WHERE s.family_id = ?`,
+  school_assignments: `SELECT a.* FROM school_assignments a JOIN students s ON s.id = a.student_id WHERE s.family_id = ?`,
+  school_grades: `SELECT g.* FROM school_grades g JOIN students s ON s.id = g.student_id WHERE s.family_id = ?`,
+  school_supplies: `SELECT sp.* FROM school_supplies sp JOIN students s ON s.id = sp.student_id WHERE s.family_id = ?`,
+  emergency_profiles: `SELECT * FROM emergency_profiles WHERE family_id = ?`,
+  special_dates: `SELECT * FROM special_dates WHERE family_id = ?`,
+  wishlist_items: `SELECT * FROM wishlist_items WHERE family_id = ?`,
+  trips: `SELECT * FROM trips WHERE family_id = ?`,
+  trip_packing_items: `SELECT p.* FROM trip_packing_items p JOIN trips t ON t.id = p.trip_id WHERE t.family_id = ?`,
+  bank_accounts: `SELECT * FROM bank_accounts WHERE family_id = ?`,
+  recipes: `SELECT * FROM recipes WHERE family_id = ?`,
+  family_polls: `SELECT * FROM family_polls WHERE family_id = ?`,
+  fever_logs: `SELECT * FROM fever_logs WHERE family_id = ?`,
+  vaccine_profiles: `SELECT * FROM vaccine_profiles WHERE family_id = ?`,
+  vaccine_doses: `SELECT d.* FROM vaccine_doses d JOIN vaccine_profiles p ON p.id = d.profile_id WHERE p.family_id = ?`,
+  child_growth_logs: `SELECT * FROM child_growth_logs WHERE family_id = ?`,
+  medicine_cabinet: `SELECT * FROM medicine_cabinet WHERE family_id = ?`,
+  health_reimbursements: `SELECT * FROM health_reimbursements WHERE family_id = ?`,
+  annual_provisions: `SELECT * FROM annual_provisions WHERE family_id = ?`,
+  pantry_staples: `SELECT * FROM pantry_staples WHERE family_id = ?`,
+  health_timeline_events: `SELECT e.* FROM health_timeline_events e JOIN vaccine_profiles p ON p.id = e.profile_id WHERE p.family_id = ?`,
+  health_exams: `SELECT e.* FROM health_exams e JOIN vaccine_profiles p ON p.id = e.profile_id WHERE p.family_id = ?`,
+  health_medications: `SELECT m.* FROM health_medications m JOIN vaccine_profiles p ON p.id = m.profile_id WHERE p.family_id = ?`,
+  health_vitals: `SELECT v.* FROM health_vitals v JOIN vaccine_profiles p ON p.id = v.profile_id WHERE p.family_id = ?`,
+  health_checkups: `SELECT c.* FROM health_checkups c JOIN vaccine_profiles p ON p.id = c.profile_id WHERE p.family_id = ?`,
+  health_body_goals: `SELECT g.* FROM health_body_goals g JOIN vaccine_profiles p ON p.id = g.profile_id WHERE p.family_id = ?`,
+  health_workouts: `SELECT w.* FROM health_workouts w JOIN vaccine_profiles p ON p.id = w.profile_id WHERE p.family_id = ?`,
+  member_routines: `SELECT * FROM member_routines WHERE family_id = ?`,
+  member_routine_logs: `SELECT l.* FROM member_routine_logs l JOIN member_routines r ON r.id = l.routine_id WHERE r.family_id = ?`,
+};
+
+async function exportFamilyBackupPayload(familyId, appLabel = 'CasaPlan — Gestor Familiar') {
+  const backup = {
+    app: appLabel,
+    family_id: familyId,
+    exported_at: new Date().toISOString(),
+    tables: {},
+  };
+  const [safeUsers] = await pool.query(
+    `SELECT id, family_id, name, email, role, relationship, monthly_income, color, is_active, created_at
+     FROM users WHERE family_id = ?`,
+    [familyId]
+  );
+  backup.tables.users = safeUsers;
+
+  for (const [tbl, sql] of Object.entries(FAMILY_SCOPED_BACKUP_QUERIES)) {
+    const [rows] = await pool.query(sql, [familyId]).catch(() => [[]]);
+    backup.tables[tbl] = rows;
+  }
+  return backup;
+}
+
+app.get('/api/admin/backup', authenticate, requireAdmin, async (req, res) => {
   try {
-    const tables = [
-      'categories', 'credit_cards', 'projects', 'project_milestones', 'transactions', 'transaction_splits',
-      'tasks', 'calendar_events', 'family_settings', 'shopping_items', 'meal_plans', 'family_notes',
-      'useful_contacts', 'savings_goals', 'goal_contributions', 'category_budgets', 'vault_documents',
-      'maintenance_items', 'health_records', 'family_rewards', 'member_points_log',
-      'students', 'school_schedule', 'school_assignments', 'school_grades', 'school_supplies',
-      'emergency_profiles', 'special_dates', 'wishlist_items', 'trips', 'trip_packing_items',
-      'bank_accounts', 'recipes', 'family_polls', 'fever_logs', 'vaccine_profiles', 'vaccine_doses',
-      'child_growth_logs', 'medicine_cabinet', 'health_reimbursements', 'annual_provisions', 'pantry_staples',
-      'health_timeline_events', 'health_exams', 'health_medications', 'health_vitals', 'health_checkups',
-      'health_body_goals', 'health_workouts',
-    ];
-    const backup = {
-      app: 'CasaPlan — Gestor Familiar',
-      exported_at: new Date().toISOString(),
-      tables: {},
-    };
-    const [safeUsers] = await pool.query(`SELECT id, name, email, role, relationship, monthly_income, color, is_active, created_at FROM users`);
-    backup.tables.users = safeUsers;
-
-    for (const tbl of tables) {
-      const [rows] = await pool.query(`SELECT * FROM \`${tbl}\``).catch(() => [[]]);
-      backup.tables[tbl] = rows;
-    }
-
+    const backup = await exportFamilyBackupPayload(req.familyId);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="casaplan-backup-${formatDateOnly(new Date())}.json"`);
     res.send(JSON.stringify(backup, null, 2));
@@ -4106,10 +4753,14 @@ app.get('/api/admin/backup', authenticate, requireAdmin, async (_req, res) => {
 // ==============================================================================
 
 // Contas Bancárias & Patrimônio Líquido
-app.get('/api/accounts', authenticate, async (req, res) => {
+app.get('/api/accounts', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const [rows] = await pool.query(
-      `SELECT a.*, u.name AS owner_name FROM bank_accounts a JOIN users u ON u.id = a.owner_id ORDER BY a.account_type ASC, a.name ASC`
+      `SELECT a.*, u.name AS owner_name
+       FROM bank_accounts a JOIN users u ON u.id = a.owner_id
+       WHERE a.family_id = ?
+       ORDER BY a.account_type ASC, a.name ASC`,
+      [req.familyId]
     );
     const visible = rows
       .filter((a) => a.visibility === 'family' || a.owner_id === req.userId)
@@ -4133,15 +4784,15 @@ app.get('/api/accounts', authenticate, async (req, res) => {
   }
 });
 
-app.post('/api/accounts', authenticate, async (req, res) => {
+app.post('/api/accounts', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { name, account_type = 'checking', institution, balance = 0, visibility = 'family', color = '#0f766e' } = req.body;
     if (!name?.trim()) return res.status(400).json({ error: 'Nome da conta/bem é obrigatório.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO bank_accounts (id, name, account_type, institution, balance, owner_id, visibility, color)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, name.trim(), account_type, institution || null, Number(balance || 0), req.userId, visibility, color]
+      `INSERT INTO bank_accounts (id, family_id, name, account_type, institution, balance, owner_id, visibility, color)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, name.trim(), account_type, institution || null, Number(balance || 0), req.userId, visibility, color]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -4149,7 +4800,7 @@ app.post('/api/accounts', authenticate, async (req, res) => {
   }
 });
 
-app.put('/api/accounts/:id', authenticate, async (req, res) => {
+app.put('/api/accounts/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { name, balance, institution, account_type } = req.body;
     await pool.query(
@@ -4158,8 +4809,8 @@ app.put('/api/accounts/:id', authenticate, async (req, res) => {
         balance = COALESCE(?, balance),
         institution = COALESCE(?, institution),
         account_type = COALESCE(?, account_type)
-       WHERE id = ?`,
-      [name?.trim() || null, balance !== undefined ? Number(balance) : null, institution || null, account_type || null, req.params.id]
+       WHERE id = ? AND family_id = ?`,
+      [name?.trim() || null, balance !== undefined ? Number(balance) : null, institution || null, account_type || null, req.params.id, req.familyId]
     );
     res.json({ ok: true });
   } catch (err) {
@@ -4167,16 +4818,16 @@ app.put('/api/accounts/:id', authenticate, async (req, res) => {
   }
 });
 
-app.delete('/api/accounts/:id', authenticate, async (req, res) => {
+app.delete('/api/accounts/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM bank_accounts WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM bank_accounts WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Busca Global Instantânea (Ctrl+K)
+// Busca Global Instantânea (Ctrl+K) — 100% isolada por família
 app.get('/api/search', authenticate, async (req, res) => {
   try {
     const q = String(req.query.q || '').trim();
@@ -4184,9 +4835,9 @@ app.get('/api/search', authenticate, async (req, res) => {
     const like = `%${q}%`;
     const results = [];
 
-    const isTablet = req.userRole === 'tablet';
+    const canSeeSensitive = hasSensitivePinAccess(req);
 
-    if (!isTablet) {
+    if (canSeeSensitive) {
       const [txs] = await pool.query(
         `SELECT id, title, amount, due_date, type FROM transactions
          WHERE family_id = ? AND title LIKE ? AND (visibility = 'family' OR owner_id = ?) LIMIT 5`,
@@ -4197,36 +4848,36 @@ app.get('/api/search', authenticate, async (req, res) => {
 
     const [tasks] = await pool.query(
       `SELECT id, title, category, due_date FROM tasks
-       WHERE title LIKE ? AND (visibility = 'family' OR created_by = ? OR assigned_to = ?) LIMIT 5`,
-      [like, req.userId, req.userId]
+       WHERE family_id = ? AND title LIKE ? AND (visibility = 'family' OR created_by = ? OR assigned_to = ?) LIMIT 5`,
+      [req.familyId, like, req.userId, req.userId]
     );
     tasks.forEach((r) => results.push({ id: r.id, type: 'Tarefa', title: r.title, subtitle: `${r.category}${r.due_date ? ` • ${r.due_date}` : ''}`, path: '/tarefas' }));
 
     const [events] = await pool.query(
       `SELECT id, title, start_at FROM calendar_events
-       WHERE title LIKE ? AND (visibility = 'family' OR owner_id = ?) LIMIT 5`,
-      [like, req.userId]
+       WHERE family_id = ? AND title LIKE ? AND (visibility = 'family' OR owner_id = ?) LIMIT 5`,
+      [req.familyId, like, req.userId]
     );
     events.forEach((r) => results.push({ id: r.id, type: 'Agenda', title: r.title, subtitle: String(r.start_at).slice(0, 16), path: '/calendario' }));
 
-    if (!isTablet) {
+    if (canSeeSensitive) {
       const [docs] = await pool.query(
         `SELECT id, title, category FROM vault_documents
-         WHERE (title LIKE ? OR notes LIKE ?) AND (visibility = 'family' OR owner_id = ?) LIMIT 5`,
-        [like, like, req.userId]
+         WHERE family_id = ? AND (title LIKE ? OR notes LIKE ?) AND (visibility = 'family' OR owner_id = ?) LIMIT 5`,
+        [req.familyId, like, like, req.userId]
       );
       docs.forEach((r) => results.push({ id: r.id, type: 'Cofre', title: r.title, subtitle: r.category, path: '/cofre' }));
     }
 
     const [contacts] = await pool.query(
-      `SELECT id, name, phone, category FROM useful_contacts WHERE name LIKE ? OR category LIKE ? LIMIT 5`,
-      [like, like]
+      `SELECT id, name, phone, category FROM useful_contacts WHERE family_id = ? AND (name LIKE ? OR category LIKE ?) LIMIT 5`,
+      [req.familyId, like, like]
     );
     contacts.forEach((r) => results.push({ id: r.id, type: 'Contato', title: r.name, subtitle: `${r.category} • ${r.phone}`, path: '/casa-veiculos?tab=contatos' }));
 
     const [cabinetMeds] = await pool.query(
-      `SELECT id, name, form_type, for_who FROM medicine_cabinet WHERE name LIKE ? OR notes LIKE ? LIMIT 5`,
-      [like, like]
+      `SELECT id, name, form_type, for_who FROM medicine_cabinet WHERE family_id = ? AND (name LIKE ? OR notes LIKE ?) LIMIT 5`,
+      [req.familyId, like, like]
     ).catch(() => [[]]);
     (cabinetMeds || []).forEach((r) =>
       results.push({
@@ -4239,23 +4890,25 @@ app.get('/api/search', authenticate, async (req, res) => {
     );
 
     const [school] = await pool.query(
-      `SELECT a.id, a.title, a.subject, a.due_date, s.name AS student_name FROM school_assignments a JOIN students s ON s.id = a.student_id WHERE a.title LIKE ? OR a.subject LIKE ? LIMIT 5`,
-      [like, like]
+      `SELECT a.id, a.title, a.subject, a.due_date, s.name AS student_name
+       FROM school_assignments a JOIN students s ON s.id = a.student_id
+       WHERE s.family_id = ? AND (a.title LIKE ? OR a.subject LIKE ?) LIMIT 5`,
+      [req.familyId, like, like]
     ).catch(() => [[]]);
     (school || []).forEach((r) => results.push({ id: r.id, type: 'Escola', title: `${r.title} (${r.student_name})`, subtitle: `${r.subject} • ${r.due_date}`, path: '/escola' }));
 
     const [recipes] = await pool.query(
-      `SELECT id, title, category FROM recipes WHERE title LIKE ? OR ingredients LIKE ? LIMIT 5`,
-      [like, like]
+      `SELECT id, title, category FROM recipes WHERE family_id = ? AND (title LIKE ? OR ingredients LIKE ?) LIMIT 5`,
+      [req.familyId, like, like]
     ).catch(() => [[]]);
     (recipes || []).forEach((r) => results.push({ id: r.id, type: 'Receita', title: r.title, subtitle: r.category, path: '/casa' }));
 
     const [vaccines] = await pool.query(
       `SELECT d.id, d.vaccine_name, d.dose_label, d.applied_date, p.name AS profile_name
        FROM vaccine_doses d JOIN vaccine_profiles p ON p.id = d.profile_id
-       WHERE d.vaccine_name LIKE ? OR p.name LIKE ? OR d.lot_number LIKE ?
+       WHERE p.family_id = ? AND (d.vaccine_name LIKE ? OR p.name LIKE ? OR d.lot_number LIKE ?)
        ORDER BY d.applied_date DESC LIMIT 5`,
-      [like, like, like]
+      [req.familyId, like, like, like]
     ).catch(() => [[]]);
     (vaccines || []).forEach((r) =>
       results.push({
@@ -4270,9 +4923,9 @@ app.get('/api/search', authenticate, async (req, res) => {
     const [exams] = await pool.query(
       `SELECT e.id, e.exam_name, e.category, e.exam_date, p.name AS profile_name
        FROM health_exams e JOIN vaccine_profiles p ON p.id = e.profile_id
-       WHERE e.exam_name LIKE ? OR e.result_summary LIKE ? OR p.name LIKE ?
+       WHERE p.family_id = ? AND (e.exam_name LIKE ? OR e.result_summary LIKE ? OR p.name LIKE ?)
        ORDER BY e.exam_date DESC LIMIT 5`,
-      [like, like, like]
+      [req.familyId, like, like, like]
     ).catch(() => [[]]);
     (exams || []).forEach((r) =>
       results.push({
@@ -4287,9 +4940,9 @@ app.get('/api/search', authenticate, async (req, res) => {
     const [tlEvents] = await pool.query(
       `SELECT t.id, t.title, t.event_date, t.specialty_or_place, p.name AS profile_name
        FROM health_timeline_events t JOIN vaccine_profiles p ON p.id = t.profile_id
-       WHERE t.title LIKE ? OR t.symptoms LIKE ? OR t.diagnosis_or_outcome LIKE ?
+       WHERE p.family_id = ? AND (t.title LIKE ? OR t.symptoms LIKE ? OR t.diagnosis_or_outcome LIKE ?)
        ORDER BY t.event_date DESC LIMIT 5`,
-      [like, like, like]
+      [req.familyId, like, like, like]
     ).catch(() => [[]]);
     (tlEvents || []).forEach((r) =>
       results.push({
@@ -4308,9 +4961,9 @@ app.get('/api/search', authenticate, async (req, res) => {
 });
 
 // Livro de Receitas da Família
-app.get('/api/recipes', authenticate, async (_req, res) => {
+app.get('/api/recipes', authenticate, async (req, res) => {
   try {
-    const [recipes] = await pool.query(`SELECT * FROM recipes ORDER BY created_at DESC`);
+    const [recipes] = await pool.query(`SELECT * FROM recipes WHERE family_id = ? ORDER BY created_at DESC`, [req.familyId]);
     res.json({ recipes });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -4323,9 +4976,9 @@ app.post('/api/recipes', authenticate, async (req, res) => {
     if (!title?.trim() || !ingredients?.trim()) return res.status(400).json({ error: 'Título e ingredientes são obrigatórios.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO recipes (id, title, category, prep_time, servings, ingredients, instructions, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, title.trim(), category, prep_time || null, servings || null, ingredients.trim(), instructions || null, req.userId]
+      `INSERT INTO recipes (id, family_id, title, category, prep_time, servings, ingredients, instructions, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, title.trim(), category, prep_time || null, servings || null, ingredients.trim(), instructions || null, req.userId]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -4338,8 +4991,8 @@ app.put('/api/recipes/:id', authenticate, async (req, res) => {
     const { title, category = 'Prato Principal', prep_time = null, servings = null, ingredients, instructions = null } = req.body;
     if (!title?.trim() || !ingredients?.trim()) return res.status(400).json({ error: 'Título e ingredientes são obrigatórios.' });
     await pool.query(
-      `UPDATE recipes SET title = ?, category = ?, prep_time = ?, servings = ?, ingredients = ?, instructions = ? WHERE id = ?`,
-      [title.trim(), category, prep_time || null, servings || null, ingredients.trim(), instructions || null, req.params.id]
+      `UPDATE recipes SET title = ?, category = ?, prep_time = ?, servings = ?, ingredients = ?, instructions = ? WHERE id = ? AND family_id = ?`,
+      [title.trim(), category, prep_time || null, servings || null, ingredients.trim(), instructions || null, req.params.id, req.familyId]
     );
     res.json({ ok: true });
   } catch (err) {
@@ -4349,7 +5002,7 @@ app.put('/api/recipes/:id', authenticate, async (req, res) => {
 
 app.delete('/api/recipes/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM recipes WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM recipes WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -4357,10 +5010,14 @@ app.delete('/api/recipes/:id', authenticate, async (req, res) => {
 });
 
 // Enquetes / Votações da Família
-app.get('/api/polls', authenticate, async (_req, res) => {
+app.get('/api/polls', authenticate, async (req, res) => {
   try {
     const [polls] = await pool.query(
-      `SELECT p.*, u.name AS creator_name FROM family_polls p LEFT JOIN users u ON u.id = p.created_by WHERE p.is_active = 1 ORDER BY p.created_at DESC`
+      `SELECT p.*, u.name AS creator_name
+       FROM family_polls p LEFT JOIN users u ON u.id = p.created_by
+       WHERE p.family_id = ? AND p.is_active = 1
+       ORDER BY p.created_at DESC`,
+      [req.familyId]
     );
     res.json({
       polls: polls.map((p) => ({ ...p, options: parseJsonSafe(p.options, []) })),
@@ -4382,8 +5039,8 @@ app.post('/api/polls', authenticate, async (req, res) => {
     }
     const id = uuid();
     await pool.query(
-      `INSERT INTO family_polls (id, question, options, created_by) VALUES (?, ?, ?, ?)`,
-      [id, question.trim(), JSON.stringify(cleanOpts), req.userId]
+      `INSERT INTO family_polls (id, family_id, question, options, created_by) VALUES (?, ?, ?, ?, ?)`,
+      [id, req.familyId, question.trim(), JSON.stringify(cleanOpts), req.userId]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -4394,7 +5051,7 @@ app.post('/api/polls', authenticate, async (req, res) => {
 app.post('/api/polls/:id/vote', authenticate, async (req, res) => {
   try {
     const { option_id } = req.body;
-    const [[poll]] = await pool.query(`SELECT options FROM family_polls WHERE id = ?`, [req.params.id]);
+    const [[poll]] = await pool.query(`SELECT options FROM family_polls WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     if (!poll) return res.status(404).json({ error: 'Enquete não encontrada.' });
     const opts = parseJsonSafe(poll.options, []);
     const updated = opts.map((o) => {
@@ -4402,7 +5059,7 @@ app.post('/api/polls/:id/vote', authenticate, async (req, res) => {
       if (o.id === option_id) votes.push(req.userId);
       return { ...o, votes };
     });
-    await pool.query(`UPDATE family_polls SET options = ? WHERE id = ?`, [JSON.stringify(updated), req.params.id]);
+    await pool.query(`UPDATE family_polls SET options = ? WHERE id = ? AND family_id = ?`, [JSON.stringify(updated), req.params.id, req.familyId]);
     res.json({ options: updated });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -4411,14 +5068,14 @@ app.post('/api/polls/:id/vote', authenticate, async (req, res) => {
 
 app.delete('/api/polls/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`UPDATE family_polls SET is_active = 0 WHERE id = ?`, [req.params.id]);
+    await pool.query(`UPDATE family_polls SET is_active = 0 WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Restaurar Backup (.JSON) — Admin
+// Restaurar Backup (.JSON) — Admin (blindado com whitelist real de colunas + isolamento family_id)
 app.post('/api/admin/restore', authenticate, requireAdmin, async (req, res) => {
   const conn = await pool.getConnection();
   try {
@@ -4426,18 +5083,7 @@ app.post('/api/admin/restore', authenticate, requireAdmin, async (req, res) => {
     if (!tables || typeof tables !== 'object') {
       return res.status(400).json({ error: 'Arquivo de backup inválido.' });
     }
-    const allowedTables = [
-      'categories', 'credit_cards', 'projects', 'project_milestones', 'transactions', 'transaction_splits',
-      'tasks', 'calendar_events', 'family_settings', 'shopping_items', 'meal_plans', 'family_notes',
-      'useful_contacts', 'savings_goals', 'goal_contributions', 'category_budgets', 'vault_documents',
-      'maintenance_items', 'health_records', 'family_rewards', 'member_points_log',
-      'students', 'school_schedule', 'school_assignments', 'school_grades', 'school_supplies',
-      'emergency_profiles', 'special_dates', 'wishlist_items', 'trips', 'trip_packing_items',
-      'bank_accounts', 'recipes', 'family_polls', 'fever_logs', 'vaccine_profiles', 'vaccine_doses',
-      'child_growth_logs', 'medicine_cabinet', 'health_reimbursements', 'annual_provisions', 'pantry_staples',
-      'health_timeline_events', 'health_exams', 'health_medications', 'health_vitals', 'health_checkups',
-      'health_body_goals', 'health_workouts',
-    ];
+    const allowedTables = Object.keys(FAMILY_SCOPED_BACKUP_QUERIES);
 
     await conn.query('SET FOREIGN_KEY_CHECKS = 0');
     let restoredRows = 0;
@@ -4445,13 +5091,28 @@ app.post('/api/admin/restore', authenticate, requireAdmin, async (req, res) => {
     for (const tbl of allowedTables) {
       const rows = tables[tbl];
       if (!Array.isArray(rows) || rows.length === 0) continue;
-      for (const row of rows) {
-        const keys = Object.keys(row);
+
+      const [colMeta] = await conn.query(`SHOW COLUMNS FROM \`${tbl}\``);
+      const validCols = new Set(colMeta.map((c) => c.Field));
+      const hasFamilyIdCol = validCols.has('family_id');
+
+      for (const rawRow of rows) {
+        if (!rawRow || typeof rawRow !== 'object') continue;
+        // Não sobrescreve categorias padrão globais do sistema
+        if (tbl === 'categories' && !rawRow.family_id && String(rawRow.id || '').startsWith('cat-')) {
+          continue;
+        }
+        const safeRow = { ...rawRow };
+        if (hasFamilyIdCol) {
+          safeRow.family_id = req.familyId;
+        }
+        const keys = Object.keys(safeRow).filter((k) => validCols.has(k) && /^[a-zA-Z0-9_]+$/.test(k));
         if (keys.length === 0) continue;
+
         const cols = keys.map((k) => `\`${k}\``).join(', ');
         const placeholders = keys.map(() => '?').join(', ');
         const updates = keys.map((k) => `\`${k}\` = VALUES(\`${k}\`)`).join(', ');
-        const values = keys.map((k) => (typeof row[k] === 'object' && row[k] !== null ? JSON.stringify(row[k]) : row[k]));
+        const values = keys.map((k) => (typeof safeRow[k] === 'object' && safeRow[k] !== null ? JSON.stringify(safeRow[k]) : safeRow[k]));
         await conn.query(
           `INSERT INTO \`${tbl}\` (${cols}) VALUES (${placeholders}) ON DUPLICATE KEY UPDATE ${updates}`,
           values
@@ -4473,10 +5134,11 @@ app.post('/api/admin/restore', authenticate, requireAdmin, async (req, res) => {
 // ==============================================================================
 // 19. FASE 6 — BOT DE WHATSAPP INTELIGENTE (QR CODE + SIMULADOR + WEBHOOK)
 // ==============================================================================
-app.get('/api/whatsapp/status', authenticate, async (_req, res) => {
+app.get('/api/whatsapp/status', authenticate, async (req, res) => {
   try {
     const [settingsRows] = await pool.query(
-      `SELECT setting_key, setting_value FROM family_settings WHERE setting_key IN ('whatsapp_allow_self_chat','gemini_api_key')`
+      `SELECT setting_key, setting_value FROM family_settings WHERE family_id = ? AND setting_key IN ('whatsapp_allow_self_chat','gemini_api_key','whatsapp_webhook_token')`,
+      [req.familyId]
     ).catch(() => [[]]);
     const cfg = {};
     for (const r of settingsRows || []) cfg[r.setting_key] = r.setting_value;
@@ -4484,6 +5146,7 @@ app.get('/api/whatsapp/status', authenticate, async (_req, res) => {
       ...whatsappBot.getStatus(),
       allowSelfChat: cfg.whatsapp_allow_self_chat !== '0',
       geminiConfigured: Boolean(cfg.gemini_api_key || process.env.GEMINI_API_KEY),
+      webhookToken: req.isAdmin && req.userRole !== 'tablet' ? (cfg.whatsapp_webhook_token || null) : null,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -4514,16 +5177,16 @@ app.put('/api/whatsapp/config', authenticate, requireAdmin, async (req, res) => 
     const { gemini_api_key, whatsapp_allow_self_chat } = req.body;
     if (gemini_api_key !== undefined) {
       await pool.query(
-        `INSERT INTO family_settings (setting_key, setting_value) VALUES ('gemini_api_key', ?)
+        `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, 'gemini_api_key', ?)
          ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-        [String(gemini_api_key).trim()]
+        [req.familyId, String(gemini_api_key).trim()]
       );
     }
     if (whatsapp_allow_self_chat !== undefined) {
       await pool.query(
-        `INSERT INTO family_settings (setting_key, setting_value) VALUES ('whatsapp_allow_self_chat', ?)
+        `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, 'whatsapp_allow_self_chat', ?)
          ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-        [whatsapp_allow_self_chat ? '1' : '0']
+        [req.familyId, whatsapp_allow_self_chat ? '1' : '0']
       );
     }
     res.json({ ok: true });
@@ -4533,12 +5196,14 @@ app.put('/api/whatsapp/config', authenticate, requireAdmin, async (req, res) => 
 });
 
 // Whitelist de números autorizados da família
-app.get('/api/whatsapp/contacts', authenticate, async (_req, res) => {
+app.get('/api/whatsapp/contacts', authenticate, async (req, res) => {
   try {
     const [contacts] = await pool.query(
       `SELECT c.*, u.name AS member_name
        FROM whatsapp_contacts c LEFT JOIN users u ON u.id = c.member_id
-       ORDER BY c.label ASC`
+       WHERE c.family_id = ?
+       ORDER BY c.label ASC`,
+      [req.familyId]
     );
     res.json({ contacts });
   } catch (err) {
@@ -4555,8 +5220,8 @@ app.post('/api/whatsapp/contacts', authenticate, requireAdmin, async (req, res) 
     }
     const id = uuid();
     await pool.query(
-      `INSERT INTO whatsapp_contacts (id, phone, label, member_id) VALUES (?, ?, ?, ?)`,
-      [id, digits, label.trim(), member_id || null]
+      `INSERT INTO whatsapp_contacts (id, family_id, phone, label, member_id) VALUES (?, ?, ?, ?, ?)`,
+      [id, req.familyId, digits, label.trim(), member_id || null]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -4566,7 +5231,7 @@ app.post('/api/whatsapp/contacts', authenticate, requireAdmin, async (req, res) 
 
 app.delete('/api/whatsapp/contacts/:id', authenticate, requireAdmin, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM whatsapp_contacts WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM whatsapp_contacts WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -4578,9 +5243,10 @@ app.post('/api/whatsapp/simulate', authenticate, async (req, res) => {
   try {
     const { text } = req.body;
     if (!text?.trim()) return res.status(400).json({ error: 'Digite uma mensagem.' });
-    const [[me]] = await pool.query(`SELECT name FROM users WHERE id = ?`, [req.userId]);
+    const [[me]] = await pool.query(`SELECT name FROM users WHERE id = ? AND family_id = ?`, [req.userId, req.familyId]);
     const result = await processWhatsAppMessage({
       pool,
+      familyId: req.familyId,
       text,
       memberId: req.userId,
       senderName: me?.name || 'Família',
@@ -4594,37 +5260,63 @@ app.post('/api/whatsapp/simulate', authenticate, async (req, res) => {
 });
 
 // Histórico de conversas com o Bot
-app.get('/api/whatsapp/logs', authenticate, async (_req, res) => {
+app.get('/api/whatsapp/logs', authenticate, async (req, res) => {
   try {
-    const [logs] = await pool.query(`SELECT * FROM whatsapp_logs ORDER BY created_at DESC LIMIT 30`);
+    const [logs] = await pool.query(
+      `SELECT * FROM whatsapp_logs WHERE family_id = ? ORDER BY created_at DESC LIMIT 30`,
+      [req.familyId]
+    );
     res.json({ logs });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Webhook genérico (compatível com Evolution API / Z-API / Meta Cloud API / n8n)
+// Webhook genérico protegido por token secreto por família (SEC-005)
 app.post('/api/whatsapp/webhook', async (req, res) => {
   try {
+    const bearer = String(req.headers.authorization || '').startsWith('Bearer ')
+      ? String(req.headers.authorization).slice(7).trim()
+      : '';
+    const token = String(req.headers['x-webhook-token'] || bearer || req.query.token || '').trim();
+    if (!token) {
+      return res.status(401).json({ error: 'Token do webhook ausente. Envie X-Webhook-Token ou ?token=...' });
+    }
+
+    const [[tokenRow]] = await pool.query(
+      `SELECT family_id FROM family_settings WHERE setting_key = 'whatsapp_webhook_token' AND setting_value = ? LIMIT 1`,
+      [token]
+    );
+    if (!tokenRow) {
+      return res.status(403).json({ error: 'Token do webhook inválido.' });
+    }
+    const webhookFamilyId = tokenRow.family_id || 'fam-default';
+
     const phone = String(req.body?.phone || req.body?.from || req.body?.data?.key?.remoteJid || '').replace(/\D/g, '');
     const text = req.body?.text || req.body?.message || req.body?.data?.message?.conversation || '';
     if (!text) return res.json({ ignored: true });
 
-    const [allowed] = await pool.query(`SELECT * FROM whatsapp_contacts WHERE is_active = 1`).catch(() => [[]]);
-    let matched = null;
-    if (allowed.length > 0 && phone) {
-      matched = allowed.find((c) => {
-        const d = String(c.phone).replace(/\D/g, '');
-        return d && (phone.endsWith(d.slice(-8)) || d.endsWith(phone.slice(-8)));
-      });
-      if (!matched) return res.status(403).json({ error: 'Número não autorizado.' });
+    const [allowed] = await pool.query(
+      `SELECT * FROM whatsapp_contacts WHERE family_id = ? AND is_active = 1`,
+      [webhookFamilyId]
+    ).catch(() => [[]]);
+    if (allowed.length === 0) {
+      return res.status(403).json({ error: 'Nenhum contato autorizado na whitelist do WhatsApp para esta família.' });
     }
+    const matched = phone
+      ? allowed.find((c) => {
+          const d = String(c.phone).replace(/\D/g, '');
+          return d && (phone.endsWith(d.slice(-8)) || d.endsWith(phone.slice(-8)));
+        })
+      : null;
+    if (!matched) return res.status(403).json({ error: 'Número não autorizado.' });
 
     const result = await processWhatsAppMessage({
       pool,
+      familyId: webhookFamilyId,
       text,
-      memberId: matched?.member_id || null,
-      senderName: matched?.label || 'WhatsApp',
+      memberId: matched.member_id || null,
+      senderName: matched.label || 'WhatsApp',
       phone: phone || 'webhook',
       computeSplits,
     });
@@ -4640,17 +5332,17 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
 app.get('/api/fever-logs', authenticate, async (req, res) => {
   try {
     const { patient } = req.query;
-    const where = patient && patient !== 'all' ? `WHERE f.patient_name = ?` : '';
-    const params = patient && patient !== 'all' ? [patient] : [];
-    const [logs] = await pool.query(
-      `SELECT f.*, u.name AS recorded_by_name
-       FROM fever_logs f
-       LEFT JOIN users u ON u.id = f.recorded_by
-       ${where}
-       ORDER BY f.measured_at DESC
-       LIMIT 100`,
-      params
-    );
+    let sql = `SELECT f.*, u.name AS recorded_by_name
+               FROM fever_logs f
+               LEFT JOIN users u ON u.id = f.recorded_by
+               WHERE f.family_id = ?`;
+    const params = [req.familyId];
+    if (patient && patient !== 'all') {
+      sql += ` AND f.patient_name = ?`;
+      params.push(patient);
+    }
+    sql += ` ORDER BY f.measured_at DESC LIMIT 100`;
+    const [logs] = await pool.query(sql, params);
     res.json({
       logs: logs.map((l) => ({
         ...l,
@@ -4679,8 +5371,8 @@ app.post('/api/fever-logs', authenticate, async (req, res) => {
       return res.status(400).json({ error: 'Informe o nome da criança ou membro.' });
     }
 
-    const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19);
-    const normMeasured = measured_at ? String(measured_at).replace('T', ' ').slice(0, 19) : nowIso;
+    const nowLocal = toMysqlLocalDateTime(new Date());
+    const normMeasured = measured_at ? String(measured_at).replace('T', ' ').slice(0, 19) : nowLocal;
     const cleanMeasured = normMeasured.length === 16 ? `${normMeasured}:00` : normMeasured;
 
     let nextDoseAt = null;
@@ -4689,23 +5381,19 @@ app.post('/api/fever-logs', authenticate, async (req, res) => {
       const dt = new Date(cleanMeasured.replace(' ', 'T'));
       if (!isNaN(dt.getTime())) {
         dt.setHours(dt.getHours() + hrs);
-        const y = dt.getFullYear();
-        const mo = String(dt.getMonth() + 1).padStart(2, '0');
-        const d = String(dt.getDate()).padStart(2, '0');
-        const h = String(dt.getHours()).padStart(2, '0');
-        const mi = String(dt.getMinutes()).padStart(2, '0');
-        nextDoseAt = `${y}-${mo}-${d} ${h}:${mi}:00`;
+        nextDoseAt = toMysqlLocalDateTime(dt);
       }
     }
 
     const id = uuid();
     await pool.query(
       `INSERT INTO fever_logs (
-        id, patient_name, measured_at, temperature, medication_name, medication_dose,
+        id, family_id, patient_name, measured_at, temperature, medication_name, medication_dose,
         interval_hours, next_dose_at, symptoms, notes, recorded_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
+        req.familyId,
         patient_name.trim(),
         cleanMeasured,
         temperature !== '' && temperature !== null ? Number(String(temperature).replace(',', '.')) : null,
@@ -4727,7 +5415,7 @@ app.post('/api/fever-logs', authenticate, async (req, res) => {
 
 app.delete('/api/fever-logs/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM fever_logs WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM fever_logs WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -4755,8 +5443,8 @@ app.post('/api/laundry/start', authenticate, async (req, res) => {
     const ready = new Date(now.getTime() + minutes * 60000);
     const id = uuid();
     await pool.query(
-      `INSERT INTO laundry_cycles (id, label, started_at, ready_at, status, started_by) VALUES (?, ?, ?, ?, 'washing', ?)`,
-      [id, label, toMysqlLocalDateTime(now), toMysqlLocalDateTime(ready), req.userId]
+      `INSERT INTO laundry_cycles (id, family_id, label, started_at, ready_at, status, started_by) VALUES (?, ?, ?, ?, ?, 'washing', ?)`,
+      [id, req.familyId, label, toMysqlLocalDateTime(now), toMysqlLocalDateTime(ready), req.userId]
     );
     res.status(201).json({ id, ready_at: toMysqlLocalDateTime(ready) });
   } catch (err) {
@@ -4766,7 +5454,7 @@ app.post('/api/laundry/start', authenticate, async (req, res) => {
 
 app.patch('/api/laundry/:id/hang', authenticate, async (req, res) => {
   try {
-    await pool.query(`UPDATE laundry_cycles SET status = 'done' WHERE id = ?`, [req.params.id]);
+    await pool.query(`UPDATE laundry_cycles SET status = 'done' WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     await pool.query(
       `INSERT INTO member_points_log (id, member_id, points, reason) VALUES (?, ?, 15, 'Estendeu a roupa no horário!')`,
       [uuid(), req.userId]
@@ -4790,26 +5478,55 @@ app.post('/api/routine/focus-complete', authenticate, async (req, res) => {
   }
 });
 
-// Captura em 1 toque de Receita / Exame / Papel Médico (zero burocracia)
+// Captura em 1 toque de Receita / Exame / Papel Médico -> grava no Cofre, Histórico e Hub /saude (BUG-007)
 app.post('/api/health-records/quick-photo', authenticate, async (req, res) => {
   try {
-    const { file_url, subject_name = 'Filha', title } = req.body;
+    const { file_url, subject_name = 'Família', profile_id = null, title } = req.body;
     if (!file_url) return res.status(400).json({ error: 'Foto não encontrada.' });
     const today = formatDateOnly(new Date());
-    const docTitle = title?.trim() || `Papel Médico (${subject_name}) — ${today.split('-').reverse().join('/')}`;
+
+    let matchedProfile = null;
+    if (profile_id) {
+      const [[p]] = await pool.query(
+        `SELECT id, name FROM vaccine_profiles WHERE id = ? AND family_id = ? LIMIT 1`,
+        [profile_id, req.familyId]
+      );
+      matchedProfile = p || null;
+    } else if (subject_name) {
+      const [[p]] = await pool.query(
+        `SELECT id, name FROM vaccine_profiles WHERE family_id = ? AND LOWER(name) = LOWER(?) LIMIT 1`,
+        [req.familyId, String(subject_name).trim()]
+      );
+      matchedProfile = p || null;
+    }
+
+    const finalSubject = matchedProfile?.name || String(subject_name || 'Família').trim();
+    const docTitle = title?.trim() || `Papel Médico (${finalSubject}) — ${today.split('-').reverse().join('/')}`;
 
     const vaultId = uuid();
     await pool.query(
-      `INSERT INTO vault_documents (id, title, category, file_url, notes, owner_id, visibility)
-       VALUES (?, ?, 'Saúde / Receita', ?, ?, ?, 'family')`,
-      [vaultId, docTitle, file_url, `Paciente: ${subject_name}`, req.userId]
+      `INSERT INTO vault_documents (id, family_id, title, category, file_url, notes, owner_id, visibility)
+       VALUES (?, ?, ?, 'Saúde / Receita', ?, ?, ?, 'family')`,
+      [vaultId, req.familyId, docTitle, file_url, `Paciente: ${finalSubject}`, req.userId]
     );
     await pool.query(
-      `INSERT INTO health_records (id, subject_name, subject_type, record_type, title, record_date, notes)
-       VALUES (?, ?, 'member', 'exam', ?, ?, ?)`,
-      [uuid(), subject_name.trim(), docTitle, today, `Foto salva no Cofre: ${file_url}`]
+      `INSERT INTO health_records (id, family_id, subject_name, subject_type, record_type, title, record_date, notes)
+       VALUES (?, ?, ?, 'member', 'exam', ?, ?, ?)`,
+      [uuid(), req.familyId, finalSubject, docTitle, today, `Foto salva no Cofre: ${file_url}`]
     );
-    res.status(201).json({ id: vaultId, title: docTitle });
+
+    let examId = null;
+    if (matchedProfile) {
+      examId = uuid();
+      await pool.query(
+        `INSERT INTO health_exams (
+          id, profile_id, exam_name, category, exam_date, result_summary, status, attachment_url, recorded_by
+        ) VALUES (?, ?, ?, 'Receita / Laudo Rápido', ?, 'Captura rápida via foto', 'normal', ?, ?)`,
+        [examId, matchedProfile.id, docTitle, today, file_url, req.userId]
+      ).catch(() => { examId = null; });
+    }
+
+    res.status(201).json({ id: vaultId, exam_id: examId, title: docTitle, subject_name: finalSubject });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -4821,14 +5538,18 @@ app.get('/api/routine/peace-hub', authenticate, async (req, res) => {
     const now = new Date();
     const nowStr = toMysqlLocalDateTime(now);
 
-    // Atualiza ciclos que já terminaram
+    // Atualiza ciclos que já terminaram apenas desta família
     await pool.query(
-      `UPDATE laundry_cycles SET status = 'waiting_hang' WHERE status = 'washing' AND ready_at <= ?`,
-      [nowStr]
+      `UPDATE laundry_cycles SET status = 'waiting_hang' WHERE family_id = ? AND status = 'washing' AND ready_at <= ?`,
+      [req.familyId, nowStr]
     ).catch(() => {});
 
     const [laundry] = await pool.query(
-      `SELECT l.*, u.name AS started_by_name FROM laundry_cycles l LEFT JOIN users u ON u.id = l.started_by WHERE l.status != 'done' ORDER BY l.ready_at ASC`
+      `SELECT l.*, u.name AS started_by_name
+       FROM laundry_cycles l LEFT JOIN users u ON u.id = l.started_by
+       WHERE l.family_id = ? AND l.status != 'done'
+       ORDER BY l.ready_at ASC`,
+      [req.familyId]
     ).catch(() => [[]]);
 
     // Preparar Amanhã (Escola + Compromissos de amanhã)
@@ -4840,16 +5561,16 @@ app.get('/api/routine/peace-hub', authenticate, async (req, res) => {
     const [tomSchedule] = await pool.query(
       `SELECT sc.*, s.name AS student_name, s.color AS student_color
        FROM school_schedule sc JOIN students s ON s.id = sc.student_id
-       WHERE sc.day_of_week = ? ORDER BY sc.start_time ASC`,
-      [tomDow]
+       WHERE s.family_id = ? AND sc.day_of_week = ? ORDER BY sc.start_time ASC`,
+      [req.familyId, tomDow]
     ).catch(() => [[]]);
 
     const [tomAssignments] = await pool.query(
       `SELECT a.*, s.name AS student_name, s.color AS student_color
        FROM school_assignments a JOIN students s ON s.id = a.student_id
-       WHERE a.due_date BETWEEN ? AND ? AND a.status != 'done'
+       WHERE s.family_id = ? AND a.due_date BETWEEN ? AND ? AND a.status != 'done'
        ORDER BY a.due_date ASC`,
-      [tomDate, inTwoDays]
+      [req.familyId, tomDate, inTwoDays]
     ).catch(() => [[]]);
 
     // Semáforo da Semana (gastos variáveis da semana atual Seg..Dom)
@@ -4859,22 +5580,24 @@ app.get('/api/routine/peace-hub', authenticate, async (req, res) => {
     const sundayStr = addDays(mondayStr, 6);
 
     const [[limitRow]] = await pool.query(
-      `SELECT setting_value FROM family_settings WHERE setting_key = 'weekly_spending_limit'`
+      `SELECT setting_value FROM family_settings WHERE family_id = ? AND setting_key = 'weekly_spending_limit'`,
+      [req.familyId]
     ).catch(() => [[]]);
     const weeklyLimit = Number(limitRow?.setting_value || 600);
 
     const [[spentRow]] = await pool.query(
       `SELECT COALESCE(SUM(amount), 0) AS spent
        FROM transactions
-       WHERE type = 'expense' AND is_recurring = 0 AND status != 'cancelled'
+       WHERE family_id = ? AND type = 'expense' AND is_recurring = 0 AND status != 'cancelled'
          AND due_date BETWEEN ? AND ?
          AND (visibility = 'family' OR owner_id = ?)`,
-      [mondayStr, sundayStr, req.userId]
+      [req.familyId, mondayStr, sundayStr, req.userId]
     );
     const spentThisWeek = Number(spentRow?.spent || 0);
     const remainingWeek = Number((weeklyLimit - spentThisWeek).toFixed(2));
     const pct = weeklyLimit > 0 ? Math.round((spentThisWeek / weeklyLimit) * 100) : 0;
     const trafficLight = pct >= 100 ? 'red' : pct >= 75 ? 'yellow' : 'green';
+    const canSeeSensitive = hasSensitivePinAccess(req);
 
     res.json({
       laundry,
@@ -4884,9 +5607,10 @@ app.get('/api/routine/peace-hub', authenticate, async (req, res) => {
         assignments: tomAssignments || [],
       },
       weeklySemaphore: {
-        weeklyLimit,
-        spentThisWeek: Number(spentThisWeek.toFixed(2)),
-        remainingWeek,
+        weeklyLimit: canSeeSensitive ? weeklyLimit : 0,
+        spentThisWeek: canSeeSensitive ? Number(spentThisWeek.toFixed(2)) : 0,
+        remainingWeek: canSeeSensitive ? remainingWeek : 0,
+        masked: !canSeeSensitive,
         percentage: pct,
         trafficLight,
         mondayStr,
@@ -4904,7 +5628,7 @@ setInterval(async () => {
   try {
     const nowStr = toMysqlLocalDateTime(new Date());
     const [finished] = await pool.query(
-      `SELECT id, label FROM laundry_cycles WHERE status != 'done' AND whatsapp_notified = 0 AND ready_at <= ?`,
+      `SELECT id, family_id, label FROM laundry_cycles WHERE status != 'done' AND whatsapp_notified = 0 AND ready_at <= ?`,
       [nowStr]
     );
     for (const cycle of finished) {
@@ -4913,7 +5637,8 @@ setInterval(async () => {
         [cycle.id]
       );
       await whatsappBot.broadcastToFamily(
-        `🧺 *Aviso da CasaPlan:* O ciclo "${cycle.label}" acabou de terminar!\nQuando puder, estenda as roupas no varal (e responda *estendi* aqui para encerrar o lembrete). ✨`
+        `🧺 *Aviso da CasaPlan:* O ciclo "${cycle.label}" acabou de terminar!\nQuando puder, estenda as roupas no varal (e responda *estendi* aqui para encerrar o lembrete). ✨`,
+        cycle.family_id || 'fam-default'
       );
     }
   } catch {
@@ -4930,17 +5655,19 @@ function normDateOnly(val) {
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
 }
 
-app.get('/api/vaccines/profiles', authenticate, async (_req, res) => {
+app.get('/api/vaccines/profiles', authenticate, async (req, res) => {
   try {
     const [profiles] = await pool.query(
       `SELECT p.*,
               (SELECT COUNT(*) FROM vaccine_doses d WHERE d.profile_id = p.id) AS doses_count,
               (SELECT MAX(d.applied_date) FROM vaccine_doses d WHERE d.profile_id = p.id) AS last_vaccine_date,
-              (SELECT g.weight_kg FROM child_growth_logs g WHERE (g.profile_id = p.id OR LOWER(g.child_name) = LOWER(p.name)) AND g.weight_kg IS NOT NULL ORDER BY g.measured_date DESC LIMIT 1) AS latest_weight_kg,
+              (SELECT g.weight_kg FROM child_growth_logs g WHERE g.family_id = p.family_id AND (g.profile_id = p.id OR LOWER(g.child_name) = LOWER(p.name)) AND g.weight_kg IS NOT NULL ORDER BY g.measured_date DESC LIMIT 1) AS latest_weight_kg,
               (SELECT COUNT(*) FROM health_exams e WHERE e.profile_id = p.id) AS exams_count,
               (SELECT COUNT(*) FROM health_timeline_events te WHERE te.profile_id = p.id) AS timeline_count
        FROM vaccine_profiles p
-       ORDER BY FIELD(COALESCE(p.profile_type, 'child'), 'child', 'adult', 'pet'), p.birth_date DESC, p.created_at ASC`
+       WHERE p.family_id = ?
+       ORDER BY FIELD(COALESCE(p.profile_type, 'child'), 'child', 'adult', 'pet'), p.birth_date DESC, p.created_at ASC`,
+      [req.familyId]
     );
     res.json({
       profiles: profiles.map((p) => ({
@@ -4984,17 +5711,21 @@ app.post('/api/vaccines/profiles', authenticate, async (req, res) => {
     if (!cleanBirth) {
       return res.status(400).json({ error: 'Informe uma data de nascimento válida (AAAA-MM-DD).' });
     }
+    if (cleanBirth > formatDateOnly(new Date())) {
+      return res.status(400).json({ error: 'A data de nascimento não pode ser no futuro.' });
+    }
 
     const id = uuid();
     const validSex = ['F', 'M', 'O'].includes(sex) ? sex : null;
     const validType = ['child', 'adult', 'pet'].includes(profile_type) ? profile_type : 'child';
     await pool.query(
       `INSERT INTO vaccine_profiles (
-        id, name, birth_date, sex, profile_type, cns_sus, blood_type, pediatrician_name, allergies,
+        id, family_id, name, birth_date, sex, profile_type, cns_sus, blood_type, pediatrician_name, allergies,
         health_plan, health_plan_card, emergency_contact, avatar_color, notes, created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
+        req.familyId,
         name.trim(),
         cleanBirth,
         validSex,
@@ -5042,6 +5773,9 @@ app.put('/api/vaccines/profiles/:id', authenticate, async (req, res) => {
     if (!cleanBirth) {
       return res.status(400).json({ error: 'Informe uma data de nascimento válida.' });
     }
+    if (cleanBirth > formatDateOnly(new Date())) {
+      return res.status(400).json({ error: 'A data de nascimento não pode ser no futuro.' });
+    }
 
     const validSex = ['F', 'M', 'O'].includes(sex) ? sex : null;
     const validType = ['child', 'adult', 'pet'].includes(profile_type) ? profile_type : 'child';
@@ -5049,7 +5783,7 @@ app.put('/api/vaccines/profiles/:id', authenticate, async (req, res) => {
       `UPDATE vaccine_profiles
        SET name = ?, birth_date = ?, sex = ?, profile_type = ?, cns_sus = ?, blood_type = ?, pediatrician_name = ?,
            allergies = ?, health_plan = ?, health_plan_card = ?, emergency_contact = ?, avatar_color = ?, notes = ?
-       WHERE id = ?`,
+       WHERE id = ? AND family_id = ?`,
       [
         name.trim(),
         cleanBirth,
@@ -5065,9 +5799,10 @@ app.put('/api/vaccines/profiles/:id', authenticate, async (req, res) => {
         avatar_color || '#0d9488',
         notes?.trim() || null,
         req.params.id,
+        req.familyId,
       ]
     );
-    await pool.query(`UPDATE child_growth_logs SET child_name = ? WHERE profile_id = ?`, [name.trim(), req.params.id]).catch(() => {});
+    await pool.query(`UPDATE child_growth_logs SET child_name = ? WHERE profile_id = ? AND family_id = ?`, [name.trim(), req.params.id, req.familyId]).catch(() => {});
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -5076,7 +5811,7 @@ app.put('/api/vaccines/profiles/:id', authenticate, async (req, res) => {
 
 app.delete('/api/vaccines/profiles/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM vaccine_profiles WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM vaccine_profiles WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -5086,16 +5821,18 @@ app.delete('/api/vaccines/profiles/:id', authenticate, async (req, res) => {
 app.get('/api/vaccines/doses', authenticate, async (req, res) => {
   try {
     const { profile_id } = req.query;
-    const where = profile_id ? `WHERE d.profile_id = ?` : '';
-    const params = profile_id ? [profile_id] : [];
-    const [doses] = await pool.query(
-      `SELECT d.*, u.name AS recorded_by_name
-       FROM vaccine_doses d
-       LEFT JOIN users u ON u.id = d.recorded_by
-       ${where}
-       ORDER BY d.applied_date DESC, d.created_at DESC`,
-      params
-    );
+    let sql = `SELECT d.*, u.name AS recorded_by_name
+               FROM vaccine_doses d
+               JOIN vaccine_profiles p ON p.id = d.profile_id
+               LEFT JOIN users u ON u.id = d.recorded_by
+               WHERE p.family_id = ?`;
+    const params = [req.familyId];
+    if (profile_id) {
+      sql += ` AND d.profile_id = ?`;
+      params.push(profile_id);
+    }
+    sql += ` ORDER BY d.applied_date DESC, d.created_at DESC`;
+    const [doses] = await pool.query(sql, params);
     res.json({
       doses: doses.map((d) => ({
         ...d,
@@ -5128,17 +5865,25 @@ app.post('/api/vaccines/doses', authenticate, async (req, res) => {
       notes = null,
     } = req.body;
 
-    if (!profile_id) return res.status(400).json({ error: 'Selecione a criança.' });
+    if (!profile_id) return res.status(400).json({ error: 'Selecione o perfil.' });
     if (!vaccine_name?.trim()) return res.status(400).json({ error: 'Informe o nome da vacina.' });
     if (!dose_label?.trim()) return res.status(400).json({ error: 'Informe a dose.' });
     const cleanApplied = normDateOnly(applied_date);
     if (!cleanApplied) return res.status(400).json({ error: 'Informe uma data de aplicação válida.' });
 
+    const [[profile]] = await pool.query(
+      `SELECT id, birth_date FROM vaccine_profiles WHERE id = ? AND family_id = ?`,
+      [profile_id, req.familyId]
+    );
+    if (!profile) return res.status(404).json({ error: 'Perfil não encontrado.' });
+    if (profile.birth_date && cleanApplied < String(profile.birth_date).slice(0, 10)) {
+      return res.status(400).json({ error: 'A data de aplicação não pode ser anterior ao nascimento.' });
+    }
+
     const cleanNext = normDateOnly(next_due_date);
     const cleanNetwork = network_type === 'private' ? 'private' : 'sus';
     const cleanCode = schedule_code?.trim() || null;
 
-    // Se já existir registro para o mesmo schedule_code desta criança, atualiza para evitar duplicidade
     if (cleanCode) {
       const [existing] = await pool.query(
         `SELECT id FROM vaccine_doses WHERE profile_id = ? AND schedule_code = ? LIMIT 1`,
@@ -5218,12 +5963,18 @@ app.post('/api/vaccines/doses/batch', authenticate, async (req, res) => {
       items = [],
     } = req.body;
 
-    if (!profile_id) return res.status(400).json({ error: 'Selecione a criança.' });
+    if (!profile_id) return res.status(400).json({ error: 'Selecione o perfil.' });
     const cleanApplied = normDateOnly(applied_date);
     if (!cleanApplied) return res.status(400).json({ error: 'Informe a data da visita.' });
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ error: 'Selecione ao menos uma vacina para registrar.' });
     }
+
+    const [[profile]] = await conn.query(
+      `SELECT id, birth_date FROM vaccine_profiles WHERE id = ? AND family_id = ?`,
+      [profile_id, req.familyId]
+    );
+    if (!profile) return res.status(404).json({ error: 'Perfil não encontrado.' });
 
     const cleanNetwork = network_type === 'private' ? 'private' : 'sus';
     await conn.beginTransaction();
@@ -5299,6 +6050,7 @@ app.post('/api/vaccines/doses/batch', authenticate, async (req, res) => {
   }
 });
 
+// BUG-001 corrigido: removida linha inválida que referenciava `name` inexistente
 app.put('/api/vaccines/doses/:id', authenticate, async (req, res) => {
   try {
     const {
@@ -5321,6 +6073,17 @@ app.put('/api/vaccines/doses/:id', authenticate, async (req, res) => {
     if (!dose_label?.trim()) return res.status(400).json({ error: 'Informe a dose.' });
     const cleanApplied = normDateOnly(applied_date);
     if (!cleanApplied) return res.status(400).json({ error: 'Informe uma data de aplicação válida.' });
+
+    const [[doseRow]] = await pool.query(
+      `SELECT d.id, p.birth_date
+       FROM vaccine_doses d JOIN vaccine_profiles p ON p.id = d.profile_id
+       WHERE d.id = ? AND p.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
+    if (!doseRow) return res.status(404).json({ error: 'Dose não encontrada.' });
+    if (doseRow.birth_date && cleanApplied < String(doseRow.birth_date).slice(0, 10)) {
+      return res.status(400).json({ error: 'A data de aplicação não pode ser anterior ao nascimento.' });
+    }
 
     const cleanNext = normDateOnly(next_due_date);
     const cleanNetwork = network_type === 'private' ? 'private' : 'sus';
@@ -5348,7 +6111,6 @@ app.put('/api/vaccines/doses/:id', authenticate, async (req, res) => {
         req.params.id,
       ]
     );
-    await pool.query(`UPDATE child_growth_logs SET child_name = ? WHERE profile_id = ?`, [name.trim(), req.params.id]).catch(() => {});
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -5357,7 +6119,10 @@ app.put('/api/vaccines/doses/:id', authenticate, async (req, res) => {
 
 app.delete('/api/vaccines/doses/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM vaccine_doses WHERE id = ?`, [req.params.id]);
+    await pool.query(
+      `DELETE d FROM vaccine_doses d JOIN vaccine_profiles p ON p.id = d.profile_id WHERE d.id = ? AND p.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -5373,9 +6138,9 @@ app.post('/api/vaccines/schedule-calendar', authenticate, async (req, res) => {
     }
     const id = uuid();
     await pool.query(
-      `INSERT INTO calendar_events (id, title, description, location, start_at, end_at, all_day, category, color, owner_id, visibility, participants)
-       VALUES (?, ?, ?, ?, ?, ?, 1, 'Saúde', '#0d9488', ?, 'family', '[]')`,
-      [id, title.trim(), description, location, `${cleanDate} 09:00:00`, `${cleanDate} 10:00:00`, req.userId]
+      `INSERT INTO calendar_events (id, family_id, title, description, location, start_at, end_at, all_day, category, color, owner_id, visibility, participants)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'Saúde', '#0d9488', ?, 'family', '[]')`,
+      [id, req.familyId, title.trim(), description, location, `${cleanDate} 09:00:00`, `${cleanDate} 10:00:00`, req.userId]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -5418,9 +6183,17 @@ const PNI_CORE_CHECKS = [
   { code: 'hpv_du', name: 'HPV', dose: 'Dose única', months: 108 },
 ];
 
-async function computeQuickVaccineAlerts() {
-  const [profiles] = await pool.query(`SELECT id, name, birth_date, COALESCE(profile_type, 'child') AS profile_type FROM vaccine_profiles ORDER BY birth_date DESC`).catch(() => [[]]);
-  const [doses] = await pool.query(`SELECT profile_id, schedule_code, vaccine_name, dose_label, applied_date, next_due_date FROM vaccine_doses`).catch(() => [[]]);
+async function computeQuickVaccineAlerts(familyId = 'fam-default') {
+  const [profiles] = await pool.query(
+    `SELECT id, name, birth_date, COALESCE(profile_type, 'child') AS profile_type FROM vaccine_profiles WHERE family_id = ? ORDER BY birth_date DESC`,
+    [familyId]
+  ).catch(() => [[]]);
+  const [doses] = await pool.query(
+    `SELECT d.profile_id, d.schedule_code, d.vaccine_name, d.dose_label, d.applied_date, d.next_due_date
+     FROM vaccine_doses d JOIN vaccine_profiles p ON p.id = d.profile_id
+     WHERE p.family_id = ?`,
+    [familyId]
+  ).catch(() => [[]]);
   const today = formatDateOnly(new Date());
   const in30Days = addDays(today, 30);
   const summary = [];
@@ -5496,17 +6269,17 @@ async function computeQuickVaccineAlerts() {
 app.get('/api/health/growth', authenticate, async (req, res) => {
   try {
     const { child, profile_id } = req.query;
-    let where = '';
-    let params = [];
+    let where = `WHERE family_id = ?`;
+    const params = [req.familyId];
     if (profile_id && child && child !== 'all') {
-      where = `WHERE profile_id = ? OR (profile_id IS NULL AND LOWER(child_name) = LOWER(?))`;
-      params = [profile_id, child];
+      where += ` AND (profile_id = ? OR (profile_id IS NULL AND LOWER(child_name) = LOWER(?)))`;
+      params.push(profile_id, child);
     } else if (profile_id) {
-      where = `WHERE profile_id = ?`;
-      params = [profile_id];
+      where += ` AND profile_id = ?`;
+      params.push(profile_id);
     } else if (child && child !== 'all') {
-      where = `WHERE child_name = ?`;
-      params = [child];
+      where += ` AND child_name = ?`;
+      params.push(child);
     }
     const [logs] = await pool.query(
       `SELECT * FROM child_growth_logs ${where} ORDER BY measured_date ASC, created_at ASC`,
@@ -5549,10 +6322,11 @@ app.post('/api/health/growth', authenticate, async (req, res) => {
     const parsedBf = body_fat_pct !== '' && body_fat_pct !== null ? Number(String(body_fat_pct).replace(',', '.')) : null;
     const id = uuid();
     await pool.query(
-      `INSERT INTO child_growth_logs (id, profile_id, child_name, measured_date, weight_kg, height_cm, head_cm, waist_cm, body_fat_pct, notes, recorded_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO child_growth_logs (id, family_id, profile_id, child_name, measured_date, weight_kg, height_cm, head_cm, waist_cm, body_fat_pct, notes, recorded_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
+        req.familyId,
         profile_id || null,
         child_name.trim(),
         cleanDate,
@@ -5565,7 +6339,6 @@ app.post('/api/health/growth', authenticate, async (req, res) => {
         req.userId,
       ]
     );
-    // Se tiver altura informada e perfil vinculado, sincroniza altura padrão na meta corporal (se existir ou criar)
     if (profile_id && parsedHeight && parsedHeight > 0) {
       await pool.query(
         `UPDATE health_body_goals SET height_cm = ? WHERE profile_id = ? AND height_cm IS NULL`,
@@ -5580,37 +6353,72 @@ app.post('/api/health/growth', authenticate, async (req, res) => {
 
 app.delete('/api/health/growth/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM child_growth_logs WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM child_growth_logs WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Sincronizar Perfil Unificado da Criança (cria em S.O.S. ou Escola a partir de Vacinas se ainda não existir)
+// Sincronizar Perfil Unificado com Cartão S.O.S. (BUG-002 corrigido + multi-família)
 app.post('/api/health/sync-child-profile', authenticate, async (req, res) => {
   try {
     const { profile_id } = req.body;
-    const [[vp]] = await pool.query(`SELECT * FROM vaccine_profiles WHERE id = ?`, [profile_id]);
+    const [[vp]] = await pool.query(
+      `SELECT * FROM vaccine_profiles WHERE id = ? AND family_id = ?`,
+      [profile_id, req.familyId]
+    );
     if (!vp) return res.status(404).json({ error: 'Perfil não encontrado.' });
 
-    let syncedSos = false;
-    const [existingSos] = await pool.query(`SELECT id FROM emergency_profiles WHERE LOWER(member_name) = LOWER(?) LIMIT 1`, [vp.name]);
+    const [existingSos] = await pool.query(
+      `SELECT id FROM emergency_profiles WHERE family_id = ? AND LOWER(member_name) = LOWER(?) LIMIT 1`,
+      [req.familyId, vp.name]
+    );
+    const susNote = vp.cns_sus ? `Cartão SUS: ${vp.cns_sus}` : null;
     if (existingSos.length === 0) {
       await pool.query(
-        `INSERT INTO emergency_profiles (id, member_name, blood_type, allergies, doctor_name, notes)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [uuid(), vp.name, vp.blood_type || null, vp.allergies || null, vp.pediatrician_name || null, vp.cns_sus ? `Cartão SUS: ${vp.cns_sus}` : null]
+        `INSERT INTO emergency_profiles (
+          id, family_id, member_name, blood_type, allergies, doctor_name,
+          health_plan_name, health_plan_number, emergency_contact_name, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          uuid(),
+          req.familyId,
+          vp.name,
+          vp.blood_type || null,
+          vp.allergies || null,
+          vp.pediatrician_name || null,
+          vp.health_plan || null,
+          vp.health_plan_card || null,
+          vp.emergency_contact || null,
+          susNote,
+        ]
       );
-      syncedSos = true;
     } else {
       await pool.query(
-        `UPDATE emergency_profiles SET blood_type = COALESCE(?, blood_type), allergies = COALESCE(?, allergies), doctor_name = COALESCE(?, doctor_name) WHERE id = ?`,
-        [vp.blood_type || null, vp.allergies || null, vp.pediatrician_name || null, existingSos[0].id]
+        `UPDATE emergency_profiles
+         SET blood_type = COALESCE(?, blood_type),
+             allergies = COALESCE(?, allergies),
+             doctor_name = COALESCE(?, doctor_name),
+             health_plan_name = COALESCE(?, health_plan_name),
+             health_plan_number = COALESCE(?, health_plan_number),
+             emergency_contact_name = COALESCE(?, emergency_contact_name),
+             notes = COALESCE(?, notes)
+         WHERE id = ? AND family_id = ?`,
+        [
+          vp.blood_type || null,
+          vp.allergies || null,
+          vp.pediatrician_name || null,
+          vp.health_plan || null,
+          vp.health_plan_card || null,
+          vp.emergency_contact || null,
+          susNote,
+          existingSos[0].id,
+          req.familyId,
+        ]
       );
-      syncedSos = true;
     }
-    res.json({ ok: true, syncedSos });
+    res.json({ ok: true, syncedSos: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -5644,10 +6452,11 @@ function parseCabinetConcentration(body) {
   return { concVal, concUnit, concVol };
 }
 
-app.get('/api/health/cabinet', authenticate, async (_req, res) => {
+app.get('/api/health/cabinet', authenticate, async (req, res) => {
   try {
     const [items] = await pool.query(
-      `SELECT * FROM medicine_cabinet ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, name ASC`
+      `SELECT * FROM medicine_cabinet WHERE family_id = ? ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC, name ASC`,
+      [req.familyId]
     );
     res.json({
       items: items.map((i) => ({
@@ -5674,9 +6483,9 @@ app.post('/api/health/cabinet', authenticate, async (req, res) => {
     const { concVal, concUnit, concVol } = parseCabinetConcentration(req.body);
     const id = uuid();
     await pool.query(
-      `INSERT INTO medicine_cabinet (id, name, active_ingredient, form_type, concentration_value, concentration_unit, concentration_volume, quantity_label, expiry_date, location_hint, for_who, is_low_stock, notes, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, name.trim(), active_ingredient?.trim() || null, form_type, concVal, concUnit, concVol, quantity_label?.trim() || null, normDateOnly(expiry_date), location_hint?.trim() || null, for_who, is_low_stock ? 1 : 0, notes?.trim() || null, req.userId]
+      `INSERT INTO medicine_cabinet (id, family_id, name, active_ingredient, form_type, concentration_value, concentration_unit, concentration_volume, quantity_label, expiry_date, location_hint, for_who, is_low_stock, notes, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, name.trim(), active_ingredient?.trim() || null, form_type, concVal, concUnit, concVol, quantity_label?.trim() || null, normDateOnly(expiry_date), location_hint?.trim() || null, for_who, is_low_stock ? 1 : 0, notes?.trim() || null, req.userId]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -5697,7 +6506,7 @@ app.put('/api/health/cabinet/:id', authenticate, async (req, res) => {
        SET name = ?, active_ingredient = ?, form_type = ?,
            concentration_value = ?, concentration_unit = ?, concentration_volume = ?,
            quantity_label = ?, expiry_date = ?, location_hint = ?, for_who = ?, notes = ?
-       WHERE id = ?`,
+       WHERE id = ? AND family_id = ?`,
       [
         name.trim(),
         active_ingredient?.trim() || null,
@@ -5711,6 +6520,7 @@ app.put('/api/health/cabinet/:id', authenticate, async (req, res) => {
         for_who,
         notes?.trim() || null,
         req.params.id,
+        req.familyId,
       ]
     );
     res.json({ ok: true });
@@ -5727,12 +6537,13 @@ app.patch('/api/health/cabinet/:id', authenticate, async (req, res) => {
        SET is_low_stock = COALESCE(?, is_low_stock),
            expiry_date = COALESCE(?, expiry_date),
            quantity_label = COALESCE(?, quantity_label)
-       WHERE id = ?`,
+       WHERE id = ? AND family_id = ?`,
       [
         is_low_stock !== undefined ? (is_low_stock ? 1 : 0) : null,
         expiry_date !== undefined ? normDateOnly(expiry_date) : null,
         quantity_label !== undefined ? quantity_label : null,
         req.params.id,
+        req.familyId,
       ]
     );
     res.json({ ok: true });
@@ -5743,15 +6554,15 @@ app.patch('/api/health/cabinet/:id', authenticate, async (req, res) => {
 
 app.post('/api/health/cabinet/:id/to-shopping', authenticate, async (req, res) => {
   try {
-    const [[med]] = await pool.query(`SELECT * FROM medicine_cabinet WHERE id = ?`, [req.params.id]);
+    const [[med]] = await pool.query(`SELECT * FROM medicine_cabinet WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     if (!med) return res.status(404).json({ error: 'Medicamento não encontrado.' });
     const concLabel = formatCabinetConcentration(med.concentration_value, med.concentration_unit, med.concentration_volume);
     const shoppingName = `${med.name}${concLabel ? ` ${concLabel}` : ''}${med.form_type ? ` (${med.form_type})` : ''}`;
     await pool.query(
-      `INSERT INTO shopping_items (id, name, quantity, category, added_by) VALUES (?, ?, '1 un', 'Farmácia', ?)`,
-      [uuid(), shoppingName, req.userId]
+      `INSERT INTO shopping_items (id, family_id, name, quantity, category, added_by) VALUES (?, ?, ?, '1 un', 'Farmácia', ?)`,
+      [uuid(), req.familyId, shoppingName, req.userId]
     );
-    await pool.query(`UPDATE medicine_cabinet SET is_low_stock = 1 WHERE id = ?`, [med.id]);
+    await pool.query(`UPDATE medicine_cabinet SET is_low_stock = 1 WHERE id = ? AND family_id = ?`, [med.id, req.familyId]);
     res.status(201).json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -5760,7 +6571,7 @@ app.post('/api/health/cabinet/:id/to-shopping', authenticate, async (req, res) =
 
 app.delete('/api/health/cabinet/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM medicine_cabinet WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM medicine_cabinet WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -5768,9 +6579,12 @@ app.delete('/api/health/cabinet/:id', authenticate, async (req, res) => {
 });
 
 // 23.3 Itens Fixos da Casa (Reposição em 1 Toque na Lista de Compras)
-app.get('/api/pantry/staples', authenticate, async (_req, res) => {
+app.get('/api/pantry/staples', authenticate, async (req, res) => {
   try {
-    const [items] = await pool.query(`SELECT * FROM pantry_staples ORDER BY category ASC, name ASC`);
+    const [items] = await pool.query(
+      `SELECT * FROM pantry_staples WHERE family_id = ? ORDER BY category ASC, name ASC`,
+      [req.familyId]
+    );
     res.json({ items });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -5783,9 +6597,9 @@ app.post('/api/pantry/staples', authenticate, async (req, res) => {
     if (!name?.trim()) return res.status(400).json({ error: 'Informe o nome do item fixo.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO pantry_staples (id, name, quantity, category) VALUES (?, ?, ?, ?)
+      `INSERT INTO pantry_staples (id, family_id, name, quantity, category) VALUES (?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE quantity = VALUES(quantity), category = VALUES(category)`,
-      [id, name.trim(), quantity.trim() || '1 un', category]
+      [id, req.familyId, name.trim(), quantity.trim() || '1 un', category]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -5795,11 +6609,11 @@ app.post('/api/pantry/staples', authenticate, async (req, res) => {
 
 app.post('/api/pantry/staples/:id/to-shopping', authenticate, async (req, res) => {
   try {
-    const [[st]] = await pool.query(`SELECT * FROM pantry_staples WHERE id = ?`, [req.params.id]);
+    const [[st]] = await pool.query(`SELECT * FROM pantry_staples WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     if (!st) return res.status(404).json({ error: 'Item não encontrado.' });
     await pool.query(
-      `INSERT INTO shopping_items (id, name, quantity, category, added_by) VALUES (?, ?, ?, ?, ?)`,
-      [uuid(), st.name, st.quantity || '1 un', st.category || 'Mercado', req.userId]
+      `INSERT INTO shopping_items (id, family_id, name, quantity, category, added_by) VALUES (?, ?, ?, ?, ?, ?)`,
+      [uuid(), req.familyId, st.name, st.quantity || '1 un', st.category || 'Mercado', req.userId]
     );
     res.status(201).json({ ok: true });
   } catch (err) {
@@ -5809,7 +6623,7 @@ app.post('/api/pantry/staples/:id/to-shopping', authenticate, async (req, res) =
 
 app.delete('/api/pantry/staples/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM pantry_staples WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM pantry_staples WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -5817,9 +6631,12 @@ app.delete('/api/pantry/staples/:id', authenticate, async (req, res) => {
 });
 
 // 23.4 Reembolsos de Plano de Saúde / Convênio
-app.get('/api/finance/reimbursements', authenticate, async (_req, res) => {
+app.get('/api/finance/reimbursements', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    const [items] = await pool.query(`SELECT * FROM health_reimbursements ORDER BY service_date DESC, created_at DESC`);
+    const [items] = await pool.query(
+      `SELECT * FROM health_reimbursements WHERE family_id = ? ORDER BY service_date DESC, created_at DESC`,
+      [req.familyId]
+    );
     res.json({
       items: items.map((r) => ({
         ...r,
@@ -5834,7 +6651,7 @@ app.get('/api/finance/reimbursements', authenticate, async (_req, res) => {
   }
 });
 
-app.post('/api/finance/reimbursements', authenticate, async (req, res) => {
+app.post('/api/finance/reimbursements', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const {
       patient_name, provider_name, procedure_title, service_date,
@@ -5845,10 +6662,10 @@ app.post('/api/finance/reimbursements', authenticate, async (req, res) => {
     }
     const id = uuid();
     await pool.query(
-      `INSERT INTO health_reimbursements (id, patient_name, provider_name, procedure_title, service_date, amount_paid, expected_refund, protocol_number, notes, owner_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO health_reimbursements (id, family_id, patient_name, provider_name, procedure_title, service_date, amount_paid, expected_refund, protocol_number, notes, owner_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        id, patient_name.trim(), provider_name?.trim() || 'Plano de Saúde', procedure_title.trim(),
+        id, req.familyId, patient_name.trim(), provider_name?.trim() || 'Plano de Saúde', procedure_title.trim(),
         normDateOnly(service_date) || formatDateOnly(new Date()),
         Number(amount_paid || 0), Number(expected_refund || 0),
         protocol_number?.trim() || null, notes?.trim() || null, req.userId,
@@ -5860,10 +6677,10 @@ app.post('/api/finance/reimbursements', authenticate, async (req, res) => {
   }
 });
 
-app.patch('/api/finance/reimbursements/:id', authenticate, async (req, res) => {
+app.patch('/api/finance/reimbursements/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { status, received_amount, create_income = false } = req.body;
-    const [[existing]] = await pool.query(`SELECT * FROM health_reimbursements WHERE id = ?`, [req.params.id]);
+    const [[existing]] = await pool.query(`SELECT * FROM health_reimbursements WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     if (!existing) return res.status(404).json({ error: 'Reembolso não encontrado.' });
 
     const finalReceived = received_amount !== undefined ? Number(received_amount) : Number(existing.received_amount || existing.expected_refund || 0);
@@ -5873,10 +6690,11 @@ app.patch('/api/finance/reimbursements/:id', authenticate, async (req, res) => {
       txId = uuid();
       const today = formatDateOnly(new Date());
       await pool.query(
-        `INSERT INTO transactions (id, title, description, type, amount, due_date, paid_date, status, payment_method, owner_id, paid_by_id, visibility, shared_with, split_type)
-         VALUES (?, ?, ?, 'income', ?, ?, ?, 'paid', 'transferencia', ?, ?, 'family', '[]', 'none')`,
+        `INSERT INTO transactions (id, family_id, title, description, type, amount, due_date, paid_date, status, payment_method, owner_id, paid_by_id, visibility, shared_with, split_type)
+         VALUES (?, ?, ?, ?, 'income', ?, ?, ?, 'paid', 'transferencia', ?, ?, 'family', '[]', 'none')`,
         [
           txId,
+          req.familyId,
           `Reembolso Convênio: ${existing.procedure_title} (${existing.patient_name})`,
           `Convênio: ${existing.provider_name}${existing.protocol_number ? ` • Protocolo: ${existing.protocol_number}` : ''}`,
           finalReceived,
@@ -5889,8 +6707,8 @@ app.patch('/api/finance/reimbursements/:id', authenticate, async (req, res) => {
     }
 
     await pool.query(
-      `UPDATE health_reimbursements SET status = COALESCE(?, status), received_amount = ?, transaction_id = ? WHERE id = ?`,
-      [status || null, finalReceived, txId, req.params.id]
+      `UPDATE health_reimbursements SET status = COALESCE(?, status), received_amount = ?, transaction_id = ? WHERE id = ? AND family_id = ?`,
+      [status || null, finalReceived, txId, req.params.id, req.familyId]
     );
     res.json({ ok: true, transaction_id: txId });
   } catch (err) {
@@ -5898,9 +6716,9 @@ app.patch('/api/finance/reimbursements/:id', authenticate, async (req, res) => {
   }
 });
 
-app.delete('/api/finance/reimbursements/:id', authenticate, async (req, res) => {
+app.delete('/api/finance/reimbursements/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM health_reimbursements WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM health_reimbursements WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -5908,7 +6726,7 @@ app.delete('/api/finance/reimbursements/:id', authenticate, async (req, res) => 
 });
 
 // 23.5 Relatório Anual de Despesas Dedutíveis IRPF
-app.get('/api/finance/irpf', authenticate, async (req, res) => {
+app.get('/api/finance/irpf', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const year = parseInt(String(req.query.year || new Date().getFullYear()), 10);
     const [items] = await pool.query(
@@ -5917,12 +6735,12 @@ app.get('/api/finance/irpf', authenticate, async (req, res) => {
        FROM transactions t
        LEFT JOIN categories c ON c.id = t.category_id
        LEFT JOIN users u ON u.id = t.owner_id
-       WHERE t.type = 'expense' AND t.status != 'cancelled'
+       WHERE t.family_id = ? AND t.type = 'expense' AND t.status != 'cancelled'
          AND t.is_irpf_deductible = 1
          AND YEAR(COALESCE(t.paid_date, t.due_date)) = ?
          AND (t.visibility = 'family' OR t.owner_id = ?)
        ORDER BY COALESCE(t.paid_date, t.due_date) ASC`,
-      [year, req.userId]
+      [req.familyId, year, req.userId]
     );
 
     const byCategory = {};
@@ -5950,9 +6768,12 @@ app.get('/api/finance/irpf', authenticate, async (req, res) => {
 });
 
 // 23.6 Provisão de Contas Anuais (IPVA, IPTU, Seguro, Material Escolar)
-app.get('/api/finance/annual-provisions', authenticate, async (_req, res) => {
+app.get('/api/finance/annual-provisions', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    const [items] = await pool.query(`SELECT * FROM annual_provisions ORDER BY due_month ASC, title ASC`);
+    const [items] = await pool.query(
+      `SELECT * FROM annual_provisions WHERE family_id = ? ORDER BY due_month ASC, title ASC`,
+      [req.familyId]
+    );
     const totalAnnual = items.reduce((s, i) => s + Number(i.estimated_amount || 0), 0);
     const totalSaved = items.reduce((s, i) => s + Number(i.saved_amount || 0), 0);
     const monthlyReserve = Number((totalAnnual / 12).toFixed(2));
@@ -5975,15 +6796,15 @@ app.get('/api/finance/annual-provisions', authenticate, async (_req, res) => {
   }
 });
 
-app.post('/api/finance/annual-provisions', authenticate, async (req, res) => {
+app.post('/api/finance/annual-provisions', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { title, category = 'Imposto / Taxa', estimated_amount = 0, due_month = 1, saved_amount = 0, notes = null } = req.body;
     if (!title?.trim()) return res.status(400).json({ error: 'Informe o nome da conta anual.' });
     const id = uuid();
     await pool.query(
-      `INSERT INTO annual_provisions (id, title, category, estimated_amount, due_month, saved_amount, notes, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, title.trim(), category, Number(estimated_amount || 0), Math.max(1, Math.min(12, Number(due_month || 1))), Number(saved_amount || 0), notes?.trim() || null, req.userId]
+      `INSERT INTO annual_provisions (id, family_id, title, category, estimated_amount, due_month, saved_amount, notes, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, title.trim(), category, Number(estimated_amount || 0), Math.max(1, Math.min(12, Number(due_month || 1))), Number(saved_amount || 0), notes?.trim() || null, req.userId]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -5991,15 +6812,15 @@ app.post('/api/finance/annual-provisions', authenticate, async (req, res) => {
   }
 });
 
-app.patch('/api/finance/annual-provisions/:id', authenticate, async (req, res) => {
+app.patch('/api/finance/annual-provisions/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { saved_amount, estimated_amount } = req.body;
     await pool.query(
       `UPDATE annual_provisions
        SET saved_amount = COALESCE(?, saved_amount),
            estimated_amount = COALESCE(?, estimated_amount)
-       WHERE id = ?`,
-      [saved_amount !== undefined ? Number(saved_amount) : null, estimated_amount !== undefined ? Number(estimated_amount) : null, req.params.id]
+       WHERE id = ? AND family_id = ?`,
+      [saved_amount !== undefined ? Number(saved_amount) : null, estimated_amount !== undefined ? Number(estimated_amount) : null, req.params.id, req.familyId]
     );
     res.json({ ok: true });
   } catch (err) {
@@ -6007,9 +6828,9 @@ app.patch('/api/finance/annual-provisions/:id', authenticate, async (req, res) =
   }
 });
 
-app.delete('/api/finance/annual-provisions/:id', authenticate, async (req, res) => {
+app.delete('/api/finance/annual-provisions/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM annual_provisions WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM annual_provisions WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -6017,7 +6838,7 @@ app.delete('/api/finance/annual-provisions/:id', authenticate, async (req, res) 
 });
 
 // 23.7 Radar de Insights Financeiros Automáticos (mês atual vs anterior + parcelas acabando)
-app.get('/api/finance/insights', authenticate, async (req, res) => {
+app.get('/api/finance/insights', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const month = String(req.query.month || formatDateOnly(new Date()).slice(0, 7));
     const prevMonth = addMonths(`${month}-01`, -1).slice(0, 7);
@@ -6025,21 +6846,21 @@ app.get('/api/finance/insights', authenticate, async (req, res) => {
     const [curCats] = await pool.query(
       `SELECT COALESCE(c.name, 'Outros') AS category, COALESCE(c.color, '#64748b') AS color, SUM(t.amount) AS total
        FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
-       WHERE t.type = 'expense' AND t.status != 'cancelled'
+       WHERE t.family_id = ? AND t.type = 'expense' AND t.status != 'cancelled'
          AND DATE_FORMAT(t.due_date, '%Y-%m') = ?
          AND (t.visibility = 'family' OR t.owner_id = ?)
        GROUP BY category, color`,
-      [month, req.userId]
+      [req.familyId, month, req.userId]
     );
 
     const [prevCats] = await pool.query(
       `SELECT COALESCE(c.name, 'Outros') AS category, SUM(t.amount) AS total
        FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
-       WHERE t.type = 'expense' AND t.status != 'cancelled'
+       WHERE t.family_id = ? AND t.type = 'expense' AND t.status != 'cancelled'
          AND DATE_FORMAT(t.due_date, '%Y-%m') = ?
          AND (t.visibility = 'family' OR t.owner_id = ?)
        GROUP BY category`,
-      [prevMonth, req.userId]
+      [req.familyId, prevMonth, req.userId]
     );
 
     const prevMap = new Map(prevCats.map((r) => [r.category, Number(r.total || 0)]));
@@ -6053,15 +6874,14 @@ app.get('/api/finance/insights', authenticate, async (req, res) => {
       })
       .sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
 
-    // Parcelas que terminam neste mês (liberando caixa no próximo mês!)
     const [endingInstallments] = await pool.query(
       `SELECT id, title, amount, due_date, installment_number, installment_total
        FROM transactions
-       WHERE type = 'expense' AND status != 'cancelled'
+       WHERE family_id = ? AND type = 'expense' AND status != 'cancelled'
          AND installment_total > 1 AND installment_number = installment_total
          AND DATE_FORMAT(due_date, '%Y-%m') = ?
          AND (visibility = 'family' OR owner_id = ?)`,
-      [month, req.userId]
+      [req.familyId, month, req.userId]
     );
 
     const freedNextMonth = Number(
@@ -6086,17 +6906,17 @@ app.get('/api/finance/insights', authenticate, async (req, res) => {
 });
 
 // 23.8 Resumo Vivo de Saúde para o Painel (Vacinas + Febre Ativa + Farmacinha)
-app.get('/api/health/dashboard-pulse', authenticate, async (_req, res) => {
+app.get('/api/health/dashboard-pulse', authenticate, async (req, res) => {
   try {
-    const vaccines = await computeQuickVaccineAlerts();
+    const vaccines = await computeQuickVaccineAlerts(req.familyId);
     const today = formatDateOnly(new Date());
     const in30Days = addDays(today, 30);
 
-    // Doses de febre/remédio das últimas 24h com next_dose_at
     const [recentFever] = await pool.query(
       `SELECT * FROM fever_logs
-       WHERE measured_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)
-       ORDER BY measured_at DESC LIMIT 20`
+       WHERE family_id = ? AND measured_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)
+       ORDER BY measured_at DESC LIMIT 20`,
+      [req.familyId]
     ).catch(() => [[]]);
 
     const activeFeverByPatient = [];
@@ -6117,25 +6937,26 @@ app.get('/api/health/dashboard-pulse', authenticate, async (_req, res) => {
 
     const [expiringMeds] = await pool.query(
       `SELECT id, name, expiry_date, is_low_stock FROM medicine_cabinet
-       WHERE (expiry_date IS NOT NULL AND expiry_date <= ?) OR is_low_stock = 1
+       WHERE family_id = ? AND ((expiry_date IS NOT NULL AND expiry_date <= ?) OR is_low_stock = 1)
        ORDER BY expiry_date ASC LIMIT 10`,
-      [in30Days]
+      [req.familyId, in30Days]
     ).catch(() => [[]]);
 
     const [dueCheckups] = await pool.query(
       `SELECT c.id, c.title, c.next_due_date, p.name AS profile_name
        FROM health_checkups c JOIN vaccine_profiles p ON p.id = c.profile_id
-       WHERE c.next_due_date IS NOT NULL AND c.next_due_date <= ?
+       WHERE p.family_id = ? AND c.next_due_date IS NOT NULL AND c.next_due_date <= ?
        ORDER BY c.next_due_date ASC LIMIT 8`,
-      [addDays(today, 15)]
+      [req.familyId, addDays(today, 15)]
     ).catch(() => [[]]);
 
     const [lowCont] = await pool.query(
       `SELECT m.id, m.name, m.stock_units, m.daily_units, p.name AS profile_name
        FROM health_medications m JOIN vaccine_profiles p ON p.id = m.profile_id
-       WHERE m.med_mode = 'continuous' AND m.is_active = 1
+       WHERE p.family_id = ? AND m.med_mode = 'continuous' AND m.is_active = 1
          AND m.stock_units IS NOT NULL AND m.daily_units IS NOT NULL AND m.daily_units > 0
-         AND (m.stock_units / m.daily_units) <= 7`
+         AND (m.stock_units / m.daily_units) <= 7`,
+      [req.familyId]
     ).catch(() => [[]]);
 
     res.json({
@@ -6157,56 +6978,42 @@ app.get('/api/health/dashboard-pulse', authenticate, async (_req, res) => {
   }
 });
 
-// 23.9 Backup Automático Agendado no Disco (backups/ — retenção das últimas 8 cópias)
-async function performAutoBackupFile() {
-  await fs.mkdir(BACKUPS_DIR, { recursive: true });
-  const tables = [
-    'categories', 'credit_cards', 'projects', 'project_milestones', 'transactions', 'transaction_splits',
-    'tasks', 'calendar_events', 'family_settings', 'shopping_items', 'meal_plans', 'family_notes',
-    'useful_contacts', 'savings_goals', 'goal_contributions', 'category_budgets', 'vault_documents',
-    'maintenance_items', 'health_records', 'family_rewards', 'member_points_log',
-    'students', 'school_schedule', 'school_assignments', 'school_grades', 'school_supplies',
-    'emergency_profiles', 'special_dates', 'wishlist_items', 'trips', 'trip_packing_items',
-    'bank_accounts', 'recipes', 'family_polls', 'fever_logs', 'vaccine_profiles', 'vaccine_doses',
-    'child_growth_logs', 'medicine_cabinet', 'health_reimbursements', 'annual_provisions', 'pantry_staples',
-    'health_timeline_events', 'health_exams', 'health_medications', 'health_vitals', 'health_checkups',
-    'health_body_goals', 'health_workouts',
-  ];
-  const backup = { app: 'CasaPlan — Backup Automático', exported_at: new Date().toISOString(), tables: {} };
-  const [safeUsers] = await pool.query(`SELECT id, name, email, role, relationship, monthly_income, color, is_active, created_at FROM users`);
-  backup.tables.users = safeUsers;
-  for (const tbl of tables) {
-    const [rows] = await pool.query(`SELECT * FROM \`${tbl}\``).catch(() => [[]]);
-    backup.tables[tbl] = rows;
-  }
+// 23.9 Backup Automático Agendado no Disco por Família (backups/<familyId>/ — retenção das últimas 8 cópias)
+async function performAutoBackupFile(familyId = 'fam-default') {
+  const safeFam = String(familyId || 'fam-default').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const famDir = path.join(BACKUPS_DIR, safeFam);
+  await fs.mkdir(famDir, { recursive: true });
+  const backup = await exportFamilyBackupPayload(familyId, 'CasaPlan — Backup Automático');
 
   const today = formatDateOnly(new Date());
   const fileName = `casaplan-auto-${today}.json`;
-  const filePath = path.join(BACKUPS_DIR, fileName);
+  const filePath = path.join(famDir, fileName);
   await fs.writeFile(filePath, JSON.stringify(backup, null, 2), 'utf8');
 
-  // Retenção das últimas 8 cópias
-  const files = (await fs.readdir(BACKUPS_DIR)).filter((f) => f.startsWith('casaplan-auto-') && f.endsWith('.json')).sort();
+  // Retenção das últimas 8 cópias por família
+  const files = (await fs.readdir(famDir)).filter((f) => f.startsWith('casaplan-auto-') && f.endsWith('.json')).sort();
   while (files.length > 8) {
     const oldest = files.shift();
-    await fs.unlink(path.join(BACKUPS_DIR, oldest)).catch(() => {});
+    await fs.unlink(path.join(famDir, oldest)).catch(() => {});
   }
 
   await pool.query(
-    `INSERT INTO family_settings (setting_key, setting_value) VALUES ('auto_backup_last_date', ?)
+    `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, 'auto_backup_last_date', ?)
      ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-    [today]
+    [familyId, today]
   );
   return { fileName, date: today };
 }
 
-app.get('/api/admin/auto-backups', authenticate, requireAdmin, async (_req, res) => {
+app.get('/api/admin/auto-backups', authenticate, requireAdmin, async (req, res) => {
   try {
-    await fs.mkdir(BACKUPS_DIR, { recursive: true });
-    const names = (await fs.readdir(BACKUPS_DIR)).filter((f) => f.endsWith('.json')).sort().reverse();
+    const safeFam = String(req.familyId || 'fam-default').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const famDir = path.join(BACKUPS_DIR, safeFam);
+    await fs.mkdir(famDir, { recursive: true });
+    const names = (await fs.readdir(famDir)).filter((f) => f.endsWith('.json')).sort().reverse();
     const files = [];
     for (const name of names) {
-      const st = await fs.stat(path.join(BACKUPS_DIR, name)).catch(() => null);
+      const st = await fs.stat(path.join(famDir, name)).catch(() => null);
       if (st) files.push({ name, size_kb: Math.round(st.size / 1024), updated_at: st.mtime.toISOString() });
     }
     res.json({ files });
@@ -6215,9 +7022,9 @@ app.get('/api/admin/auto-backups', authenticate, requireAdmin, async (_req, res)
   }
 });
 
-app.post('/api/admin/auto-backups/run', authenticate, requireAdmin, async (_req, res) => {
+app.post('/api/admin/auto-backups/run', authenticate, requireAdmin, async (req, res) => {
   try {
-    const result = await performAutoBackupFile();
+    const result = await performAutoBackupFile(req.familyId);
     res.json({ ok: true, ...result });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -6226,16 +7033,17 @@ app.post('/api/admin/auto-backups/run', authenticate, requireAdmin, async (_req,
 
 app.get('/api/admin/auto-backups/download/:filename', authenticate, requireAdmin, async (req, res) => {
   try {
+    const safeFam = String(req.familyId || 'fam-default').replace(/[^a-zA-Z0-9_-]/g, '_');
     const safeName = path.basename(req.params.filename);
     if (!safeName.endsWith('.json')) return res.status(400).json({ error: 'Arquivo inválido.' });
-    const filePath = path.join(BACKUPS_DIR, safeName);
+    const filePath = path.join(BACKUPS_DIR, safeFam, safeName);
     res.download(filePath, safeName);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// 23.10 Agendador Proativo Global (60s): Remédios/Febre + Bom Dia + Alertas Saúde/Casa + Backup Semanal
+// 23.10 Agendador Proativo Global por Família (60s): Remédios/Febre + Bom Dia + Alertas Saúde/Casa + Backup Semanal
 setInterval(async () => {
   if (!pool) return;
   try {
@@ -6244,160 +7052,172 @@ setInterval(async () => {
     const nowStr = toMysqlLocalDateTime(now);
     const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
-    const [settingsRows] = await pool.query(`SELECT setting_key, setting_value FROM family_settings`).catch(() => [[]]);
-    const cfg = {};
-    for (const r of settingsRows) cfg[r.setting_key] = r.setting_value;
+    const [families] = await pool.query(`SELECT id FROM families`).catch(() => [[{ id: 'fam-default' }]]);
+    const famList = families.length > 0 ? families : [{ id: 'fam-default' }];
 
-    // A) Lembrete imediato de próxima dose de remédio no Diário de Febre
-    if (cfg.proactive_alerts_enabled !== '0') {
-      const [dueMeds] = await pool.query(
-        `SELECT id, patient_name, medication_name, medication_dose, next_dose_at
-         FROM fever_logs
-         WHERE medication_name IS NOT NULL AND next_dose_at IS NOT NULL
-           AND whatsapp_notified = 0
-           AND next_dose_at <= ?
-           AND measured_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)`,
-        [nowStr]
+    for (const fam of famList) {
+      const famId = fam.id;
+      const [settingsRows] = await pool.query(
+        `SELECT setting_key, setting_value FROM family_settings WHERE family_id = ?`,
+        [famId]
       ).catch(() => [[]]);
+      const cfg = {};
+      for (const r of settingsRows) cfg[r.setting_key] = r.setting_value;
 
-      for (const m of dueMeds) {
-        await pool.query(`UPDATE fever_logs SET whatsapp_notified = 1 WHERE id = ?`, [m.id]);
-        await whatsappBot.broadcastToFamily(
-          `🌡️ *Hora do Remédio (${m.patient_name}):*\n` +
-          `Já deu o horário da próxima dose de *${m.medication_name}*${m.medication_dose ? ` (${m.medication_dose})` : ''}.\n` +
-          `_Se quiser registrar a nova temperatura por aqui, envie: "febre ${m.patient_name} 37.5 ${m.medication_name}"_`
+      // A) Lembrete imediato de próxima dose de remédio no Diário de Febre
+      if (cfg.proactive_alerts_enabled !== '0') {
+        const [dueMeds] = await pool.query(
+          `SELECT id, patient_name, medication_name, medication_dose, next_dose_at
+           FROM fever_logs
+           WHERE family_id = ? AND medication_name IS NOT NULL AND next_dose_at IS NOT NULL
+             AND whatsapp_notified = 0
+             AND next_dose_at <= ?
+             AND measured_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)`,
+          [famId, nowStr]
+        ).catch(() => [[]]);
+
+        for (const m of dueMeds) {
+          await pool.query(`UPDATE fever_logs SET whatsapp_notified = 1 WHERE id = ?`, [m.id]);
+          await whatsappBot.broadcastToFamily(
+            `🌡️ *Hora do Remédio (${m.patient_name}):*\n` +
+            `Já deu o horário da próxima dose de *${m.medication_name}*${m.medication_dose ? ` (${m.medication_dose})` : ''}.\n` +
+            `_Se quiser registrar a nova temperatura por aqui, envie: "febre ${m.patient_name} 37.5 ${m.medication_name}"_`,
+            famId
+          );
+        }
+      }
+
+      // B) Bom Dia Automático (horário configurável, 1x por dia)
+      const morningTime = cfg.proactive_morning_time || '07:30';
+      if (cfg.proactive_morning_enabled === '1' && cfg.proactive_last_morning_date !== today && hhmm >= morningTime && hhmm <= '11:30') {
+        await pool.query(
+          `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, 'proactive_last_morning_date', ?)
+           ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+          [famId, today]
         );
-      }
-    }
-
-    // B) Bom Dia Automático (horário configurável, 1x por dia)
-    const morningTime = cfg.proactive_morning_time || '07:30';
-    if (cfg.proactive_morning_enabled === '1' && cfg.proactive_last_morning_date !== today && hhmm >= morningTime && hhmm <= '11:30') {
-      await pool.query(
-        `INSERT INTO family_settings (setting_key, setting_value) VALUES ('proactive_last_morning_date', ?)
-         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-        [today]
-      );
-      const dow = now.getDay();
-      const [backpack] = await pool.query(
-        `SELECT s.name AS student_name, sc.subject, sc.bring_items FROM school_schedule sc JOIN students s ON s.id = sc.student_id WHERE sc.day_of_week = ?`,
-        [dow]
-      ).catch(() => [[]]);
-      const [billsToday] = await pool.query(
-        `SELECT title, amount FROM transactions WHERE type = 'expense' AND visibility = 'family' AND status = 'pending' AND due_date = ? LIMIT 5`,
-        [today]
-      ).catch(() => [[]]);
-      const [tasksOpen] = await pool.query(
-        `SELECT title FROM tasks WHERE status != 'done' AND visibility = 'family' AND (due_date IS NULL OR due_date <= ?) LIMIT 5`,
-        [today]
-      ).catch(() => [[]]);
-      const [todayRoutines] = await pool.query(
-        `SELECT person_name, scheduled_time, title, days_of_week
-         FROM member_routines
-         WHERE is_active = 1 AND visibility = 'family'
-         ORDER BY CASE WHEN scheduled_time IS NULL OR scheduled_time = '' THEN 1 ELSE 0 END ASC, scheduled_time ASC
-         LIMIT 12`
-      ).catch(() => [[]]);
-      const routinesForDow = todayRoutines.filter((r) =>
-        String(r.days_of_week || '0,1,2,3,4,5,6')
-          .split(',')
-          .map((x) => Number(x.trim()))
-          .includes(dow)
-      );
-
-      const lines = [`☀️ *Bom dia, ${cfg.family_name || 'Família'}!* (${today.split('-').reverse().join('/')})`, ''];
-      if (routinesForDow.length > 0) {
-        lines.push('⏰ *Rotinas de hoje:*');
-        routinesForDow.slice(0, 8).forEach((r) =>
-          lines.push(`• ${r.scheduled_time ? `${r.scheduled_time} ` : ''}${r.title} _(${String(r.person_name).split(' ')[0]})_`)
+        const dow = now.getDay();
+        const [backpack] = await pool.query(
+          `SELECT s.name AS student_name, sc.subject, sc.bring_items
+           FROM school_schedule sc JOIN students s ON s.id = sc.student_id
+           WHERE s.family_id = ? AND sc.day_of_week = ?`,
+          [famId, dow]
+        ).catch(() => [[]]);
+        const [billsToday] = await pool.query(
+          `SELECT title, amount FROM transactions WHERE family_id = ? AND type = 'expense' AND visibility = 'family' AND status = 'pending' AND due_date = ? LIMIT 5`,
+          [famId, today]
+        ).catch(() => [[]]);
+        const [tasksOpen] = await pool.query(
+          `SELECT title FROM tasks WHERE family_id = ? AND status != 'done' AND visibility = 'family' AND (due_date IS NULL OR due_date <= ?) LIMIT 5`,
+          [famId, today]
+        ).catch(() => [[]]);
+        const [todayRoutines] = await pool.query(
+          `SELECT person_name, scheduled_time, title, days_of_week
+           FROM member_routines
+           WHERE family_id = ? AND is_active = 1 AND visibility = 'family'
+           ORDER BY CASE WHEN scheduled_time IS NULL OR scheduled_time = '' THEN 1 ELSE 0 END ASC, scheduled_time ASC
+           LIMIT 12`,
+          [famId]
+        ).catch(() => [[]]);
+        const routinesForDow = todayRoutines.filter((r) =>
+          String(r.days_of_week || '0,1,2,3,4,5,6')
+            .split(',')
+            .map((x) => Number(x.trim()))
+            .includes(dow)
         );
-        lines.push('');
-      }
-      if (backpack.length > 0) {
-        lines.push('🎒 *Escola / Mochila hoje:*');
-        backpack.forEach((b) => lines.push(`• ${b.student_name}: ${b.subject}${b.bring_items ? ` _(levar: ${b.bring_items})_` : ''}`));
-        lines.push('');
-      }
-      if (billsToday.length > 0) {
-        lines.push('💸 *Contas vencendo hoje:*');
-        billsToday.forEach((b) => lines.push(`• ${b.title} — R$ ${Number(b.amount).toFixed(2)}`));
-        lines.push('');
-      }
-      if (tasksOpen.length > 0) {
-        lines.push('✅ *Tarefas do dia:*');
-        tasksOpen.forEach((t) => lines.push(`• ${t.title}`));
-      }
-      if (lines.length > 2) {
-        await whatsappBot.broadcastToFamily(lines.join('\n'));
-      }
-    }
 
-    // C) Alertas Cirúrgicos Diários (09:00, 1x por dia: Vacinas, Farmacinha, Aniversários)
-    if (cfg.proactive_alerts_enabled === '1' && cfg.proactive_last_alerts_date !== today && hhmm >= '09:00' && hhmm <= '12:00') {
-      await pool.query(
-        `INSERT INTO family_settings (setting_key, setting_value) VALUES ('proactive_last_alerts_date', ?)
-         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-        [today]
-      );
-      const alertLines = [];
-      const vacSummary = await computeQuickVaccineAlerts();
-      for (const v of vacSummary) {
-        if (v.overdue_count > 0) {
-          alertLines.push(`💉 *Vacinas em atraso (${v.name}):* ${v.overdue.map((x) => x.name).join(', ')}`);
-        } else if (v.due_soon_count > 0) {
-          alertLines.push(`💉 *Vacina próxima (${v.name}):* ${v.due_soon[0].name} em ${v.due_soon[0].date.split('-').reverse().join('/')}`);
+        const lines = [`☀️ *Bom dia, ${cfg.family_name || 'Família'}!* (${today.split('-').reverse().join('/')})`, ''];
+        if (routinesForDow.length > 0) {
+          lines.push('⏰ *Rotinas de hoje:*');
+          routinesForDow.slice(0, 8).forEach((r) =>
+            lines.push(`• ${r.scheduled_time ? `${r.scheduled_time} ` : ''}${r.title} _(${String(r.person_name).split(' ')[0]})_`)
+          );
+          lines.push('');
+        }
+        if (backpack.length > 0) {
+          lines.push('🎒 *Escola / Mochila hoje:*');
+          backpack.forEach((b) => lines.push(`• ${b.student_name}: ${b.subject}${b.bring_items ? ` _(levar: ${b.bring_items})_` : ''}`));
+          lines.push('');
+        }
+        if (billsToday.length > 0) {
+          lines.push('💸 *Contas vencendo hoje:*');
+          billsToday.forEach((b) => lines.push(`• ${b.title} — R$ ${Number(b.amount).toFixed(2)}`));
+          lines.push('');
+        }
+        if (tasksOpen.length > 0) {
+          lines.push('✅ *Tarefas do dia:*');
+          tasksOpen.forEach((t) => lines.push(`• ${t.title}`));
+        }
+        if (lines.length > 2) {
+          await whatsappBot.broadcastToFamily(lines.join('\n'), famId);
         }
       }
-      const in15 = addDays(today, 15);
-      const [expMeds] = await pool.query(
-        `SELECT name, expiry_date FROM medicine_cabinet WHERE expiry_date IS NOT NULL AND expiry_date <= ? LIMIT 4`,
-        [in15]
-      ).catch(() => [[]]);
-      if (expMeds.length > 0) {
-        alertLines.push(`💊 *Farmacinha vencendo/vencida:* ${expMeds.map((m) => `${m.name} (${String(m.expiry_date).slice(0, 10).split('-').reverse().join('/')})`).join(', ')}`);
-      }
-      // Alerta de Teto Mensal (≥ 80% ou ≥ 100%, somando subcategorias nos Grupos Principais)
-      const currentMonth = today.slice(0, 7);
-      const [budgetCheckRows] = await pool.query(
-        `SELECT c.id, c.name, c.parent_id, COALESCE(b.monthly_limit, 0) AS monthly_limit,
-                COALESCE(SUM(CASE WHEN t.type = 'expense' AND t.status != 'cancelled' AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?) THEN t.amount ELSE 0 END), 0) AS direct_spent
-         FROM categories c
-         LEFT JOIN category_budgets b ON b.category_id = c.id
-         LEFT JOIN transactions t ON t.category_id = c.id
-         WHERE c.type = 'expense'
-         GROUP BY c.id, c.name, c.parent_id, b.monthly_limit`,
-        [currentMonth, currentMonth]
-      ).catch(() => [[]]);
-      const childSpent = new Map();
-      for (const r of budgetCheckRows) {
-        if (r.parent_id) {
-          childSpent.set(r.parent_id, (childSpent.get(r.parent_id) || 0) + Number(r.direct_spent || 0));
-        }
-      }
-      for (const r of budgetCheckRows) {
-        const limit = Number(r.monthly_limit || 0);
-        if (limit <= 0) continue;
-        const spent = r.parent_id
-          ? Number(r.direct_spent || 0)
-          : Number(r.direct_spent || 0) + (childSpent.get(r.id) || 0);
-        const pct = Math.round((spent / limit) * 100);
-        if (pct >= 100) {
-          alertLines.push(`🔴 *Teto estourado (${r.name}):* R$ ${spent.toFixed(2)} / R$ ${limit.toFixed(2)} (${pct}%)`);
-        } else if (pct >= 80) {
-          alertLines.push(`🟡 *Teto próximo do limite (${r.name}):* R$ ${spent.toFixed(2)} / R$ ${limit.toFixed(2)} (${pct}%)`);
-        }
-      }
-      if (alertLines.length > 0) {
-        await whatsappBot.broadcastToFamily(`🔔 *Alertas CasaPlan:*\n\n${alertLines.join('\n')}`);
-      }
-    }
 
-    // D) Backup Automático Semanal (a cada 7 dias, às 03:00+ ou quando pendente)
-    if (cfg.auto_backup_enabled !== '0') {
-      const lastBkp = cfg.auto_backup_last_date || '';
-      const shouldRun = !lastBkp || addDays(lastBkp, 7) <= today;
-      if (shouldRun) {
-        await performAutoBackupFile().catch(() => {});
+      // C) Alertas Cirúrgicos Diários (09:00, 1x por dia)
+      if (cfg.proactive_alerts_enabled === '1' && cfg.proactive_last_alerts_date !== today && hhmm >= '09:00' && hhmm <= '12:00') {
+        await pool.query(
+          `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, 'proactive_last_alerts_date', ?)
+           ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+          [famId, today]
+        );
+        const alertLines = [];
+        const vacSummary = await computeQuickVaccineAlerts(famId);
+        for (const v of vacSummary) {
+          if (v.overdue_count > 0) {
+            alertLines.push(`💉 *Vacinas em atraso (${v.name}):* ${v.overdue.map((x) => x.name).join(', ')}`);
+          } else if (v.due_soon_count > 0) {
+            alertLines.push(`💉 *Vacina próxima (${v.name}):* ${v.due_soon[0].name} em ${v.due_soon[0].date.split('-').reverse().join('/')}`);
+          }
+        }
+        const in15 = addDays(today, 15);
+        const [expMeds] = await pool.query(
+          `SELECT name, expiry_date FROM medicine_cabinet WHERE family_id = ? AND expiry_date IS NOT NULL AND expiry_date <= ? LIMIT 4`,
+          [famId, in15]
+        ).catch(() => [[]]);
+        if (expMeds.length > 0) {
+          alertLines.push(`💊 *Farmacinha vencendo/vencida:* ${expMeds.map((m) => `${m.name} (${String(m.expiry_date).slice(0, 10).split('-').reverse().join('/')})`).join(', ')}`);
+        }
+        const currentMonth = today.slice(0, 7);
+        const [budgetCheckRows] = await pool.query(
+          `SELECT c.id, c.name, c.parent_id, COALESCE(b.monthly_limit, 0) AS monthly_limit,
+                  COALESCE(SUM(CASE WHEN t.type = 'expense' AND t.status != 'cancelled' AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?) THEN t.amount ELSE 0 END), 0) AS direct_spent
+           FROM categories c
+           LEFT JOIN category_budgets b ON b.category_id = c.id AND b.family_id = ?
+           LEFT JOIN transactions t ON t.category_id = c.id AND t.family_id = ?
+           WHERE c.type = 'expense' AND (c.family_id IS NULL OR c.family_id = ?)
+           GROUP BY c.id, c.name, c.parent_id, b.monthly_limit`,
+          [currentMonth, currentMonth, famId, famId, famId]
+        ).catch(() => [[]]);
+        const childSpent = new Map();
+        for (const r of budgetCheckRows) {
+          if (r.parent_id) {
+            childSpent.set(r.parent_id, (childSpent.get(r.parent_id) || 0) + Number(r.direct_spent || 0));
+          }
+        }
+        for (const r of budgetCheckRows) {
+          const limit = Number(r.monthly_limit || 0);
+          if (limit <= 0) continue;
+          const spent = r.parent_id
+            ? Number(r.direct_spent || 0)
+            : Number(r.direct_spent || 0) + (childSpent.get(r.id) || 0);
+          const pct = Math.round((spent / limit) * 100);
+          if (pct >= 100) {
+            alertLines.push(`🔴 *Teto estourado (${r.name}):* R$ ${spent.toFixed(2)} / R$ ${limit.toFixed(2)} (${pct}%)`);
+          } else if (pct >= 80) {
+            alertLines.push(`🟡 *Teto próximo do limite (${r.name}):* R$ ${spent.toFixed(2)} / R$ ${limit.toFixed(2)} (${pct}%)`);
+          }
+        }
+        if (alertLines.length > 0) {
+          await whatsappBot.broadcastToFamily(`🔔 *Alertas CasaPlan:*\n\n${alertLines.join('\n')}`, famId);
+        }
+      }
+
+      // D) Backup Automático Semanal por Família
+      if (cfg.auto_backup_enabled !== '0') {
+        const lastBkp = cfg.auto_backup_last_date || '';
+        const shouldRun = !lastBkp || addDays(lastBkp, 7) <= today;
+        if (shouldRun) {
+          await performAutoBackupFile(famId).catch(() => {});
+        }
       }
     }
   } catch {
@@ -6409,12 +7229,21 @@ setInterval(async () => {
 // 24. FASE 11 — HUB PESSOAL DE SAÚDE POR MEMBRO (TIMELINE, EXAMES/LAUDOS,
 //     MEDICAÇÕES/DOSES/TRATAMENTOS, SINAIS VITAIS & CHECK-UPS PREVENTIVOS)
 // ==============================================================================
+async function assertProfileInFamily(profileId, familyId) {
+  if (!profileId) return false;
+  const [[row]] = await pool.query(
+    `SELECT id FROM vaccine_profiles WHERE id = ? AND family_id = ? LIMIT 1`,
+    [profileId, familyId]
+  );
+  return Boolean(row);
+}
 
 // 24.1 Linha do Tempo Clínica
 app.get('/api/health/timeline', authenticate, async (req, res) => {
   try {
     const { profile_id } = req.query;
     if (!profile_id) return res.json({ events: [] });
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.json({ events: [] });
     const [events] = await pool.query(
       `SELECT * FROM health_timeline_events WHERE profile_id = ? ORDER BY event_date DESC, created_at DESC`,
       [profile_id]
@@ -6441,6 +7270,7 @@ app.post('/api/health/timeline', authenticate, async (req, res) => {
       attachment_url = null, notes = null,
     } = req.body;
     if (!profile_id || !title?.trim()) return res.status(400).json({ error: 'Informe perfil e título do episódio.' });
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.status(404).json({ error: 'Perfil não encontrado.' });
     const id = uuid();
     await pool.query(
       `INSERT INTO health_timeline_events (
@@ -6478,10 +7308,11 @@ app.put('/api/health/timeline/:id', authenticate, async (req, res) => {
     } = req.body;
     if (!title?.trim()) return res.status(400).json({ error: 'Informe o título do episódio.' });
     await pool.query(
-      `UPDATE health_timeline_events
-       SET event_type = ?, title = ?, event_date = ?, end_date = ?, specialty_or_place = ?, doctor_name = ?,
-           symptoms = ?, diagnosis_or_outcome = ?, medications_used = ?, follow_up_date = ?, attachment_url = ?, notes = ?
-       WHERE id = ?`,
+      `UPDATE health_timeline_events e
+       JOIN vaccine_profiles p ON p.id = e.profile_id
+       SET e.event_type = ?, e.title = ?, e.event_date = ?, e.end_date = ?, e.specialty_or_place = ?, e.doctor_name = ?,
+           e.symptoms = ?, e.diagnosis_or_outcome = ?, e.medications_used = ?, e.follow_up_date = ?, e.attachment_url = ?, e.notes = ?
+       WHERE e.id = ? AND p.family_id = ?`,
       [
         event_type, title.trim(),
         normDateOnly(event_date) || formatDateOnly(new Date()),
@@ -6495,6 +7326,7 @@ app.put('/api/health/timeline/:id', authenticate, async (req, res) => {
         attachment_url?.trim() || null,
         notes?.trim() || null,
         req.params.id,
+        req.familyId,
       ]
     );
     res.json({ ok: true });
@@ -6505,7 +7337,10 @@ app.put('/api/health/timeline/:id', authenticate, async (req, res) => {
 
 app.delete('/api/health/timeline/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM health_timeline_events WHERE id = ?`, [req.params.id]);
+    await pool.query(
+      `DELETE e FROM health_timeline_events e JOIN vaccine_profiles p ON p.id = e.profile_id WHERE e.id = ? AND p.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -6517,6 +7352,7 @@ app.get('/api/health/exams', authenticate, async (req, res) => {
   try {
     const { profile_id } = req.query;
     if (!profile_id) return res.json({ exams: [] });
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.json({ exams: [] });
     const [exams] = await pool.query(
       `SELECT * FROM health_exams WHERE profile_id = ? ORDER BY exam_date DESC, created_at DESC`,
       [profile_id]
@@ -6549,6 +7385,7 @@ app.post('/api/health/exams', authenticate, async (req, res) => {
       status = 'normal', markers = [], attachment_url = null,
     } = req.body;
     if (!profile_id || !exam_name?.trim()) return res.status(400).json({ error: 'Informe perfil e nome do exame.' });
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.status(404).json({ error: 'Perfil não encontrado.' });
     const id = uuid();
     const cleanMarkers = Array.isArray(markers)
       ? markers
@@ -6594,10 +7431,11 @@ app.put('/api/health/exams/:id', authenticate, async (req, res) => {
       : [];
 
     await pool.query(
-      `UPDATE health_exams
-       SET exam_name = ?, category = ?, exam_date = ?, lab_or_clinic = ?, doctor_name = ?,
-           result_summary = ?, status = ?, markers_json = ?, attachment_url = ?
-       WHERE id = ?`,
+      `UPDATE health_exams e
+       JOIN vaccine_profiles p ON p.id = e.profile_id
+       SET e.exam_name = ?, e.category = ?, e.exam_date = ?, e.lab_or_clinic = ?, e.doctor_name = ?,
+           e.result_summary = ?, e.status = ?, e.markers_json = ?, e.attachment_url = ?
+       WHERE e.id = ? AND p.family_id = ?`,
       [
         exam_name.trim(), category,
         normDateOnly(exam_date) || formatDateOnly(new Date()),
@@ -6608,6 +7446,7 @@ app.put('/api/health/exams/:id', authenticate, async (req, res) => {
         cleanMarkers.length > 0 ? JSON.stringify(cleanMarkers) : null,
         attachment_url?.trim() || null,
         req.params.id,
+        req.familyId,
       ]
     );
     res.json({ ok: true });
@@ -6618,7 +7457,10 @@ app.put('/api/health/exams/:id', authenticate, async (req, res) => {
 
 app.delete('/api/health/exams/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM health_exams WHERE id = ?`, [req.params.id]);
+    await pool.query(
+      `DELETE e FROM health_exams e JOIN vaccine_profiles p ON p.id = e.profile_id WHERE e.id = ? AND p.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -6630,6 +7472,7 @@ app.get('/api/health/medications', authenticate, async (req, res) => {
   try {
     const { profile_id } = req.query;
     if (!profile_id) return res.json({ medications: [] });
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.json({ medications: [] });
     const [rows] = await pool.query(
       `SELECT * FROM health_medications WHERE profile_id = ? ORDER BY is_active DESC, med_mode ASC, created_at DESC`,
       [profile_id]
@@ -6660,6 +7503,7 @@ app.post('/api/health/medications', authenticate, async (req, res) => {
     if (!profile_id || !name?.trim() || !dose_instruction?.trim()) {
       return res.status(400).json({ error: 'Informe nome do medicamento e dose.' });
     }
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.status(404).json({ error: 'Perfil não encontrado.' });
     const id = uuid();
     await pool.query(
       `INSERT INTO health_medications (
@@ -6691,13 +7535,14 @@ app.patch('/api/health/medications/:id', authenticate, async (req, res) => {
   try {
     const { taken_doses, stock_units, is_active, dose_instruction, weight_ref_kg } = req.body;
     await pool.query(
-      `UPDATE health_medications
-       SET taken_doses = COALESCE(?, taken_doses),
-           stock_units = COALESCE(?, stock_units),
-           is_active = COALESCE(?, is_active),
-           dose_instruction = COALESCE(?, dose_instruction),
-           weight_ref_kg = COALESCE(?, weight_ref_kg)
-       WHERE id = ?`,
+      `UPDATE health_medications m
+       JOIN vaccine_profiles p ON p.id = m.profile_id
+       SET m.taken_doses = COALESCE(?, m.taken_doses),
+           m.stock_units = COALESCE(?, m.stock_units),
+           m.is_active = COALESCE(?, m.is_active),
+           m.dose_instruction = COALESCE(?, m.dose_instruction),
+           m.weight_ref_kg = COALESCE(?, m.weight_ref_kg)
+       WHERE m.id = ? AND p.family_id = ?`,
       [
         taken_doses !== undefined ? parseInt(taken_doses, 10) : null,
         stock_units !== undefined ? parseInt(stock_units, 10) : null,
@@ -6705,6 +7550,7 @@ app.patch('/api/health/medications/:id', authenticate, async (req, res) => {
         dose_instruction || null,
         weight_ref_kg !== undefined && weight_ref_kg !== '' ? Number(String(weight_ref_kg).replace(',', '.')) : null,
         req.params.id,
+        req.familyId,
       ]
     );
     res.json({ ok: true });
@@ -6726,10 +7572,11 @@ app.put('/api/health/medications/:id', authenticate, async (req, res) => {
     }
     const numOrNull = (v) => (v !== '' && v !== null && v !== undefined ? Number(String(v).replace(',', '.')) : null);
     await pool.query(
-      `UPDATE health_medications
-       SET med_mode = ?, name = ?, dose_instruction = ?, frequency_label = ?, indication = ?, prescribed_by = ?,
-           weight_ref_kg = ?, total_doses = ?, stock_units = ?, daily_units = ?, start_date = ?, notes = ?
-       WHERE id = ?`,
+      `UPDATE health_medications m
+       JOIN vaccine_profiles p ON p.id = m.profile_id
+       SET m.med_mode = ?, m.name = ?, m.dose_instruction = ?, m.frequency_label = ?, m.indication = ?, m.prescribed_by = ?,
+           m.weight_ref_kg = ?, m.total_doses = ?, m.stock_units = ?, m.daily_units = ?, m.start_date = ?, m.notes = ?
+       WHERE m.id = ? AND p.family_id = ?`,
       [
         ['pediatric_guide', 'continuous', 'course'].includes(med_mode) ? med_mode : 'pediatric_guide',
         name.trim(),
@@ -6744,6 +7591,7 @@ app.put('/api/health/medications/:id', authenticate, async (req, res) => {
         normDateOnly(start_date),
         notes?.trim() || null,
         req.params.id,
+        req.familyId,
       ]
     );
     res.json({ ok: true });
@@ -6755,14 +7603,16 @@ app.put('/api/health/medications/:id', authenticate, async (req, res) => {
 app.post('/api/health/medications/:id/to-shopping', authenticate, async (req, res) => {
   try {
     const [[med]] = await pool.query(
-      `SELECT m.*, p.name AS profile_name FROM health_medications m JOIN vaccine_profiles p ON p.id = m.profile_id WHERE m.id = ?`,
-      [req.params.id]
+      `SELECT m.*, p.name AS profile_name
+       FROM health_medications m JOIN vaccine_profiles p ON p.id = m.profile_id
+       WHERE m.id = ? AND p.family_id = ?`,
+      [req.params.id, req.familyId]
     );
     if (!med) return res.status(404).json({ error: 'Medicação não encontrada.' });
     const itemName = `${med.name} (${med.dose_instruction} — ${med.profile_name})`;
     await pool.query(
-      `INSERT INTO shopping_items (id, name, quantity, category, added_by) VALUES (?, ?, '1 cx', 'Farmácia', ?)`,
-      [uuid(), itemName.slice(0, 150), req.userId]
+      `INSERT INTO shopping_items (id, family_id, name, quantity, category, added_by) VALUES (?, ?, ?, '1 cx', 'Farmácia', ?)`,
+      [uuid(), req.familyId, itemName.slice(0, 150), req.userId]
     );
     res.status(201).json({ ok: true });
   } catch (err) {
@@ -6772,18 +7622,22 @@ app.post('/api/health/medications/:id/to-shopping', authenticate, async (req, re
 
 app.delete('/api/health/medications/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM health_medications WHERE id = ?`, [req.params.id]);
+    await pool.query(
+      `DELETE m FROM health_medications m JOIN vaccine_profiles p ON p.id = m.profile_id WHERE m.id = ? AND p.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// 24.4 Sinais Vitais & Sintomas (Adulto: Pressão Arterial, Glicemia, Peso, Enxaqueca)
+// 24.4 Sinais Vitais & Sintomas
 app.get('/api/health/vitals', authenticate, async (req, res) => {
   try {
     const { profile_id } = req.query;
     if (!profile_id) return res.json({ vitals: [] });
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.json({ vitals: [] });
     const [rows] = await pool.query(
       `SELECT * FROM health_vitals WHERE profile_id = ? ORDER BY measured_at DESC LIMIT 80`,
       [profile_id]
@@ -6806,6 +7660,7 @@ app.post('/api/health/vitals', authenticate, async (req, res) => {
       glucose_mgdl = null, weight_kg = null, pain_or_symptom = null, notes = null,
     } = req.body;
     if (!profile_id) return res.status(400).json({ error: 'Selecione o perfil.' });
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.status(404).json({ error: 'Perfil não encontrado.' });
     const nowStr = toMysqlLocalDateTime(new Date());
     const normAt = measured_at ? String(measured_at).replace('T', ' ').slice(0, 19) : nowStr;
     const cleanAt = normAt.length === 16 ? `${normAt}:00` : normAt;
@@ -6833,7 +7688,10 @@ app.post('/api/health/vitals', authenticate, async (req, res) => {
 
 app.delete('/api/health/vitals/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM health_vitals WHERE id = ?`, [req.params.id]);
+    await pool.query(
+      `DELETE v FROM health_vitals v JOIN vaccine_profiles p ON p.id = v.profile_id WHERE v.id = ? AND p.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -6845,6 +7703,7 @@ app.get('/api/health/checkups', authenticate, async (req, res) => {
   try {
     const { profile_id } = req.query;
     if (!profile_id) return res.json({ checkups: [] });
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.json({ checkups: [] });
     const [rows] = await pool.query(
       `SELECT * FROM health_checkups WHERE profile_id = ? ORDER BY CASE WHEN next_due_date IS NULL THEN 1 ELSE 0 END, next_due_date ASC`,
       [profile_id]
@@ -6865,6 +7724,7 @@ app.post('/api/health/checkups', authenticate, async (req, res) => {
   try {
     const { profile_id, title, frequency_months = 12, last_done_date = null, doctor_or_clinic = null, notes = null } = req.body;
     if (!profile_id || !title?.trim()) return res.status(400).json({ error: 'Informe perfil e check-up.' });
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.status(404).json({ error: 'Perfil não encontrado.' });
     const cleanLast = normDateOnly(last_done_date);
     const freq = Math.max(1, parseInt(frequency_months || 12, 10));
     const nextDue = cleanLast ? addMonths(cleanLast, freq) : formatDateOnly(new Date());
@@ -6882,7 +7742,10 @@ app.post('/api/health/checkups', authenticate, async (req, res) => {
 
 app.patch('/api/health/checkups/:id/done', authenticate, async (req, res) => {
   try {
-    const [[ck]] = await pool.query(`SELECT * FROM health_checkups WHERE id = ?`, [req.params.id]);
+    const [[ck]] = await pool.query(
+      `SELECT c.* FROM health_checkups c JOIN vaccine_profiles p ON p.id = c.profile_id WHERE c.id = ? AND p.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
     if (!ck) return res.status(404).json({ error: 'Check-up não encontrado.' });
     const doneDate = normDateOnly(req.body?.done_date) || formatDateOnly(new Date());
     const nextDue = addMonths(doneDate, Number(ck.frequency_months || 12));
@@ -6900,6 +7763,7 @@ app.post('/api/health/checkups/seed', authenticate, async (req, res) => {
   try {
     const { profile_id, profile_type = 'adult' } = req.body;
     if (!profile_id) return res.status(400).json({ error: 'Informe o perfil.' });
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.status(404).json({ error: 'Perfil não encontrado.' });
     const presets =
       profile_type === 'child'
         ? [
@@ -6951,10 +7815,11 @@ app.put('/api/health/checkups/:id', authenticate, async (req, res) => {
     const freq = Math.max(1, parseInt(frequency_months || 12, 10));
     const computedNext = normDateOnly(next_due_date) || (cleanLast ? addMonths(cleanLast, freq) : formatDateOnly(new Date()));
     await pool.query(
-      `UPDATE health_checkups
-       SET title = ?, frequency_months = ?, last_done_date = ?, next_due_date = ?, doctor_or_clinic = ?, notes = ?
-       WHERE id = ?`,
-      [title.trim(), freq, cleanLast, computedNext, doctor_or_clinic?.trim() || null, notes?.trim() || null, req.params.id]
+      `UPDATE health_checkups c
+       JOIN vaccine_profiles p ON p.id = c.profile_id
+       SET c.title = ?, c.frequency_months = ?, c.last_done_date = ?, c.next_due_date = ?, c.doctor_or_clinic = ?, c.notes = ?
+       WHERE c.id = ? AND p.family_id = ?`,
+      [title.trim(), freq, cleanLast, computedNext, doctor_or_clinic?.trim() || null, notes?.trim() || null, req.params.id, req.familyId]
     );
     res.json({ ok: true });
   } catch (err) {
@@ -6964,7 +7829,10 @@ app.put('/api/health/checkups/:id', authenticate, async (req, res) => {
 
 app.delete('/api/health/checkups/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM health_checkups WHERE id = ?`, [req.params.id]);
+    await pool.query(
+      `DELETE c FROM health_checkups c JOIN vaccine_profiles p ON p.id = c.profile_id WHERE c.id = ? AND p.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -6976,6 +7844,7 @@ app.get('/api/health/body-goal', authenticate, async (req, res) => {
   try {
     const { profile_id } = req.query;
     if (!profile_id) return res.json({ goal: null });
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.json({ goal: null });
     const [[row]] = await pool.query(`SELECT * FROM health_body_goals WHERE profile_id = ? LIMIT 1`, [profile_id]);
     if (!row) return res.json({ goal: null });
     res.json({
@@ -7002,6 +7871,7 @@ app.put('/api/health/body-goal', authenticate, async (req, res) => {
       weekly_minutes_goal = 150, notes = null,
     } = req.body;
     if (!profile_id) return res.status(400).json({ error: 'Selecione o perfil.' });
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.status(404).json({ error: 'Perfil não encontrado.' });
     const safeGoal = ['lose', 'gain', 'maintain'].includes(goal_type) ? goal_type : 'maintain';
     const numOrNull = (v) => (v !== '' && v !== null && v !== undefined ? Number(String(v).replace(',', '.')) : null);
     const id = uuid();
@@ -7040,6 +7910,9 @@ app.get('/api/health/workouts', authenticate, async (req, res) => {
   try {
     const { profile_id } = req.query;
     if (!profile_id) return res.json({ workouts: [], summary: { weekSessions: 0, weekMinutes: 0, weekCalories: 0, monthSessions: 0, monthMinutes: 0 } });
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) {
+      return res.json({ workouts: [], summary: { weekSessions: 0, weekMinutes: 0, weekCalories: 0, monthSessions: 0, monthMinutes: 0 } });
+    }
     const [rows] = await pool.query(
       `SELECT * FROM health_workouts WHERE profile_id = ? ORDER BY workout_date DESC, created_at DESC LIMIT 120`,
       [profile_id]
@@ -7052,9 +7925,8 @@ app.get('/api/health/workouts', authenticate, async (req, res) => {
       calories_kcal: w.calories_kcal !== null ? Number(w.calories_kcal) : null,
     }));
 
-    // Início da semana atual (Segunda-feira) e início do mês atual
     const now = new Date();
-    const dow = (now.getDay() + 6) % 7; // 0=Seg .. 6=Dom
+    const dow = (now.getDay() + 6) % 7;
     const weekStart = formatDateOnly(new Date(now.getFullYear(), now.getMonth(), now.getDate() - dow));
     const monthPrefix = formatDateOnly(now).slice(0, 7);
 
@@ -7086,6 +7958,7 @@ app.post('/api/health/workouts', authenticate, async (req, res) => {
     if (!profile_id || !activity_type?.trim()) {
       return res.status(400).json({ error: 'Informe o perfil e a atividade física.' });
     }
+    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.status(404).json({ error: 'Perfil não encontrado.' });
     const cleanDate = normDateOnly(workout_date) || formatDateOnly(new Date());
     const safeIntensity = ['light', 'moderate', 'vigorous'].includes(intensity) ? intensity : 'moderate';
     const dur = Math.max(1, parseInt(duration_minutes || 30, 10));
@@ -7105,7 +7978,10 @@ app.post('/api/health/workouts', authenticate, async (req, res) => {
 
 app.delete('/api/health/workouts/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM health_workouts WHERE id = ?`, [req.params.id]);
+    await pool.query(
+      `DELETE w FROM health_workouts w JOIN vaccine_profiles p ON p.id = w.profile_id WHERE w.id = ? AND p.family_id = ?`,
+      [req.params.id, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -7152,7 +8028,6 @@ function cleanBankDescription(raw) {
     .replace(/\s{2,}/g, ' ')
     .trim();
   if (!s) s = String(raw).trim();
-  // Capitalização amigável se vier tudo em MAIÚSCULAS
   if (s === s.toUpperCase() && s.length > 3) {
     s = s
       .toLowerCase()
@@ -7188,7 +8063,8 @@ function suggestCategoryId(description, type, categories) {
 }
 
 async function syncSingleConnection(connRow) {
-  const apiKey = await pluggyAuthenticate(connRow.client_id, connRow.client_secret);
+  const plainSecret = decryptSecret(connRow.client_secret);
+  const apiKey = await pluggyAuthenticate(connRow.client_id, plainSecret);
   const itemData = await pluggyGet(apiKey, `/items/${encodeURIComponent(connRow.item_id)}`);
   const accountsRes = await pluggyGet(apiKey, `/accounts?itemId=${encodeURIComponent(connRow.item_id)}`);
   const accounts = Array.isArray(accountsRes?.results) ? accountsRes.results : [];
@@ -7247,7 +8123,7 @@ async function syncSingleConnection(connRow) {
   return { institution_name: instName, status, accounts_count: accounts.length };
 }
 
-app.get('/api/openfinance/overview', authenticate, async (req, res) => {
+app.get('/api/openfinance/overview', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const [members] = await pool.query(
       `SELECT id, name, color, avatar_url, role FROM users WHERE family_id = ? AND is_active = 1 AND role != 'tablet' ORDER BY name ASC`,
@@ -7322,7 +8198,7 @@ app.get('/api/openfinance/overview', authenticate, async (req, res) => {
   }
 });
 
-app.post('/api/openfinance/credentials', authenticate, async (req, res) => {
+app.post('/api/openfinance/credentials', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { member_id, label, client_id, client_secret } = req.body;
     const targetMemberId = member_id || req.userId;
@@ -7333,6 +8209,7 @@ app.post('/api/openfinance/credentials', authenticate, async (req, res) => {
     // Valida na Pluggy antes de gravar
     await pluggyAuthenticate(client_id, client_secret);
 
+    const encryptedSecret = encryptSecret(client_secret.trim());
     const id = uuid();
     await pool.query(
       `INSERT INTO openfinance_credentials (id, family_id, member_id, provider, label, client_id, client_secret)
@@ -7342,25 +8219,28 @@ app.post('/api/openfinance/credentials', authenticate, async (req, res) => {
          client_id = VALUES(client_id),
          client_secret = VALUES(client_secret),
          updated_at = NOW()`,
-      [id, req.familyId, targetMemberId, label?.trim() || 'Meu Pluggy', client_id.trim(), client_secret.trim()]
+      [id, req.familyId, targetMemberId, label?.trim() || 'Meu Pluggy', client_id.trim(), encryptedSecret]
     );
 
-    res.status(201).json({ ok: true, message: 'Credenciais Meu Pluggy validadas e salvas com sucesso!' });
+    res.status(201).json({ ok: true, message: 'Credenciais Meu Pluggy validadas e salvas com criptografia!' });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
 
-app.delete('/api/openfinance/credentials/:memberId', authenticate, async (req, res) => {
+app.delete('/api/openfinance/credentials/:memberId', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM openfinance_credentials WHERE member_id = ? AND provider = 'pluggy'`, [req.params.memberId]);
+    await pool.query(
+      `DELETE FROM openfinance_credentials WHERE member_id = ? AND family_id = ? AND provider = 'pluggy'`,
+      [req.params.memberId, req.familyId]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/openfinance/connections', authenticate, async (req, res) => {
+app.post('/api/openfinance/connections', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { member_id, item_id } = req.body;
     const targetMemberId = member_id || req.userId;
@@ -7370,8 +8250,8 @@ app.post('/api/openfinance/connections', authenticate, async (req, res) => {
     }
 
     const [[cred]] = await pool.query(
-      `SELECT * FROM openfinance_credentials WHERE member_id = ? AND provider = 'pluggy'`,
-      [targetMemberId]
+      `SELECT * FROM openfinance_credentials WHERE member_id = ? AND family_id = ? AND provider = 'pluggy'`,
+      [targetMemberId, req.familyId]
     );
     if (!cred) {
       return res.status(400).json({ error: 'Configure primeiro o Client ID e Client Secret do Meu Pluggy para este membro.' });
@@ -7389,8 +8269,8 @@ app.post('/api/openfinance/connections', authenticate, async (req, res) => {
       `SELECT c.*, cr.client_id, cr.client_secret
        FROM openfinance_connections c
        JOIN openfinance_credentials cr ON cr.id = c.credential_id
-       WHERE c.member_id = ? AND c.item_id = ?`,
-      [targetMemberId, cleanItemId]
+       WHERE c.family_id = ? AND c.member_id = ? AND c.item_id = ?`,
+      [req.familyId, targetMemberId, cleanItemId]
     );
 
     const syncResult = await syncSingleConnection(connRow);
@@ -7400,27 +8280,28 @@ app.post('/api/openfinance/connections', authenticate, async (req, res) => {
   }
 });
 
-app.delete('/api/openfinance/connections/:id', authenticate, async (req, res) => {
+app.delete('/api/openfinance/connections/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM openfinance_connections WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM openfinance_connections WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/openfinance/sync', authenticate, async (req, res) => {
+app.post('/api/openfinance/sync', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { connection_id, member_id } = req.body || {};
     let sql = `SELECT c.*, cr.client_id, cr.client_secret
                FROM openfinance_connections c
-               JOIN openfinance_credentials cr ON cr.id = c.credential_id`;
-    const params = [];
+               JOIN openfinance_credentials cr ON cr.id = c.credential_id
+               WHERE c.family_id = ?`;
+    const params = [req.familyId];
     if (connection_id) {
-      sql += ` WHERE c.id = ?`;
+      sql += ` AND c.id = ?`;
       params.push(connection_id);
     } else if (member_id) {
-      sql += ` WHERE c.member_id = ?`;
+      sql += ` AND c.member_id = ?`;
       params.push(member_id);
     }
 
@@ -7444,9 +8325,9 @@ app.post('/api/openfinance/sync', authenticate, async (req, res) => {
   }
 });
 
-app.get('/api/openfinance/accounts/:accountId/preview-transactions', authenticate, async (req, res) => {
+app.get('/api/openfinance/accounts/:accountId/preview-transactions', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    const month = String(req.query.month || new Date().toISOString().slice(0, 7)).slice(0, 7);
+    const month = String(req.query.month || formatDateOnly(new Date()).slice(0, 7)).slice(0, 7);
     const [y, m] = month.split('-').map(Number);
     const lastDay = new Date(y, m, 0).getDate();
     const fromDate = `${month}-01`;
@@ -7458,12 +8339,12 @@ app.get('/api/openfinance/accounts/:accountId/preview-transactions', authenticat
        JOIN openfinance_connections c ON c.id = a.connection_id
        JOIN openfinance_credentials cr ON cr.id = c.credential_id
        JOIN users u ON u.id = a.member_id
-       WHERE a.id = ?`,
-      [req.params.accountId]
+       WHERE a.id = ? AND a.family_id = ?`,
+      [req.params.accountId, req.familyId]
     );
     if (!acc) return res.status(404).json({ error: 'Conta bancária não encontrada.' });
 
-    const apiKey = await pluggyAuthenticate(acc.client_id, acc.client_secret);
+    const apiKey = await pluggyAuthenticate(acc.client_id, decryptSecret(acc.client_secret));
     const txRes = await pluggyGet(
       apiKey,
       `/transactions?accountId=${encodeURIComponent(acc.pluggy_account_id)}&from=${fromDate}&to=${toDate}&pageSize=150`
@@ -7471,16 +8352,19 @@ app.get('/api/openfinance/accounts/:accountId/preview-transactions', authenticat
     const rawList = Array.isArray(txRes?.results) ? txRes.results : [];
 
     const [existingRows] = await pool.query(
-      `SELECT external_id FROM transactions WHERE external_id IS NOT NULL`
+      `SELECT external_id FROM transactions WHERE family_id = ? AND external_id IS NOT NULL`,
+      [req.familyId]
     );
     const existingSet = new Set(existingRows.map((r) => r.external_id));
 
-    const [categories] = await pool.query(`SELECT id, name, type FROM categories ORDER BY name ASC`);
+    const [categories] = await pool.query(
+      `SELECT id, name, type FROM categories WHERE family_id IS NULL OR family_id = ? ORDER BY name ASC`,
+      [req.familyId]
+    );
 
     const preview = rawList.map((tx) => {
       const extId = `pluggy:${tx.id}`;
       const rawAmount = Number(tx.amount || 0);
-      // Na Pluggy: em conta BANK, débito vem negativo (ou type='DEBIT'); em CREDIT, despesa geralmente positiva com type='DEBIT'
       const isExpense =
         tx.type === 'DEBIT' ||
         (acc.account_type === 'BANK' && rawAmount < 0) ||
@@ -7539,7 +8423,7 @@ app.get('/api/openfinance/accounts/:accountId/preview-transactions', authenticat
   }
 });
 
-app.post('/api/openfinance/import', authenticate, async (req, res) => {
+app.post('/api/openfinance/import', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
     const { member_id, items } = req.body;
     const ownerId = member_id || req.userId;
@@ -7547,11 +8431,15 @@ app.post('/api/openfinance/import', authenticate, async (req, res) => {
       return res.status(400).json({ error: 'Selecione ao menos um lançamento para importar.' });
     }
 
-    const [activeUsers] = await pool.query(`SELECT id FROM users WHERE is_active = 1 AND role != 'tablet'`);
+    const [activeUsers] = await pool.query(
+      `SELECT id FROM users WHERE family_id = ? AND is_active = 1 AND role != 'tablet'`,
+      [req.familyId]
+    );
     const allMemberIds = activeUsers.map((u) => u.id);
 
     const [existingRows] = await pool.query(
-      `SELECT external_id FROM transactions WHERE external_id IS NOT NULL`
+      `SELECT external_id FROM transactions WHERE family_id = ? AND external_id IS NOT NULL`,
+      [req.familyId]
     );
     const existingSet = new Set(existingRows.map((r) => r.external_id));
 
@@ -7567,7 +8455,7 @@ app.post('/api/openfinance/import', authenticate, async (req, res) => {
 
       const txType = item.type === 'income' ? 'income' : 'expense';
       const amt = Number(item.amount || 0);
-      if (!item.title || amt <= 0 || !item.due_date) {
+      if (!item.title || !Number.isFinite(amt) || amt <= 0 || !item.due_date) {
         skippedCount++;
         continue;
       }
@@ -7609,7 +8497,7 @@ app.post('/api/openfinance/import', authenticate, async (req, res) => {
       );
 
       if (txType === 'expense' && splitType !== 'none') {
-        const splits = await computeSplits(amt, splitType, allMemberIds, []);
+        const splits = await computeSplits(amt, splitType, allMemberIds, [], req.familyId);
         for (const s of splits) {
           await pool.query(
             `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount, is_settled)
@@ -7895,8 +8783,8 @@ app.put('/api/routines/:id', authenticate, async (req, res) => {
     if (member_id !== undefined) { fields.push('member_id = ?'); params.push(member_id || null); }
 
     if (fields.length > 0) {
-      params.push(req.params.id);
-      await pool.query(`UPDATE member_routines SET ${fields.join(', ')} WHERE id = ?`, params);
+      params.push(req.params.id, req.familyId);
+      await pool.query(`UPDATE member_routines SET ${fields.join(', ')} WHERE id = ? AND family_id = ?`, params);
     }
     res.json({ ok: true });
   } catch (err) {
@@ -7906,7 +8794,7 @@ app.put('/api/routines/:id', authenticate, async (req, res) => {
 
 app.delete('/api/routines/:id', authenticate, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM member_routines WHERE id = ?`, [req.params.id]);
+    await pool.query(`DELETE FROM member_routines WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -7915,6 +8803,8 @@ app.delete('/api/routines/:id', authenticate, async (req, res) => {
 
 app.post('/api/routines/:id/toggle', authenticate, async (req, res) => {
   try {
+    const [[routine]] = await pool.query(`SELECT id FROM member_routines WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
+    if (!routine) return res.status(404).json({ error: 'Rotina não encontrada.' });
     const todayIso = formatLocalIsoDate(new Date());
     const logDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body?.date || ''))
       ? String(req.body.date)

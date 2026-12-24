@@ -40,33 +40,42 @@ function extractAmount(text) {
   return isNaN(num) || num <= 0 ? null : { value: num, rawMatch: match[0] };
 }
 
-async function getSetting(pool, key, fallback = '') {
-  const [[row]] = await pool.query(`SELECT setting_value FROM family_settings WHERE setting_key = ?`, [key]).catch(() => [[]]);
+async function getSetting(pool, familyId, key, fallback = '') {
+  const [[row]] = await pool.query(
+    `SELECT setting_value FROM family_settings WHERE family_id = ? AND setting_key = ?`,
+    [familyId, key]
+  ).catch(() => [[]]);
   return row?.setting_value ?? fallback;
 }
 
-async function resolveDefaultUserId(pool, memberId) {
+async function resolveDefaultUserId(pool, familyId, memberId) {
   if (memberId) return memberId;
-  const [[admin]] = await pool.query(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1 ORDER BY created_at ASC LIMIT 1`);
+  const [[admin]] = await pool.query(
+    `SELECT id FROM users WHERE family_id = ? AND role = 'admin' AND is_active = 1 ORDER BY created_at ASC LIMIT 1`,
+    [familyId]
+  );
   if (admin) return admin.id;
-  const [[anyUser]] = await pool.query(`SELECT id FROM users WHERE is_active = 1 LIMIT 1`);
+  const [[anyUser]] = await pool.query(
+    `SELECT id FROM users WHERE family_id = ? AND is_active = 1 AND role != 'tablet' LIMIT 1`,
+    [familyId]
+  );
   return anyUser?.id || null;
 }
 
-async function askGeminiFallback(pool, text, senderName) {
-  const apiKey = (await getSetting(pool, 'gemini_api_key', '')) || process.env.GEMINI_API_KEY || '';
+async function askGeminiFallback(pool, familyId, text, senderName) {
+  const apiKey = (await getSetting(pool, familyId, 'gemini_api_key', '')) || process.env.GEMINI_API_KEY || '';
   if (!apiKey) return null;
 
   try {
-    const familyName = await getSetting(pool, 'family_name', 'Nossa Família');
+    const familyName = await getSetting(pool, familyId, 'family_name', 'Nossa Família');
     const today = todayStr();
     const month = today.slice(0, 7);
 
-    const [tasks] = await pool.query(`SELECT title, due_date FROM tasks WHERE status != 'done' LIMIT 8`).catch(() => [[]]);
-    const [shop] = await pool.query(`SELECT name FROM shopping_items WHERE is_checked = 0 LIMIT 10`).catch(() => [[]]);
+    const [tasks] = await pool.query(`SELECT title, due_date FROM tasks WHERE family_id = ? AND status != 'done' LIMIT 8`, [familyId]).catch(() => [[]]);
+    const [shop] = await pool.query(`SELECT name FROM shopping_items WHERE family_id = ? AND is_checked = 0 LIMIT 10`, [familyId]).catch(() => [[]]);
     const [bills] = await pool.query(
-      `SELECT title, amount, due_date FROM transactions WHERE type='expense' AND status='pending' AND DATE_FORMAT(due_date,'%Y-%m')=? LIMIT 8`,
-      [month]
+      `SELECT title, amount, due_date FROM transactions WHERE family_id = ? AND type='expense' AND status='pending' AND DATE_FORMAT(due_date,'%Y-%m')=? LIMIT 8`,
+      [familyId, month]
     ).catch(() => [[]]);
 
     const systemPrompt = `Você é o Assistente Familiar CasaPlan da "${familyName}", respondendo no WhatsApp para ${senderName || 'um membro da família'}.
@@ -101,10 +110,10 @@ Responda de forma simpática, curta (estilo WhatsApp, use emojis com moderação
  * Processa uma mensagem recebida do WhatsApp (ou do Simulador),
  * executa ações reais no banco MySQL e retorna a resposta formatada.
  */
-export async function processWhatsAppMessage({ pool, text, memberId = null, senderName = 'Família', phone = 'simulador', computeSplits }) {
+export async function processWhatsAppMessage({ pool, familyId = 'fam-default', text, memberId = null, senderName = 'Família', phone = 'simulador', computeSplits }) {
   const cleanText = String(text || '').trim();
   const norm = normalize(cleanText);
-  const effectiveUserId = await resolveDefaultUserId(pool, memberId);
+  const effectiveUserId = await resolveDefaultUserId(pool, familyId, memberId);
   const today = todayStr();
   const month = today.slice(0, 7);
 
@@ -113,7 +122,7 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
 
   // 1. AJUDA / MENU / SAUDAÇÃO
   if (/^(oi|ola|bom dia|boa tarde|boa noite|menu|ajuda|comandos|help|\?)$/.test(norm)) {
-    const familyName = await getSetting(pool, 'family_name', 'Nossa Família');
+    const familyName = await getSetting(pool, familyId, 'family_name', 'Nossa Família');
     reply = [
       `🏠 *Olá, ${senderName}! Sou o Assistente CasaPlan (${familyName}).*`,
       '',
@@ -135,13 +144,14 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
   // 2. RESUMO DO DIA
   else if (norm === 'resumo' || norm === 'hoje' || norm.includes('resumo do dia')) {
     const [bills] = await pool.query(
-      `SELECT title, amount, due_date FROM transactions WHERE status='pending' AND due_date <= DATE_ADD(CURDATE(), INTERVAL 3 DAY) ORDER BY due_date ASC LIMIT 6`
+      `SELECT title, amount, due_date FROM transactions WHERE family_id = ? AND status='pending' AND due_date <= DATE_ADD(CURDATE(), INTERVAL 3 DAY) ORDER BY due_date ASC LIMIT 6`,
+      [familyId]
     );
-    const [tasks] = await pool.query(`SELECT title FROM tasks WHERE status != 'done' ORDER BY due_date ASC LIMIT 6`);
-    const [events] = await pool.query(`SELECT title, start_at FROM calendar_events WHERE DATE(start_at) = ? ORDER BY start_at ASC`, [today]);
+    const [tasks] = await pool.query(`SELECT title FROM tasks WHERE family_id = ? AND status != 'done' ORDER BY due_date ASC LIMIT 6`, [familyId]);
+    const [events] = await pool.query(`SELECT title, start_at FROM calendar_events WHERE family_id = ? AND DATE(start_at) = ? ORDER BY start_at ASC`, [familyId, today]);
     const [backpack] = await pool.query(
-      `SELECT sc.subject, sc.bring_items, s.name AS student_name FROM school_schedule sc JOIN students s ON s.id = sc.student_id WHERE sc.day_of_week = ? AND sc.bring_items IS NOT NULL AND sc.bring_items != ''`,
-      [new Date().getDay()]
+      `SELECT sc.subject, sc.bring_items, s.name AS student_name FROM school_schedule sc JOIN students s ON s.id = sc.student_id WHERE s.family_id = ? AND sc.day_of_week = ? AND sc.bring_items IS NOT NULL AND sc.bring_items != ''`,
+      [familyId, new Date().getDay()]
     ).catch(() => [[]]);
 
     const lines = [`🏠 *Resumo de Hoje (${formatDateBR(today)})*`, ''];
@@ -161,8 +171,8 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
   // 3. SALDO / FINANÇAS DO MÊS
   else if (norm === 'saldo' || norm === 'financas' || norm.includes('quanto gastamos') || norm.includes('resumo financeiro')) {
     const [rows] = await pool.query(
-      `SELECT type, status, SUM(amount) AS total FROM transactions WHERE status != 'cancelled' AND (DATE_FORMAT(due_date,'%Y-%m')=? OR invoice_month=?) GROUP BY type, status`,
-      [month, month]
+      `SELECT type, status, SUM(amount) AS total FROM transactions WHERE family_id = ? AND status != 'cancelled' AND (DATE_FORMAT(due_date,'%Y-%m')=? OR invoice_month=?) GROUP BY type, status`,
+      [familyId, month, month]
     );
     const inc = rows.filter((r) => r.type === 'income').reduce((s, r) => s + Number(r.total), 0);
     const exp = rows.filter((r) => r.type === 'expense').reduce((s, r) => s + Number(r.total), 0);
@@ -180,8 +190,8 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
   // 4. CONTAS A PAGAR
   else if (norm === 'contas' || norm === 'vencimentos' || norm.includes('contas a pagar') || norm.includes('o que vence')) {
     const [bills] = await pool.query(
-      `SELECT title, amount, due_date FROM transactions WHERE type='expense' AND status='pending' AND (DATE_FORMAT(due_date,'%Y-%m')=? OR due_date < CURDATE()) ORDER BY due_date ASC LIMIT 12`,
-      [month]
+      `SELECT title, amount, due_date FROM transactions WHERE family_id = ? AND type='expense' AND status='pending' AND (DATE_FORMAT(due_date,'%Y-%m')=? OR due_date < CURDATE()) ORDER BY due_date ASC LIMIT 12`,
+      [familyId, month]
     );
     reply = bills.length
       ? `🧾 *Contas Pendentes (${bills.length}):*\n` + bills.map((b) => `• ${formatDateBR(b.due_date)} — ${b.title}: *${formatBRL(b.amount)}*`).join('\n')
@@ -191,7 +201,7 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
 
   // 5. CONSULTAR LISTA DE COMPRAS
   else if (norm === 'compras' || norm === 'lista' || norm === 'lista de compras' || norm.includes('o que falta comprar')) {
-    const [items] = await pool.query(`SELECT name, quantity FROM shopping_items WHERE is_checked = 0 ORDER BY category ASC, created_at DESC`);
+    const [items] = await pool.query(`SELECT name, quantity FROM shopping_items WHERE family_id = ? AND is_checked = 0 ORDER BY category ASC, created_at DESC`, [familyId]);
     reply = items.length
       ? `🛒 *Lista de Compras (${items.length} itens):*\n` + items.map((i) => `• ${i.name} (${i.quantity})`).join('\n')
       : '🛒 A lista de compras está vazia!';
@@ -207,8 +217,8 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
     const list = rawItems.split(/,|;|\se\s/i).map((s) => s.trim()).filter(Boolean);
     for (const item of list) {
       await pool.query(
-        `INSERT INTO shopping_items (id, name, quantity, category, added_by) VALUES (?, ?, '1 un', 'Mercado', ?)`,
-        [uuid(), item, effectiveUserId]
+        `INSERT INTO shopping_items (id, family_id, name, quantity, category, added_by) VALUES (?, ?, ?, '1 un', 'Mercado', ?)`,
+        [uuid(), familyId, item, effectiveUserId]
       );
     }
     reply = `🛒 Adicionado à Lista de Compras:\n${list.map((i) => `• ${i}`).join('\n')}`;
@@ -225,9 +235,9 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
       .trim() || 'Recebimento via WhatsApp';
 
     await pool.query(
-      `INSERT INTO transactions (id, title, type, amount, category_id, due_date, paid_date, status, payment_method, owner_id, paid_by_id, visibility, split_type)
-       VALUES (?, ?, 'income', ?, 'cat-inc-salario', ?, ?, 'paid', 'pix', ?, ?, 'family', 'none')`,
-      [uuid(), title, amt.value, today, today, effectiveUserId, effectiveUserId]
+      `INSERT INTO transactions (id, family_id, title, type, amount, category_id, due_date, paid_date, status, payment_method, owner_id, paid_by_id, visibility, split_type)
+       VALUES (?, ?, ?, 'income', ?, 'cat-inc-salario', ?, ?, 'paid', 'pix', ?, ?, 'family', 'none')`,
+      [uuid(), familyId, title, amt.value, today, today, effectiveUserId, effectiveUserId]
     );
     reply = `💰 Recebimento registrado!\n• *${title}*: ${formatBRL(amt.value)} (${formatDateBR(today)})`;
     action = 'add_income';
@@ -243,16 +253,16 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
       .replace(/\b(reais|no|na|de|do|da|em|r\$)\b/gi, '')
       .trim() || 'Despesa via WhatsApp';
 
-    const defaultSplit = await getSetting(pool, 'default_split_mode', 'proportional');
+    const defaultSplit = await getSetting(pool, familyId, 'default_split_mode', 'proportional');
     const txId = uuid();
     await pool.query(
-      `INSERT INTO transactions (id, title, type, amount, due_date, paid_date, status, payment_method, owner_id, paid_by_id, visibility, split_type)
-       VALUES (?, ?, 'expense', ?, ?, ?, ?, 'pix', ?, ?, 'family', ?)`,
-      [txId, title, amt.value, today, isPaid ? today : null, isPaid ? 'paid' : 'pending', effectiveUserId, isPaid ? effectiveUserId : null, defaultSplit]
+      `INSERT INTO transactions (id, family_id, title, type, amount, due_date, paid_date, status, payment_method, owner_id, paid_by_id, visibility, split_type)
+       VALUES (?, ?, ?, 'expense', ?, ?, ?, ?, 'pix', ?, ?, 'family', ?)`,
+      [txId, familyId, title, amt.value, today, isPaid ? today : null, isPaid ? 'paid' : 'pending', effectiveUserId, isPaid ? effectiveUserId : null, defaultSplit]
     );
 
     if (computeSplits && defaultSplit && defaultSplit !== 'none') {
-      const splits = await computeSplits(amt.value, defaultSplit, [], []);
+      const splits = await computeSplits(amt.value, defaultSplit, [], [], familyId);
       for (const s of splits) {
         await pool.query(
           `INSERT INTO transaction_splits (id, transaction_id, member_id, share_percentage, share_amount, is_settled)
@@ -270,9 +280,9 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
   else if (/^(tarefa|lembrar|afazer)\s+/i.test(norm)) {
     const title = cleanText.replace(/^(tarefa|lembrar de|lembrar|afazer)\s+/i, '').trim();
     await pool.query(
-      `INSERT INTO tasks (id, title, status, priority, category, assigned_to, created_by, visibility)
-       VALUES (?, ?, 'todo', 'medium', 'Casa', ?, ?, 'family')`,
-      [uuid(), title, effectiveUserId, effectiveUserId]
+      `INSERT INTO tasks (id, family_id, title, status, priority, category, assigned_to, created_by, visibility)
+       VALUES (?, ?, ?, 'todo', 'medium', 'Casa', ?, ?, 'family')`,
+      [uuid(), familyId, title, effectiveUserId, effectiveUserId]
     );
     reply = `✅ Tarefa adicionada à casa:\n• *${title}*`;
     action = 'add_task';
@@ -280,7 +290,7 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
 
   // 10. CONSULTAR TAREFAS
   else if (norm === 'tarefas' || norm.includes('quais tarefas') || norm.includes('tarefas pendentes')) {
-    const [tasks] = await pool.query(`SELECT title, due_date FROM tasks WHERE status != 'done' ORDER BY due_date ASC LIMIT 10`);
+    const [tasks] = await pool.query(`SELECT title, due_date FROM tasks WHERE family_id = ? AND status != 'done' ORDER BY due_date ASC LIMIT 10`, [familyId]);
     reply = tasks.length
       ? `✅ *Tarefas Pendentes (${tasks.length}):*\n` + tasks.map((t) => `• ${t.title}${t.due_date ? ` (${formatDateBR(t.due_date)})` : ''}`).join('\n')
       : '🎉 Nenhuma tarefa pendente!';
@@ -291,8 +301,8 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
   else if (/^(recado|mural|aviso)\s+/i.test(norm)) {
     const content = cleanText.replace(/^(recado|mural|aviso)\s+/i, '').trim();
     await pool.query(
-      `INSERT INTO family_notes (id, content, color, author_id) VALUES (?, ?, '#fef08a', ?)`,
-      [uuid(), content, effectiveUserId]
+      `INSERT INTO family_notes (id, family_id, content, color, author_id) VALUES (?, ?, ?, '#fef08a', ?)`,
+      [uuid(), familyId, content, effectiveUserId]
     );
     reply = `📌 Recado fixado no Mural e no Painel do Tablet!\n"${content}"`;
     action = 'add_note';
@@ -301,11 +311,12 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
   // 12. ESCOLA / PROVAS / MOCHILA
   else if (norm.includes('escola') || norm.includes('prova') || norm.includes('mochila')) {
     const [assigns] = await pool.query(
-      `SELECT a.title, a.subject, a.due_date, s.name AS student_name FROM school_assignments a JOIN students s ON s.id = a.student_id WHERE a.status != 'done' ORDER BY a.due_date ASC LIMIT 6`
+      `SELECT a.title, a.subject, a.due_date, s.name AS student_name FROM school_assignments a JOIN students s ON s.id = a.student_id WHERE s.family_id = ? AND a.status != 'done' ORDER BY a.due_date ASC LIMIT 6`,
+      [familyId]
     ).catch(() => [[]]);
     const [backpack] = await pool.query(
-      `SELECT sc.subject, sc.bring_items, s.name AS student_name FROM school_schedule sc JOIN students s ON s.id = sc.student_id WHERE sc.day_of_week = ?`,
-      [new Date().getDay()]
+      `SELECT sc.subject, sc.bring_items, s.name AS student_name FROM school_schedule sc JOIN students s ON s.id = sc.student_id WHERE s.family_id = ? AND sc.day_of_week = ?`,
+      [familyId, new Date().getDay()]
     ).catch(() => [[]]);
 
     const lines = ['🎓 *Gestão Escolar:*'];
@@ -323,7 +334,7 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
 
   // 13. CARDÁPIO DE HOJE
   else if (norm.includes('cardapio') || norm.includes('almoco') || norm.includes('jantar') || norm.includes('comida')) {
-    const [meals] = await pool.query(`SELECT meal_type, title FROM meal_plans WHERE day_of_week = ?`, [new Date().getDay()]);
+    const [meals] = await pool.query(`SELECT meal_type, title FROM meal_plans WHERE family_id = ? AND day_of_week = ?`, [familyId, new Date().getDay()]);
     const lunch = meals.find((m) => m.meal_type === 'lunch');
     const dinner = meals.find((m) => m.meal_type === 'dinner');
     reply = lunch || dinner
@@ -336,9 +347,9 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
   else if (/^(agendar|compromisso|evento)\s+/i.test(norm)) {
     const title = cleanText.replace(/^(agendar|compromisso|evento)\s+/i, '').trim();
     await pool.query(
-      `INSERT INTO calendar_events (id, title, start_at, end_at, all_day, category, color, owner_id, visibility)
-       VALUES (?, ?, ?, ?, 1, 'Família', '#0f766e', ?, 'family')`,
-      [uuid(), title, `${today} 09:00:00`, `${today} 10:00:00`, effectiveUserId]
+      `INSERT INTO calendar_events (id, family_id, title, start_at, end_at, all_day, category, color, owner_id, visibility)
+       VALUES (?, ?, ?, ?, ?, 1, 'Família', '#0f766e', ?, 'family')`,
+      [uuid(), familyId, title, `${today} 09:00:00`, `${today} 10:00:00`, effectiveUserId]
     );
     reply = `📅 Compromisso agendado para hoje (${formatDateBR(today)}):\n• *${title}*`;
     action = 'add_event';
@@ -352,15 +363,15 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
     const readyDt = new Date(nowDt.getTime() + mins * 60000);
     const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:00`;
     await pool.query(
-      `INSERT INTO laundry_cycles (id, label, started_at, ready_at, status, started_by) VALUES (?, 'Roupas na Máquina', ?, ?, 'washing', ?)`,
-      [uuid(), fmt(nowDt), fmt(readyDt), effectiveUserId]
+      `INSERT INTO laundry_cycles (id, family_id, label, started_at, ready_at, status, started_by) VALUES (?, ?, 'Roupas na Máquina', ?, ?, 'washing', ?)`,
+      [uuid(), familyId, fmt(nowDt), fmt(readyDt), effectiveUserId]
     );
     reply = `🧺 Combinado! Timer da máquina iniciado para *${mins} minutos*.\nVou avisar aqui às *${String(readyDt.getHours()).padStart(2, '0')}:${String(readyDt.getMinutes()).padStart(2, '0')}* para estender a roupa! ✨`;
     action = 'start_laundry';
   }
 
   else if (norm === 'estendi' || norm.includes('estendi a roupa') || norm.includes('roupa estendida')) {
-    await pool.query(`UPDATE laundry_cycles SET status = 'done' WHERE status != 'done'`);
+    await pool.query(`UPDATE laundry_cycles SET status = 'done' WHERE family_id = ? AND status != 'done'`, [familyId]);
     reply = `✨ Boa! Ciclo da roupa finalizado — menos uma coisa na cabeça!`;
     action = 'finish_laundry';
   }
@@ -384,12 +395,12 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
     const tomDow = tom.getDay();
     const tomDate = `${tom.getFullYear()}-${String(tom.getMonth() + 1).padStart(2, '0')}-${String(tom.getDate()).padStart(2, '0')}`;
     const [sched] = await pool.query(
-      `SELECT sc.subject, sc.bring_items, s.name AS student_name FROM school_schedule sc JOIN students s ON s.id = sc.student_id WHERE sc.day_of_week = ?`,
-      [tomDow]
+      `SELECT sc.subject, sc.bring_items, s.name AS student_name FROM school_schedule sc JOIN students s ON s.id = sc.student_id WHERE s.family_id = ? AND sc.day_of_week = ?`,
+      [familyId, tomDow]
     ).catch(() => [[]]);
     const [assigns] = await pool.query(
-      `SELECT a.title, a.subject, s.name AS student_name FROM school_assignments a JOIN students s ON s.id = a.student_id WHERE a.due_date = ? AND a.status != 'done'`,
-      [tomDate]
+      `SELECT a.title, a.subject, s.name AS student_name FROM school_assignments a JOIN students s ON s.id = a.student_id WHERE s.family_id = ? AND a.due_date = ? AND a.status != 'done'`,
+      [familyId, tomDate]
     ).catch(() => [[]]);
 
     const lines = [`🌙 *Preparar para AMANHÃ (${formatDateBR(tomDate)}):*`];
@@ -425,7 +436,7 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
     if (firstWord && !/^\d/.test(firstWord) && !knownMeds.includes(normalize(firstWord))) {
       patientName = firstWord.charAt(0).toUpperCase() + firstWord.slice(1);
     } else {
-      const [[vp]] = await pool.query(`SELECT name FROM vaccine_profiles ORDER BY birth_date DESC LIMIT 1`).catch(() => [[]]);
+      const [[vp]] = await pool.query(`SELECT name FROM vaccine_profiles WHERE family_id = ? ORDER BY birth_date DESC LIMIT 1`, [familyId]).catch(() => [[]]);
       patientName = vp?.name || 'Filha';
     }
 
@@ -441,9 +452,9 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
     }
 
     await pool.query(
-      `INSERT INTO fever_logs (id, patient_name, measured_at, temperature, medication_name, medication_dose, interval_hours, next_dose_at, notes, recorded_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [uuid(), patientName, fmt(nowDt), temperature, medName, medDose, medName ? intervalHours : null, nextDoseAt, `Via WhatsApp: ${cleanText}`, effectiveUserId]
+      `INSERT INTO fever_logs (id, family_id, patient_name, measured_at, temperature, medication_name, medication_dose, interval_hours, next_dose_at, notes, recorded_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [uuid(), familyId, patientName, fmt(nowDt), temperature, medName, medDose, medName ? intervalHours : null, nextDoseAt, `Via WhatsApp: ${cleanText}`, effectiveUserId]
     );
 
     const parts = [`🌡️ *Diário de Febre atualizado (${patientName}):*`];
@@ -456,11 +467,16 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
 
   // 19. CONSULTAR VACINAS ("vacinas", "carteira de vacina")
   else if (norm.includes('vacina') || norm.includes('carteira')) {
-    const [profiles] = await pool.query(`SELECT id, name, birth_date FROM vaccine_profiles ORDER BY birth_date DESC`).catch(() => [[]]);
+    const [profiles] = await pool.query(`SELECT id, name, birth_date FROM vaccine_profiles WHERE family_id = ? ORDER BY birth_date DESC`, [familyId]).catch(() => [[]]);
     if (!profiles.length) {
       reply = '💉 Nenhuma criança cadastrada na Carteira de Vacinação ainda. Cadastre em *Saúde → Vacinas* no CasaPlan.';
     } else {
-      const [doses] = await pool.query(`SELECT profile_id, vaccine_name, dose_label, applied_date, next_due_date FROM vaccine_doses ORDER BY applied_date DESC`).catch(() => [[]]);
+      const [doses] = await pool.query(
+        `SELECT d.profile_id, d.vaccine_name, d.dose_label, d.applied_date, d.next_due_date
+         FROM vaccine_doses d JOIN vaccine_profiles p ON p.id = d.profile_id
+         WHERE p.family_id = ? ORDER BY d.applied_date DESC`,
+        [familyId]
+      ).catch(() => [[]]);
       const lines = ['💉 *Carteira de Vacinação da Família:*', ''];
       for (const p of profiles) {
         const pDoses = doses.filter((d) => d.profile_id === p.id);
@@ -481,7 +497,7 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
 
   // 20. CONSULTAR FARMACINHA ("farmacinha", "remedios")
   else if (norm.includes('farmacinha') || norm === 'remedios' || norm.includes('validade remedio')) {
-    const [meds] = await pool.query(`SELECT name, form_type, expiry_date, is_low_stock FROM medicine_cabinet ORDER BY expiry_date ASC LIMIT 12`).catch(() => [[]]);
+    const [meds] = await pool.query(`SELECT name, form_type, expiry_date, is_low_stock FROM medicine_cabinet WHERE family_id = ? ORDER BY expiry_date ASC LIMIT 12`, [familyId]).catch(() => [[]]);
     if (!meds.length) {
       reply = '💊 A Farmacinha de Casa ainda não tem medicamentos cadastrados (acesse *Saúde → Crescimento & Farmacinha*).';
     } else {
@@ -504,10 +520,10 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
     const monDt = new Date(nowDt.getFullYear(), nowDt.getMonth(), nowDt.getDate() + diffToMon);
     const sunDt = new Date(monDt.getFullYear(), monDt.getMonth(), monDt.getDate() + 6);
     const fmtD = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const limit = Number((await getSetting(pool, 'weekly_spending_limit', '600')) || 600);
+    const limit = Number((await getSetting(pool, familyId, 'weekly_spending_limit', '600')) || 600);
     const [[row]] = await pool.query(
-      `SELECT COALESCE(SUM(amount), 0) AS spent FROM transactions WHERE type = 'expense' AND is_recurring = 0 AND status != 'cancelled' AND due_date BETWEEN ? AND ?`,
-      [fmtD(monDt), fmtD(sunDt)]
+      `SELECT COALESCE(SUM(amount), 0) AS spent FROM transactions WHERE family_id = ? AND type = 'expense' AND is_recurring = 0 AND status != 'cancelled' AND due_date BETWEEN ? AND ?`,
+      [familyId, fmtD(monDt), fmtD(sunDt)]
     );
     const spent = Number(row?.spent || 0);
     const rem = limit - spent;
@@ -519,7 +535,7 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
 
   // 22. FALLBACK COM GEMINI AI (SE CONFIGURADA) OU ORIENTAÇÃO AMIGÁVEL
   else {
-    const aiReply = await askGeminiFallback(pool, cleanText, senderName);
+    const aiReply = await askGeminiFallback(pool, familyId, cleanText, senderName);
     if (aiReply) {
       reply = aiReply;
       action = 'gemini_ai';
@@ -531,8 +547,8 @@ export async function processWhatsAppMessage({ pool, text, memberId = null, send
 
   // Registra log no banco
   await pool.query(
-    `INSERT INTO whatsapp_logs (id, phone, sender_name, incoming_text, reply_text, action_taken) VALUES (?, ?, ?, ?, ?, ?)`,
-    [uuid(), phone, senderName, cleanText, reply, action]
+    `INSERT INTO whatsapp_logs (id, family_id, phone, sender_name, incoming_text, reply_text, action_taken) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [uuid(), familyId, phone, senderName, cleanText, reply, action]
   ).catch(() => {});
 
   return { reply, action };

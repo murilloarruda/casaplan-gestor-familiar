@@ -150,3 +150,16 @@ Schema consolidado mantido em [supabase/schema.sql](../supabase/schema.sql).
 | `families` | Registro das famílias independentes hospedadas no mesmo servidor (`id`, `name`, `created_at`), com backfill automático em `'fam-default'` para instalações existentes. |
 | `family_id` (coluna + índice) | Adicionada com default `'fam-default'` em `users`, `tablet_pairing_codes`, `transactions`, `credit_cards`, `tasks`, `calendar_events`, `shopping_items`, `member_routines`, `vaccine_profiles` e tabelas `openfinance_*`, carregada no JWT (`req.familyId`) para isolar múltiplas famílias no mesmo servidor. |
 | `transactions` + `transaction_splits` | Motor de equilíbrio familiar em `/api/finance/summary` e `/api/splits/settle-month`: separa despesas coletivas vs. individuais, calcula sobra livre por membro e compensação líquida Pix somente sobre despesas rateadas já pagas e não quitadas (`is_settled = 0`). |
+
+---
+
+## Isolamento Multi-Família Completo & Segurança SaaS (Migração `20261216053500`)
+
+Todas as tabelas de dados do domínio familiar agora possuem isolamento estrito por `family_id` (além de `JOIN` pelo registro-pai nas tabelas filhas):
+
+* **`family_settings`**: chave primária composta `(family_id, setting_key)` garantindo isolamento completo de nome da família, cidade/coordenadas de clima, limite semanal, PIN parental, tokens `.ics` e `whatsapp_webhook_token`.
+* **`categories` & `category_budgets`**: `categories.family_id` é `NULL` para categorias padrão globais do sistema e preenchido com `family_id` para categorias customizadas; `category_budgets` usa `UNIQUE (family_id, category_id)`.
+* **Tabelas operacionais com `family_id`**: `projects`, `meal_plans` (`UNIQUE (family_id, day_of_week, meal_type)`), `family_notes`, `useful_contacts`, `savings_goals`, `vault_documents`, `maintenance_items`, `health_records`, `family_rewards`, `students`, `emergency_profiles` (agora com `doctor_name VARCHAR(120)`), `special_dates`, `wishlist_items`, `trips`, `bank_accounts`, `recipes`, `family_polls`, `whatsapp_contacts` (`UNIQUE (family_id, phone)`), `whatsapp_logs`, `fever_logs`, `laundry_cycles`, `child_growth_logs`, `medicine_cabinet`, `health_reimbursements`, `annual_provisions` e `pantry_staples` (`UNIQUE (family_id, name)`).
+* **`openfinance_credentials.client_secret`**: ampliada para `TEXT NOT NULL` para armazenar segredos criptografados em repouso com **AES-256-GCM** (`enc:v1:...`).
+* **Proteção Server-Side no Tablet (`X-Pin-Token`)**: `POST /api/auth/verify-pin` emite um JWT de curta duração (10 min) validado pelo middleware `requireSensitiveAccess` em todas as rotas financeiras, patrimoniais, Open Finance e Cofre quando a sessão é `role = 'tablet'`.
+* **Backup & Restore Isolados**: `/api/admin/backup`, `/api/admin/auto-backups` (`backups/<family_id>/`) e `/api/admin/restore` operam estritamente dentro do `req.familyId` do administrador autenticado, com whitelist real via `SHOW COLUMNS` contra SQL Injection.

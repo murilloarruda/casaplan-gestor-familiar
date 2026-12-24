@@ -161,3 +161,23 @@
     - **Card `Rotinas & Hábitos de Hoje` no Painel Cockpit (`TodayRoutinesCard`)**: exibe os horários do dia direto na tela inicial com filtro rápido por membro (`Todos` ou cada pessoa), barra de progresso, sequência (`🔥 Xd`) e check em 1 toque no Tablet ou Celular.
     - **WhatsApp Proativo turbinado (`server.js`)**: o **Bom Dia Automático** agora inclui as **Rotinas de hoje** com horários por membro, e os **Alertas Diários (09:00)** avisam automaticamente quando qualquer Grupo Principal ou subcategoria atingir **≥ 80% (🟡)** ou **≥ 100% (🔴)** do limite mensal.
     - **Multi-Família ativa (`/login` → `Criar Família`)**: tabela `families` + `family_id` no JWT (`req.familyId`) permitindo criar múltiplas famílias isoladas no mesmo servidor (mantendo 100% de compatibilidade com a família atual `'fam-default'`).
+
+### 16. Qualidade SaaS, Segurança, Acessibilidade WCAG 2.2 AA & Modos de Exibição do Tablet
+- **Isolamento Multi-Tenant & Segurança (Degrau 1)**:
+  - Isolamento 100% por `family_id` em todas as rotas REST, busca global, bots WhatsApp, agendador proativo e backups automáticos.
+  - Validação server-side do PIN Parental (`X-Pin-Token`) impedindo bypass direto na API em sessões `role = 'tablet'`.
+  - Criptografia **AES-256-GCM** em repouso para `openfinance_credentials.client_secret`, webhook WhatsApp autenticado por token por família, upload endurecido contra HTML/SVG/JS + `Content-Security-Policy: sandbox` em `/uploads`.
+  - Geocodificação automática de cidade via Open-Meteo ao salvar `weather_city`, datas 100% em fuso local (`getLocalTodayISO`) e sincronização completa de perfil de saúde com Cartão S.O.S.
+- **CRUD Completo, Formulários BRL & Performance (Degrau 2)**:
+  - Edição completa (`PUT`) em **Agenda** (`/calendario`) e **Escola** (`/escola`: Crianças, Provas/Deveres, Grade com Domingo, Boletim e Materiais).
+  - `<CurrencyInput />` em pt-BR (`1.234,56`) com teclado decimal, validação em tempo real de rateio personalizado, diálogo de 3 opções ao excluir séries recorrentes/parceladas (*Só este mês* vs *Este e futuros*), confirmações destrutivas padronizadas e proteção contra fechamento acidental de modais com dados preenchidos.
+  - Relógio de 1 segundo isolado no `CockpitCluster` (zero re-render do Dashboard inteiro), `jspdf` carregado sob demanda (`dynamic import`) e eliminação de loops SQL `N+1`.
+- **Acessibilidade WCAG 2.2 AA & Responsividade (Degrau 3)**:
+  - Skip Link (`#main-content`), suporte a `prefers-reduced-motion`, suporte completo a teclado físico (`0–9`, `Backspace`, `Esc`) no `PinGuard`, marcadores `<Check />` em seletores de cor, grade adaptativa nas 6 abas de Finanças (`sm:grid-cols-3 xl:grid-cols-6`) e alvos táteis ampliados.
+- **Modos de Exibição Personalizáveis no Modo Tablet**:
+  - 3 layouts selecionáveis no cabeçalho do Modo Tablet: **Cockpit Lateral** (cockpit vertical dedicado fixo à esquerda + cards personalizáveis ocupando toda a direita), **Mural Foco** (mosaico amplo de parede) e **Clássico**.
+  - Modal **Modos de Exibição & Cards do Tablet** para ativar/desativar, reordenar (↑/↓) e escolher largura (**Normal** ou **Largo / 2 col**) dos 8 cards de informações (`Rotinas`, `Agenda`, `Tarefas`, `Escola`, `Cardápio`, `Pulso de Saúde`, `Mural de Recados` e `Rotina Guiada`), salvo por dispositivo.
+- **Redesign Visual & UX do Hub Financeiro (`/financas`)**:
+  - **Hero Executivo ("Termômetro do Mês")**: unifica seletor de lente familiar (*Família / Só da Casa / por membro*), status clicável de acerto Pix, saldo livre em destaque com `% comprometido`, 3 indicadores compactos e **barra proporcional segmentada** (*Casa · Individual · Livre*).
+  - **Navegação 4 + 2**: 4 abas diárias principais (`Contas`, `Proventos`, `Cartões`, `Divisão & Acerto`) separadas dos 2 atalhos de gestão (`Categorias & Tetos` e `Open Finance`), com botões de ação rápida (`+ Novo Gasto` e `Provento`) fixos no cabeçalho.
+  - **Layout em 2 Colunas com Agrupamento Temporal (`FinancePage`)**: coluna esquerda separa automaticamente **Atrasadas & Vence Hoje**, **Faturas de Cartão Agrupadas**, **Próximos Vencimentos** e **Já Pagas no Mês** (recolhível); coluna direita fixa exibe **Para onde foi o dinheiro (Top 5 categorias clicáveis com progresso de teto)** e **Ritmo de Pagamento** (ou **Participação na Renda** em *Proventos*).

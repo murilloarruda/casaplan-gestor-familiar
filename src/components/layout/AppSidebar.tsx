@@ -335,13 +335,13 @@ export const AppSidebar = () => {
     staleTime: 60_000,
   });
   const { data: tasksData } = useQuery({
-    queryKey: ['tasks-dashboard'],
-    queryFn: () => api.get<{ tasks: any[] }>('/api/tasks'),
+    queryKey: ['tasks-sidebar-badge'],
+    queryFn: () => api.get<{ tasks: any[] }>('/api/tasks?status=open'),
     staleTime: 60_000,
   });
 
   const pendingShop = (shopData?.items || []).filter((i) => !i.is_checked).length;
-  const pendingTasks = (tasksData?.tasks || []).filter((t) => t.status !== 'done').length;
+  const pendingTasks = (tasksData?.tasks || []).length;
 
   const getBadgeText = (path: string): string | null => {
     if (path === '/casa' && pendingShop > 0) return String(pendingShop);

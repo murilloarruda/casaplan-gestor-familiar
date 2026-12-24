@@ -1,5 +1,6 @@
 // Cliente HTTP centralizado da API CasaPlan
 const TOKEN_KEY = 'casaplan_token';
+const PIN_TOKEN_KEY = 'casaplan_pin_token';
 const OFFLINE_CACHE_PREFIXES = [
   '/api/shopping',
   '/api/pantry/staples',
@@ -44,8 +45,33 @@ export function setAuthToken(token: string) {
   localStorage.setItem(TOKEN_KEY, token);
 }
 
+export function getPinToken(): string | null {
+  try {
+    return sessionStorage.getItem(PIN_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setPinToken(token: string) {
+  try {
+    sessionStorage.setItem(PIN_TOKEN_KEY, token);
+  } catch {
+    // ignore
+  }
+}
+
+export function clearPinToken() {
+  try {
+    sessionStorage.removeItem(PIN_TOKEN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function clearAuthToken() {
   localStorage.removeItem(TOKEN_KEY);
+  clearPinToken();
 }
 
 export async function apiRequest<T = any>(
@@ -53,6 +79,7 @@ export async function apiRequest<T = any>(
   options: RequestInit = {}
 ): Promise<T> {
   const token = getAuthToken();
+  const pinToken = getPinToken();
   const headers: Record<string, string> = {
     ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
     ...(options.headers as Record<string, string> || {}),
@@ -60,6 +87,9 @@ export async function apiRequest<T = any>(
 
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
+  }
+  if (pinToken) {
+    headers['X-Pin-Token'] = pinToken;
   }
 
   let res: Response;
@@ -87,6 +117,10 @@ export async function apiRequest<T = any>(
   if (contentType.includes('application/json')) {
     const data = await res.json();
     if (!res.ok) {
+      if (res.status === 403 && data?.code === 'PIN_REQUIRED') {
+        clearPinToken();
+        window.dispatchEvent(new Event('casaplan-pin-required'));
+      }
       throw new Error(data.error || `Erro ${res.status} na requisição.`);
     }
     if (isCacheableGet(path, options.method)) {

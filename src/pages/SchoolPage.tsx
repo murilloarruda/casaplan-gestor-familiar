@@ -14,9 +14,11 @@ import {
   ShoppingCart,
   ExternalLink,
   Phone,
+  Pencil,
+  Check,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { formatDateBR } from '@/lib/format';
+import { formatDateBR, formatPhoneBRMask, getLocalTodayISO } from '@/lib/format';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
 import { useConfirm } from '@/components/ConfirmDialog';
@@ -31,6 +33,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 const WEEKDAYS = [
+  { value: 0, label: 'Domingo' },
   { value: 1, label: 'Segunda' },
   { value: 2, label: 'Terça' },
   { value: 3, label: 'Quarta' },
@@ -47,23 +50,27 @@ export default function SchoolPage() {
   const confirmDialog = useConfirm();
   const [selectedStudentId, setSelectedStudentId] = useState<string>('all');
 
-  // Modais
+  // Modais e estados de edição
   const [studentOpen, setStudentOpen] = useState(false);
+  const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
   const [studentForm, setStudentForm] = useState({
     name: '', school_name: '', grade_level: '', shift: 'morning', teacher_name: '', school_phone: '', portal_url: '', color: '#7c3aed',
   });
 
   const [assignOpen, setAssignOpen] = useState(false);
+  const [editingAssignId, setEditingAssignId] = useState<string | null>(null);
   const [assignForm, setAssignForm] = useState({
-    student_id: '', subject: 'Matemática', title: '', assignment_type: 'exam', due_date: new Date().toISOString().slice(0, 10), notes: '',
+    student_id: '', subject: 'Matemática', title: '', assignment_type: 'exam', due_date: getLocalTodayISO(), notes: '',
   });
 
   const [schedOpen, setSchedOpen] = useState(false);
+  const [editingSchedId, setEditingSchedId] = useState<string | null>(null);
   const [schedForm, setSchedForm] = useState({
     student_id: '', day_of_week: '1', start_time: '07:30', end_time: '12:00', subject: '', activity_type: 'class', bring_items: '', location: '',
   });
 
   const [gradeOpen, setGradeOpen] = useState(false);
+  const [editingGradeId, setEditingGradeId] = useState<string | null>(null);
   const [gradeForm, setGradeForm] = useState({
     student_id: '', subject: 'Matemática', term: '1º Bimestre', score: '', max_score: '10', notes: '',
   });
@@ -126,14 +133,19 @@ export default function SchoolPage() {
   }, [gradesBySubject]);
 
   // Mutations
-  const createStudentMutation = useMutation({
-    mutationFn: () => api.post('/api/school/students', studentForm),
+  const saveStudentMutation = useMutation({
+    mutationFn: () =>
+      editingStudentId
+        ? api.put(`/api/school/students/${editingStudentId}`, studentForm)
+        : api.post('/api/school/students', studentForm),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['school-students'] });
-      toast.success('Criança cadastrada!');
+      toast.success(editingStudentId ? 'Perfil escolar atualizado!' : 'Criança cadastrada!');
       setStudentOpen(false);
+      setEditingStudentId(null);
       setStudentForm({ name: '', school_name: '', grade_level: '', shift: 'morning', teacher_name: '', school_phone: '', portal_url: '', color: STUDENT_COLORS[(students.length + 1) % STUDENT_COLORS.length] });
     },
+    onError: (err: any) => toast.error(err.message),
   });
 
   const deleteStudentMutation = useMutation({
@@ -145,14 +157,20 @@ export default function SchoolPage() {
     },
   });
 
-  const createAssignMutation = useMutation({
-    mutationFn: () => api.post('/api/school/assignments', { ...assignForm, student_id: assignForm.student_id || activeStudentIdForForms }),
+  const saveAssignMutation = useMutation({
+    mutationFn: () => {
+      const payload = { ...assignForm, student_id: assignForm.student_id || activeStudentIdForForms };
+      return editingAssignId
+        ? api.put(`/api/school/assignments/${editingAssignId}`, payload)
+        : api.post('/api/school/assignments', payload);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['school-assignments'] });
       queryClient.invalidateQueries({ queryKey: ['calendar-unified'] });
       queryClient.invalidateQueries({ queryKey: ['wallboard'] });
-      toast.success('Adicionado à agenda escolar e ao Calendário!');
+      toast.success(editingAssignId ? 'Atividade atualizada!' : 'Adicionado à agenda escolar e ao Calendário!');
       setAssignOpen(false);
+      setEditingAssignId(null);
       setAssignForm({ ...assignForm, title: '', notes: '' });
     },
     onError: (err: any) => toast.error(err.message),
@@ -174,12 +192,22 @@ export default function SchoolPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['school-assignments'] }),
   });
 
-  const createSchedMutation = useMutation({
-    mutationFn: () => api.post('/api/school/schedule', { ...schedForm, student_id: schedForm.student_id || activeStudentIdForForms }),
+  const saveSchedMutation = useMutation({
+    mutationFn: () => {
+      if (schedForm.end_time && schedForm.end_time < schedForm.start_time) {
+        return Promise.reject(new Error('O horário de fim não pode ser anterior ao início.'));
+      }
+      const payload = { ...schedForm, student_id: schedForm.student_id || activeStudentIdForForms };
+      return editingSchedId
+        ? api.put(`/api/school/schedule/${editingSchedId}`, payload)
+        : api.post('/api/school/schedule', payload);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['school-schedule'] });
-      toast.success('Horário salvo na grade!');
+      queryClient.invalidateQueries({ queryKey: ['backpack-today'] });
+      toast.success(editingSchedId ? 'Horário atualizado!' : 'Horário salvo na grade!');
       setSchedOpen(false);
+      setEditingSchedId(null);
       setSchedForm({ ...schedForm, subject: '', bring_items: '', location: '' });
     },
     onError: (err: any) => toast.error(err.message),
@@ -187,15 +215,29 @@ export default function SchoolPage() {
 
   const deleteSchedMutation = useMutation({
     mutationFn: (id: string) => api.delete(`/api/school/schedule/${id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['school-schedule'] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['school-schedule'] });
+      queryClient.invalidateQueries({ queryKey: ['backpack-today'] });
+    },
   });
 
-  const createGradeMutation = useMutation({
-    mutationFn: () => api.post('/api/school/grades', { ...gradeForm, student_id: gradeForm.student_id || activeStudentIdForForms }),
+  const saveGradeMutation = useMutation({
+    mutationFn: () => {
+      const scoreNum = Number(String(gradeForm.score).replace(',', '.'));
+      const maxNum = Number(String(gradeForm.max_score || '10').replace(',', '.'));
+      if (!Number.isFinite(scoreNum) || !Number.isFinite(maxNum) || maxNum <= 0 || scoreNum < 0 || scoreNum > maxNum) {
+        return Promise.reject(new Error(`Informe uma nota válida entre 0 e ${maxNum || 10}.`));
+      }
+      const payload = { ...gradeForm, student_id: gradeForm.student_id || activeStudentIdForForms };
+      return editingGradeId
+        ? api.put(`/api/school/grades/${editingGradeId}`, payload)
+        : api.post('/api/school/grades', payload);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['school-grades'] });
-      toast.success('Nota lançada no boletim!');
+      toast.success(editingGradeId ? 'Nota atualizada!' : 'Nota lançada no boletim!');
       setGradeOpen(false);
+      setEditingGradeId(null);
       setGradeForm({ ...gradeForm, score: '', notes: '' });
     },
     onError: (err: any) => toast.error(err.message),
@@ -241,7 +283,15 @@ export default function SchoolPage() {
         title="Gestão Escolar"
         subtitle="Provas, deveres de casa, grade horária, o que levar na mochila, boletim de notas e materiais"
         actions={
-          <Button size="sm" onClick={() => setStudentOpen(true)} className="bg-violet-600 hover:bg-violet-700 text-white gap-1.5">
+          <Button
+            size="sm"
+            onClick={() => {
+              setEditingStudentId(null);
+              setStudentForm({ name: '', school_name: '', grade_level: '', shift: 'morning', teacher_name: '', school_phone: '', portal_url: '', color: STUDENT_COLORS[students.length % STUDENT_COLORS.length] });
+              setStudentOpen(true);
+            }}
+            className="bg-violet-600 hover:bg-violet-700 text-white gap-1.5"
+          >
             <Plus className="w-4 h-4" /> Cadastrar Criança
           </Button>
         }
@@ -280,8 +330,16 @@ export default function SchoolPage() {
                 return (
                   <div
                     key={st.id}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedStudentId(st.id)}
-                    className={`cursor-pointer px-4 py-2.5 rounded-xl border flex items-center gap-3 transition-all ${
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedStudentId(st.id);
+                      }
+                    }}
+                    className={`cursor-pointer px-4 py-2.5 rounded-xl border flex items-center gap-3 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                       active ? 'ring-2 ring-violet-600 bg-violet-600/10 border-violet-600' : 'bg-card hover:bg-muted/50'
                     }`}
                   >
@@ -294,20 +352,45 @@ export default function SchoolPage() {
                     </div>
                     <div className="flex items-center gap-1 ml-2">
                       {st.school_phone && (
-                        <a href={`tel:${String(st.school_phone).replace(/\D/g, '')}`} onClick={(e) => e.stopPropagation()} className="p-1 text-muted-foreground hover:text-foreground" title="Ligar para escola">
+                        <a href={`tel:${String(st.school_phone).replace(/\D/g, '')}`} onClick={(e) => e.stopPropagation()} className="p-1 text-muted-foreground hover:text-foreground" title="Ligar para escola" aria-label={`Ligar para escola de ${st.name}`}>
                           <Phone className="w-3.5 h-3.5" />
                         </a>
                       )}
                       {st.portal_url && (
-                        <a href={st.portal_url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="p-1 text-muted-foreground hover:text-foreground" title="Abrir portal escolar">
+                        <a href={st.portal_url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="p-1 text-muted-foreground hover:text-foreground" title="Abrir portal escolar" aria-label={`Abrir portal escolar de ${st.name}`}>
                           <ExternalLink className="w-3.5 h-3.5" />
                         </a>
                       )}
                       <button
                         type="button"
+                        aria-label={`Editar perfil escolar de ${st.name}`}
+                        title="Editar perfil"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingStudentId(st.id);
+                          setStudentForm({
+                            name: st.name || '',
+                            school_name: st.school_name || '',
+                            grade_level: st.grade_level || '',
+                            shift: st.shift || 'morning',
+                            teacher_name: st.teacher_name || '',
+                            school_phone: st.school_phone || '',
+                            portal_url: st.portal_url || '',
+                            color: st.color || '#7c3aed',
+                          });
+                          setStudentOpen(true);
+                        }}
+                        className="p-1 text-muted-foreground hover:text-foreground"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remover perfil escolar de ${st.name}`}
+                        title="Remover perfil"
                         onClick={async (e) => {
                           e.stopPropagation();
-                          if (await confirmDialog({ title: `Remover perfil escolar de ${st.name}?`, confirmText: 'Remover' })) {
+                          if (await confirmDialog({ title: `Remover perfil escolar de ${st.name}?`, confirmText: 'Remover', destructive: true })) {
                             deleteStudentMutation.mutate(st.id);
                           }
                         }}
@@ -373,9 +456,37 @@ export default function SchoolPage() {
                               </p>
                             </div>
                           </div>
-                          <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive shrink-0" onClick={() => deleteAssignMutation.mutate(a.id)}>
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </Button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 shrink-0"
+                              aria-label={`Editar ${a.title}`}
+                              onClick={() => {
+                                setEditingAssignId(a.id);
+                                setAssignForm({
+                                  student_id: a.student_id,
+                                  subject: a.subject || 'Matemática',
+                                  title: a.title || '',
+                                  assignment_type: a.assignment_type || 'homework',
+                                  due_date: String(a.due_date || getLocalTodayISO()).slice(0, 10),
+                                  notes: a.notes || '',
+                                });
+                                setAssignOpen(true);
+                              }}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 text-destructive shrink-0"
+                              aria-label={`Excluir ${a.title}`}
+                              onClick={() => deleteAssignMutation.mutate(a.id)}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </Button>
+                          </div>
                         </div>
                       ))
                     )}
@@ -418,9 +529,37 @@ export default function SchoolPage() {
                                     <p className="text-sm font-semibold mt-0.5">{it.subject}</p>
                                     <p className="text-[11px] text-muted-foreground">{it.student_name}{it.location ? ` • ${it.location}` : ''}</p>
                                   </div>
-                                  <button type="button" onClick={() => deleteSchedMutation.mutate(it.id)} className="text-muted-foreground hover:text-destructive">
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      aria-label={`Editar aula ${it.subject}`}
+                                      onClick={() => {
+                                        setEditingSchedId(it.id);
+                                        setSchedForm({
+                                          student_id: it.student_id,
+                                          day_of_week: String(it.day_of_week),
+                                          start_time: String(it.start_time || '07:30').slice(0, 5),
+                                          end_time: it.end_time ? String(it.end_time).slice(0, 5) : '',
+                                          subject: it.subject || '',
+                                          activity_type: it.activity_type || 'class',
+                                          bring_items: it.bring_items || '',
+                                          location: it.location || '',
+                                        });
+                                        setSchedOpen(true);
+                                      }}
+                                      className="text-muted-foreground hover:text-foreground"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Excluir aula ${it.subject}`}
+                                      onClick={() => deleteSchedMutation.mutate(it.id)}
+                                      className="text-muted-foreground hover:text-destructive"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
                                 </div>
                                 {it.bring_items && (
                                   <p className="text-xs bg-amber-500/10 text-amber-800 dark:text-amber-300 px-2 py-1 rounded-md font-medium">
@@ -477,7 +616,31 @@ export default function SchoolPage() {
                               </div>
                               <div className="flex items-center gap-2">
                                 <span className="font-bold">{g.score} / {g.max_score}</span>
-                                <button type="button" onClick={() => deleteGradeMutation.mutate(g.id)} className="text-muted-foreground hover:text-destructive">
+                                <button
+                                  type="button"
+                                  aria-label={`Editar nota de ${g.subject}`}
+                                  onClick={() => {
+                                    setEditingGradeId(g.id);
+                                    setGradeForm({
+                                      student_id: g.student_id,
+                                      subject: g.subject || 'Matemática',
+                                      term: g.term || '1º Bimestre',
+                                      score: String(g.score),
+                                      max_score: String(g.max_score || 10),
+                                      notes: g.notes || '',
+                                    });
+                                    setGradeOpen(true);
+                                  }}
+                                  className="text-muted-foreground hover:text-foreground"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Excluir nota de ${g.subject}`}
+                                  onClick={() => deleteGradeMutation.mutate(g.id)}
+                                  className="text-muted-foreground hover:text-destructive"
+                                >
                                   <Trash2 className="w-3 h-3" />
                                 </button>
                               </div>
@@ -560,11 +723,17 @@ export default function SchoolPage() {
         )}
       </div>
 
-      {/* Modal Cadastrar Criança */}
-      <Dialog open={studentOpen} onOpenChange={setStudentOpen}>
+      {/* Modal Cadastrar / Editar Criança */}
+      <Dialog
+        open={studentOpen}
+        onOpenChange={(v) => {
+          setStudentOpen(v);
+          if (!v) setEditingStudentId(null);
+        }}
+      >
         <DialogContent>
-          <DialogHeader><DialogTitle>Cadastrar Perfil Escolar</DialogTitle></DialogHeader>
-          <form onSubmit={(e) => { e.preventDefault(); createStudentMutation.mutate(); }} className="space-y-4">
+          <DialogHeader><DialogTitle>{editingStudentId ? 'Editar Perfil Escolar' : 'Cadastrar Perfil Escolar'}</DialogTitle></DialogHeader>
+          <form onSubmit={(e) => { e.preventDefault(); saveStudentMutation.mutate(); }} className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label>Nome da Criança</Label>
@@ -599,7 +768,12 @@ export default function SchoolPage() {
               </div>
               <div className="space-y-1.5">
                 <Label>Telefone da Escola</Label>
-                <Input value={studentForm.school_phone} onChange={(e) => setStudentForm({ ...studentForm, school_phone: e.target.value })} />
+                <Input
+                  inputMode="tel"
+                  placeholder="(11) 3333-4444"
+                  value={studentForm.school_phone}
+                  onChange={(e) => setStudentForm({ ...studentForm, school_phone: formatPhoneBRMask(e.target.value) })}
+                />
               </div>
             </div>
             <div className="space-y-1.5">
@@ -609,7 +783,17 @@ export default function SchoolPage() {
             <div className="flex gap-2 items-center">
               <Label className="text-xs">Cor:</Label>
               {STUDENT_COLORS.map((c) => (
-                <button key={c} type="button" onClick={() => setStudentForm({ ...studentForm, color: c })} className={`w-6 h-6 rounded-full border-2 ${studentForm.color === c ? 'border-foreground scale-110' : 'border-transparent'}`} style={{ backgroundColor: c }} />
+                <button
+                  key={c}
+                  type="button"
+                  aria-label={`Cor ${c}`}
+                  aria-pressed={studentForm.color === c}
+                  onClick={() => setStudentForm({ ...studentForm, color: c })}
+                  className={`w-7 h-7 rounded-full border-2 flex items-center justify-center transition-transform ${studentForm.color === c ? 'border-foreground scale-110' : 'border-transparent'}`}
+                  style={{ backgroundColor: c }}
+                >
+                  {studentForm.color === c && <Check className="w-3.5 h-3.5 text-white drop-shadow" />}
+                </button>
               ))}
             </div>
             <DialogFooter>
@@ -621,10 +805,16 @@ export default function SchoolPage() {
       </Dialog>
 
       {/* Modal Prova / Dever */}
-      <Dialog open={assignOpen} onOpenChange={setAssignOpen}>
+      <Dialog
+        open={assignOpen}
+        onOpenChange={(v) => {
+          setAssignOpen(v);
+          if (!v) setEditingAssignId(null);
+        }}
+      >
         <DialogContent>
-          <DialogHeader><DialogTitle>Nova Prova, Trabalho ou Dever</DialogTitle></DialogHeader>
-          <form onSubmit={(e) => { e.preventDefault(); createAssignMutation.mutate(); }} className="space-y-4">
+          <DialogHeader><DialogTitle>{editingAssignId ? 'Editar Prova, Trabalho ou Dever' : 'Nova Prova, Trabalho ou Dever'}</DialogTitle></DialogHeader>
+          <form onSubmit={(e) => { e.preventDefault(); saveAssignMutation.mutate(); }} className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label>Criança</Label>
@@ -676,10 +866,16 @@ export default function SchoolPage() {
       </Dialog>
 
       {/* Modal Grade Horária */}
-      <Dialog open={schedOpen} onOpenChange={setSchedOpen}>
+      <Dialog
+        open={schedOpen}
+        onOpenChange={(v) => {
+          setSchedOpen(v);
+          if (!v) setEditingSchedId(null);
+        }}
+      >
         <DialogContent>
-          <DialogHeader><DialogTitle>Adicionar à Grade Semanal</DialogTitle></DialogHeader>
-          <form onSubmit={(e) => { e.preventDefault(); createSchedMutation.mutate(); }} className="space-y-4">
+          <DialogHeader><DialogTitle>{editingSchedId ? 'Editar Horário da Grade' : 'Adicionar à Grade Semanal'}</DialogTitle></DialogHeader>
+          <form onSubmit={(e) => { e.preventDefault(); saveSchedMutation.mutate(); }} className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label>Criança</Label>
@@ -733,10 +929,16 @@ export default function SchoolPage() {
       </Dialog>
 
       {/* Modal Nota */}
-      <Dialog open={gradeOpen} onOpenChange={setGradeOpen}>
+      <Dialog
+        open={gradeOpen}
+        onOpenChange={(v) => {
+          setGradeOpen(v);
+          if (!v) setEditingGradeId(null);
+        }}
+      >
         <DialogContent>
-          <DialogHeader><DialogTitle>Lançar Nota no Boletim</DialogTitle></DialogHeader>
-          <form onSubmit={(e) => { e.preventDefault(); createGradeMutation.mutate(); }} className="space-y-4">
+          <DialogHeader><DialogTitle>{editingGradeId ? 'Editar Nota no Boletim' : 'Lançar Nota no Boletim'}</DialogTitle></DialogHeader>
+          <form onSubmit={(e) => { e.preventDefault(); saveGradeMutation.mutate(); }} className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label>Criança</Label>

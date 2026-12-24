@@ -93,6 +93,13 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
 
   return (
     <div className="min-h-screen bg-background bg-ambient-mesh relative flex w-full">
+      {/* Skip Link WCAG 2.2 AA (A11Y-004) */}
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[10000] focus:px-4 focus:py-2.5 focus:rounded-xl focus:bg-teal-600 focus:text-white focus:font-bold focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-white"
+      >
+        Pular para o conteúdo principal
+      </a>
       {!isKioskMode && (
         <div className="print:hidden">
           <AppSidebar />
@@ -161,9 +168,11 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
         )}
 
         <main
+          id="main-content"
+          tabIndex={-1}
           key={location.pathname}
           className={cn(
-            'flex-1 animate-page-enter print:!pb-0 print:animate-none',
+            'flex-1 animate-page-enter print:!pb-0 print:animate-none focus:outline-none',
             isKioskMode ? 'pb-6' : 'pb-20 lg:pb-8'
           )}
         >

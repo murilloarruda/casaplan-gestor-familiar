@@ -13,6 +13,7 @@ import {
   CalendarCheck2,
   Unlink,
   Clock,
+  Pencil,
 } from 'lucide-react';
 import { api, CalendarEvent } from '@/lib/api';
 import { buildGoogleCalendarUrl, formatDateBR, formatMonthLabel, getCurrentMonth, shiftMonth } from '@/lib/format';
@@ -78,6 +79,7 @@ export default function CalendarPage() {
   const [showBills, setShowBills] = useState(true);
   const [showTasks, setShowTasks] = useState(true);
   const [open, setOpen] = useState(false);
+  const [editingEventId, setEditingEventId] = useState<string | null>(null);
 
   const [form, setForm] = useState({
     title: '',
@@ -135,9 +137,12 @@ export default function CalendarPage() {
     return map;
   }, [allItems]);
 
-  const createMutation = useMutation({
-    mutationFn: () =>
-      api.post('/api/calendar/events', {
+  const saveMutation = useMutation({
+    mutationFn: () => {
+      if (!form.all_day && form.endTime < form.startTime) {
+        return Promise.reject(new Error('O horário de término não pode ser anterior ao horário de início.'));
+      }
+      const payload = {
         title: form.title,
         description: form.description,
         location: form.location,
@@ -148,11 +153,21 @@ export default function CalendarPage() {
         color: form.color,
         visibility: form.visibility,
         sync_google: true,
-      }),
+      };
+      return editingEventId
+        ? api.put(`/api/calendar/events/${editingEventId}`, payload)
+        : api.post('/api/calendar/events', payload);
+    },
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ['calendar-unified'] });
-      toast.success(res.googleSynced ? 'Compromisso criado e sincronizado com o Google Calendar!' : 'Compromisso adicionado!');
+      queryClient.invalidateQueries({ queryKey: ['calendar-dashboard'] });
+      if (editingEventId) {
+        toast.success('Compromisso atualizado!');
+      } else {
+        toast.success(res.googleSynced ? 'Compromisso criado e sincronizado com o Google Calendar!' : 'Compromisso adicionado!');
+      }
       setOpen(false);
+      setEditingEventId(null);
       setForm({ ...form, title: '', description: '', location: '' });
     },
     onError: (err: any) => toast.error(err.message),
@@ -218,7 +233,38 @@ export default function CalendarPage() {
 
   const openNewOnDate = (isoDate: string) => {
     setSelectedDay(isoDate);
-    setForm((p) => ({ ...p, date: isoDate }));
+    setEditingEventId(null);
+    setForm({
+      title: '',
+      description: '',
+      location: '',
+      date: isoDate,
+      startTime: '09:00',
+      endTime: '10:00',
+      all_day: false,
+      category: 'Família',
+      color: '#0f766e',
+      visibility: 'family',
+    });
+    setOpen(true);
+  };
+
+  const openEditEvent = (item: CalendarEvent) => {
+    const cleanStart = String(item.start_at || '').replace('T', ' ');
+    const cleanEnd = String(item.end_at || '').replace('T', ' ');
+    setEditingEventId(item.id);
+    setForm({
+      title: item.title || '',
+      description: item.description || '',
+      location: item.location || '',
+      date: cleanStart.slice(0, 10) || selectedDay,
+      startTime: cleanStart.slice(11, 16) || '09:00',
+      endTime: cleanEnd.slice(11, 16) || '10:00',
+      all_day: Boolean(item.all_day),
+      category: item.category || 'Família',
+      color: item.color || '#0f766e',
+      visibility: item.visibility === 'private' ? 'private' : 'family',
+    });
     setOpen(true);
   };
 
@@ -237,10 +283,7 @@ export default function CalendarPage() {
         actions={
           <Button
             size="sm"
-            onClick={() => {
-              setForm((p) => ({ ...p, date: selectedDay }));
-              setOpen(true);
-            }}
+            onClick={() => openNewOnDate(selectedDay)}
             className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5"
           >
             <Plus className="w-4 h-4" /> Novo Compromisso
@@ -422,18 +465,32 @@ export default function CalendarPage() {
                         Google
                       </a>
                       {item.source === 'event' && (
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-8 w-8 text-destructive shrink-0"
-                          onClick={async () => {
-                            if (await confirmDialog({ title: `Remover "${item.title}"?`, confirmText: 'Excluir' })) {
-                              deleteMutation.mutate(item.id);
-                            }
-                          }}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </Button>
+                        <>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 shrink-0"
+                            aria-label={`Editar ${item.title}`}
+                            title="Editar compromisso"
+                            onClick={() => openEditEvent(item)}
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 text-destructive shrink-0"
+                            aria-label={`Excluir ${item.title}`}
+                            title="Excluir compromisso"
+                            onClick={async () => {
+                              if (await confirmDialog({ title: `Remover "${item.title}"?`, confirmText: 'Excluir', destructive: true })) {
+                                deleteMutation.mutate(item.id);
+                              }
+                            }}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </Button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -507,19 +564,34 @@ export default function CalendarPage() {
                           <div className="flex items-start justify-between gap-1.5">
                             <p className="text-xs font-bold leading-snug line-clamp-2">{item.title}</p>
                             {item.source === 'event' && (
-                              <button
-                                type="button"
-                                className="touch-compact text-muted-foreground hover:text-destructive shrink-0 p-0.5"
-                                onClick={async (e) => {
-                                  e.stopPropagation();
-                                  if (await confirmDialog({ title: `Remover "${item.title}"?`, confirmText: 'Excluir' })) {
-                                    deleteMutation.mutate(item.id);
-                                  }
-                                }}
-                                title="Excluir"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  className="touch-compact text-muted-foreground hover:text-foreground shrink-0 p-0.5"
+                                  aria-label={`Editar ${item.title}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEditEvent(item);
+                                  }}
+                                  title="Editar"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="touch-compact text-muted-foreground hover:text-destructive shrink-0 p-0.5"
+                                  aria-label={`Excluir ${item.title}`}
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    if (await confirmDialog({ title: `Remover "${item.title}"?`, confirmText: 'Excluir', destructive: true })) {
+                                      deleteMutation.mutate(item.id);
+                                    }
+                                  }}
+                                  title="Excluir"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             )}
                           </div>
                           <p className="text-[11px] text-muted-foreground">
@@ -620,18 +692,32 @@ export default function CalendarPage() {
                       </div>
 
                       {item.source === 'event' && (
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-destructive shrink-0"
-                          onClick={async () => {
-                            if (await confirmDialog({ title: `Remover "${item.title}"?`, confirmText: 'Excluir' })) {
-                              deleteMutation.mutate(item.id);
-                            }
-                          }}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </Button>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 shrink-0"
+                            aria-label={`Editar ${item.title}`}
+                            title="Editar compromisso"
+                            onClick={() => openEditEvent(item)}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-destructive shrink-0"
+                            aria-label={`Excluir ${item.title}`}
+                            title="Excluir compromisso"
+                            onClick={async () => {
+                              if (await confirmDialog({ title: `Remover "${item.title}"?`, confirmText: 'Excluir', destructive: true })) {
+                                deleteMutation.mutate(item.id);
+                              }
+                            }}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
                       )}
                     </div>
 
@@ -673,16 +759,22 @@ export default function CalendarPage() {
         )}
       </div>
 
-      {/* Modal Novo Compromisso */}
-      <Dialog open={open} onOpenChange={setOpen}>
+      {/* Modal Novo / Editar Compromisso */}
+      <Dialog
+        open={open}
+        onOpenChange={(v) => {
+          setOpen(v);
+          if (!v) setEditingEventId(null);
+        }}
+      >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Novo Compromisso</DialogTitle>
+            <DialogTitle>{editingEventId ? 'Editar Compromisso' : 'Novo Compromisso'}</DialogTitle>
           </DialogHeader>
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              createMutation.mutate();
+              saveMutation.mutate();
             }}
             className="space-y-4"
           >
@@ -700,11 +792,27 @@ export default function CalendarPage() {
                 <>
                   <div className="space-y-1.5">
                     <Label>Início</Label>
-                    <Input type="time" value={form.startTime} onChange={(e) => setForm({ ...form, startTime: e.target.value })} />
+                    <Input
+                      type="time"
+                      value={form.startTime}
+                      onChange={(e) => {
+                        const nextStart = e.target.value;
+                        setForm((prev) => ({
+                          ...prev,
+                          startTime: nextStart,
+                          endTime: prev.endTime < nextStart ? nextStart : prev.endTime,
+                        }));
+                      }}
+                    />
                   </div>
                   <div className="space-y-1.5">
                     <Label>Término</Label>
-                    <Input type="time" value={form.endTime} onChange={(e) => setForm({ ...form, endTime: e.target.value })} />
+                    <Input
+                      type="time"
+                      min={form.startTime}
+                      value={form.endTime}
+                      onChange={(e) => setForm({ ...form, endTime: e.target.value })}
+                    />
                   </div>
                 </>
               )}

@@ -228,3 +228,15 @@ input[type="number"],
     min-height: 44px;
   }
 }
+
+/* Acessibilidade WCAG 2.2: respeitar preferência de movimento reduzido (A11Y-004) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

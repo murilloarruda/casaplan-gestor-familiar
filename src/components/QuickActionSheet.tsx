@@ -16,6 +16,7 @@ import {
   StickyNote,
 } from 'lucide-react';
 import { api, Category, Member } from '@/lib/api';
+import { getLocalTodayISO } from '@/lib/format';
 import { useAuth } from '@/hooks/useAuth';
 import { useAppSidebar } from '@/contexts/SidebarContext';
 import { isPinCurrentlyUnlocked } from '@/components/PinGuard';
@@ -23,6 +24,7 @@ import { toast } from 'sonner';
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from '@/components/ui/drawer';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { CurrencyInput } from '@/components/ui/currency-input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
@@ -43,7 +45,7 @@ export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActio
   const { user } = useAuth();
   const { isKioskMode, isTabletDevice } = useAppSidebar();
   const queryClient = useQueryClient();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalTodayISO();
 
   const [pinUnlocked, setPinUnlocked] = useState(() => isPinCurrentlyUnlocked());
   useEffect(() => {
@@ -71,6 +73,7 @@ export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActio
   const [listening, setListening] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [photoSubject, setPhotoSubject] = useState('');
+  const [photoProfileId, setPhotoProfileId] = useState<string | null>(null);
   const medicalPhotoRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -94,10 +97,22 @@ export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActio
     }
   };
 
+  const { data: healthProfilesData } = useQuery({
+    queryKey: ['vaccine-profiles'],
+    queryFn: () => api.get<{ profiles: Array<{ id: string; name: string; profile_type?: string }> }>('/api/vaccines/profiles'),
+    enabled: open && mode === 'photo',
+    staleTime: 60_000,
+  });
+  const healthProfiles = healthProfilesData?.profiles || [];
+
   const handleQuickMedicalPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const chosenSubject = (photoSubject || members[0]?.name || user?.name || 'Família').trim();
+    const defaultProfile = healthProfiles[0] || null;
+    const selectedProfile = photoProfileId
+      ? healthProfiles.find((p) => p.id === photoProfileId) || null
+      : (!photoSubject ? defaultProfile : healthProfiles.find((p) => p.name === photoSubject) || null);
+    const chosenSubject = (photoSubject || selectedProfile?.name || members[0]?.name || user?.name || 'Família').trim();
     setUploadingPhoto(true);
     try {
       const fd = new FormData();
@@ -105,11 +120,14 @@ export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActio
       const uploaded = await api.post<{ url: string }>('/api/uploads', fd);
       await api.post('/api/health-records/quick-photo', {
         file_url: uploaded.url,
+        profile_id: selectedProfile?.id || null,
         subject_name: chosenSubject,
       });
       queryClient.invalidateQueries({ queryKey: ['vault'] });
       queryClient.invalidateQueries({ queryKey: ['health-records'] });
-      toast.success(`📸 Papel médico guardado na Saúde de ${chosenSubject}!`);
+      queryClient.invalidateQueries({ queryKey: ['health-exams'] });
+      queryClient.invalidateQueries({ queryKey: ['vaccine-profiles'] });
+      toast.success(`📸 Papel médico guardado em Saúde & Exames de ${chosenSubject}!`);
       resetAndClose();
     } catch (err: any) {
       toast.error(err.message || 'Falha ao salvar foto.');
@@ -498,13 +516,39 @@ export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActio
             <div className="space-y-4 pt-2">
               <div className="space-y-2">
                 <Label>De quem é este exame / receita?</Label>
-                {members.length > 0 ? (
+                {healthProfiles.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {healthProfiles.map((p) => {
+                      const active = (photoProfileId || healthProfiles[0]?.id) === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            setPhotoProfileId(p.id);
+                            setPhotoSubject(p.name);
+                          }}
+                          className={`px-3.5 py-2 rounded-xl border text-sm font-semibold transition-all ${
+                            active
+                              ? 'bg-violet-600 text-white border-violet-600 shadow-sm'
+                              : 'bg-background hover:bg-muted border-border'
+                          }`}
+                        >
+                          {p.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : members.length > 0 ? (
                   <div className="flex flex-wrap gap-2">
                     {members.map((m) => (
                       <button
                         key={m.id}
                         type="button"
-                        onClick={() => setPhotoSubject(m.name)}
+                        onClick={() => {
+                          setPhotoProfileId(null);
+                          setPhotoSubject(m.name);
+                        }}
                         className={`px-3.5 py-2 rounded-xl border text-sm font-semibold transition-all ${
                           (photoSubject || members[0]?.name) === m.name
                             ? 'bg-violet-600 text-white border-violet-600 shadow-sm'
@@ -672,16 +716,13 @@ export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActio
                 <>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1.5">
-                      <Label>Valor (R$)</Label>
-                      <Input
+                      <Label htmlFor="quick-amount">Valor (R$)</Label>
+                      <CurrencyInput
+                        id="quick-amount"
                         className="h-11 text-base font-semibold"
-                        type="number"
-                        inputMode="decimal"
-                        step="0.01"
-                        min="0.01"
                         placeholder="0,00"
                         value={amount}
-                        onChange={(e) => setAmount(e.target.value)}
+                        onValueChange={setAmount}
                         required
                       />
                     </div>

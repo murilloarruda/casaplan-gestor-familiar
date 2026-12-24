@@ -40,10 +40,14 @@ import {
   EyeOff,
   Lock,
   MonitorSmartphone,
+  PanelLeft,
+  LayoutGrid,
+  Columns2,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { api, CalendarEvent, TaskItem } from '@/lib/api';
-import { formatDateBR } from '@/lib/format';
+import { formatDateBR, getLocalTodayISO } from '@/lib/format';
 import { useAuth } from '@/hooks/useAuth';
 import { useAppSidebar } from '@/contexts/SidebarContext';
 import { isPinCurrentlyUnlocked, lockParentalPin } from '@/components/PinGuard';
@@ -52,6 +56,13 @@ import { PageHeader } from '@/components/PageHeader';
 import { GuidedPeaceBar } from '@/components/GuidedPeaceBar';
 import { CockpitCluster } from '@/components/dashboard/CockpitCluster';
 import { TodayRoutinesCard } from '@/components/dashboard/TodayRoutinesCard';
+import {
+  TabletDisplaySettingsDialog,
+  TabletLayoutPreferences,
+  TabletWidgetId,
+  loadTabletLayoutPreferences,
+  saveTabletLayoutPreferences,
+} from '@/components/dashboard/TabletDisplaySettingsDialog';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -92,6 +103,13 @@ export default function DashboardPage() {
   );
   const [quickTaskTitle, setQuickTaskTitle] = useState('');
   const [pinUnlocked, setPinUnlocked] = useState(() => isPinCurrentlyUnlocked());
+  const [tabletLayout, setTabletLayout] = useState<TabletLayoutPreferences>(() => loadTabletLayoutPreferences());
+  const [tabletSettingsOpen, setTabletSettingsOpen] = useState(false);
+
+  const updateTabletLayout = (next: TabletLayoutPreferences) => {
+    setTabletLayout(next);
+    saveTabletLayoutPreferences(next);
+  };
 
   useEffect(() => {
     const sync = () => setPinUnlocked(isPinCurrentlyUnlocked());
@@ -116,9 +134,9 @@ export default function DashboardPage() {
     }
   };
 
-  // Relógio em tempo real
+  // Atualiza data/hora em ritmo leve (30s); o relógio de segundos vive isolado no CockpitCluster (PERF-001)
   useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 1000);
+    const timer = setInterval(() => setNow(new Date()), 30_000);
     return () => clearInterval(timer);
   }, []);
 
@@ -173,8 +191,8 @@ export default function DashboardPage() {
     }
   };
 
-  const todayStr = now.toISOString().slice(0, 10);
-  const nextWeekStr = new Date(now.getTime() + 7 * 86400000).toISOString().slice(0, 10);
+  const todayStr = getLocalTodayISO(now);
+  const nextWeekStr = getLocalTodayISO(new Date(now.getTime() + 7 * 86400000));
   const todayDow = now.getDay();
 
   // Auto-refresh a cada 60s para o Tablet refletir tudo que for lançado no celular
@@ -239,8 +257,8 @@ export default function DashboardPage() {
     const parts: string[] = [
       `${greetingText}, ${familyName}. Hoje é ${dateLabel}.`,
     ];
-    if (weather?.current?.temperature !== undefined) {
-      parts.push(`Temperatura atual de ${Math.round(weather.current.temperature)} graus${weather.rainAlert ? ', com previsão de chuva hoje, leve guarda-chuva.' : '.'}`);
+    if (weather?.temperature !== undefined && weather?.temperature !== null) {
+      parts.push(`Temperatura atual de ${Math.round(weather.temperature)} graus${weather.rainAlert ? ', com previsão de chuva hoje, leve guarda-chuva.' : '.'}`);
     }
     const bp = backpackData?.items || [];
     if (bp.length > 0) {
@@ -358,7 +376,6 @@ export default function DashboardPage() {
   const overdueVaccinesCount = (healthPulse?.vaccines || []).reduce((acc, v) => acc + (v.overdue_count || 0), 0);
 
   const timeFormatted = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-  const secondsFormatted = String(now.getSeconds()).padStart(2, '0');
   const dateLabel = now.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
   const hourNow = now.getHours();
   const greetingText = hourNow >= 5 && hourNow < 12 ? 'Bom dia' : hourNow >= 12 && hourNow < 18 ? 'Boa tarde' : 'Boa noite';
@@ -389,6 +406,60 @@ export default function DashboardPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            {/* Seletor de Modo de Exibição do Tablet (Cockpit Lateral | Mural | Clássico) + Personalizar */}
+            <div className="inline-flex items-center rounded-xl bg-slate-900 border border-slate-700/80 p-0.5 gap-0.5" role="group" aria-label="Modo de exibição do Tablet">
+              <button
+                type="button"
+                onClick={() => updateTabletLayout({ ...tabletLayout, mode: 'cockpit-split' })}
+                title="Cockpit Lateral à esquerda + Cards à direita"
+                className={`touch-compact h-8 px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                  tabletLayout.mode === 'cockpit-split'
+                    ? 'bg-teal-600 text-white shadow-xs'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <PanelLeft className="w-3.5 h-3.5" />
+                <span className="hidden lg:inline">Cockpit</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => updateTabletLayout({ ...tabletLayout, mode: 'wallboard' })}
+                title="Mural Foco (mosaico amplo de parede)"
+                className={`touch-compact h-8 px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                  tabletLayout.mode === 'wallboard'
+                    ? 'bg-teal-600 text-white shadow-xs'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span className="hidden lg:inline">Mural</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => updateTabletLayout({ ...tabletLayout, mode: 'classic' })}
+                title="Exibição Clássica empilhada"
+                className={`touch-compact h-8 px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                  tabletLayout.mode === 'classic'
+                    ? 'bg-teal-600 text-white shadow-xs'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <Columns2 className="w-3.5 h-3.5" />
+                <span className="hidden lg:inline">Clássico</span>
+              </button>
+            </div>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setTabletSettingsOpen(true)}
+              title="Personalizar cards e ordem do Painel no Tablet"
+              className="h-9 bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 gap-1.5"
+            >
+              <SlidersHorizontal className="w-4 h-4 text-teal-400" />
+              <span className="hidden xl:inline text-xs font-bold">Cards</span>
+            </Button>
+
             <Button
               size="sm"
               onClick={() => openQuickAction()}
@@ -494,41 +565,6 @@ export default function DashboardPage() {
       )}
 
       <div className={isKioskMode ? 'w-full p-4 md:p-5 space-y-5' : 'max-w-7xl mx-auto p-3.5 sm:p-6 space-y-5'}>
-        {/* Atalhos Rápidos de Rua (exclusivo Celular) */}
-        {!isKioskMode && (
-          <div className="grid grid-cols-4 gap-2 sm:hidden">
-            <Link
-              to="/casa?tab=shopping&cart=1"
-              className="flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border bg-emerald-500/10 border-emerald-500/25 text-emerald-800 dark:text-emerald-300 active:scale-95 transition-transform"
-            >
-              <ShoppingBag className="w-4 h-4" />
-              <span className="text-[11px] font-bold leading-none">Carrinho</span>
-            </Link>
-            <Link
-              to="/calendario?view=day"
-              className="flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border bg-sky-500/10 border-sky-500/25 text-sky-800 dark:text-sky-300 active:scale-95 transition-transform"
-            >
-              <CalendarDays className="w-4 h-4" />
-              <span className="text-[11px] font-bold leading-none">Agenda</span>
-            </Link>
-            <Link
-              to="/farmacinha-sos"
-              className="flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border bg-rose-500/10 border-rose-500/25 text-rose-800 dark:text-rose-300 active:scale-95 transition-transform"
-            >
-              <ShieldAlert className="w-4 h-4" />
-              <span className="text-[11px] font-bold leading-none">S.O.S.</span>
-            </Link>
-            <button
-              type="button"
-              onClick={() => openQuickAction('note')}
-              className="touch-compact flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border bg-amber-500/10 border-amber-500/25 text-amber-800 dark:text-amber-300 active:scale-95 transition-transform"
-            >
-              <StickyNote className="w-4 h-4" />
-              <span className="text-[11px] font-bold leading-none">Recado</span>
-            </button>
-          </div>
-        )}
-
         {/* Onboarding Guiado (Dispensável — oculto no Modo Tablet Tela Cheia) */}
         {showOnboarding && !isKioskMode && (
           <Card className="border-teal-500/35 bg-gradient-to-r from-teal-500/10 via-card to-card">
@@ -551,13 +587,454 @@ export default function DashboardPage() {
           </Card>
         )}
 
+        {/* ==================== MODO TABLET: COCKPIT LATERAL (ESQUERDA) + CARDS PERSONALIZÁVEIS (DIREITA) ==================== */}
+        {isKioskMode && tabletLayout.mode === 'cockpit-split' ? (
+          <div className="flex flex-col lg:flex-row gap-5 items-start">
+            {/* Coluna Esquerda: Cockpit Vertical Dedicado */}
+            <div className="w-full lg:w-[390px] xl:w-[420px] shrink-0 lg:sticky lg:top-4">
+              <CockpitCluster
+                variant="sidebar"
+                familyName={familyName}
+                greetingText={greetingText}
+                userFirstName={userFirstName}
+                dateLabel={dateLabel}
+                isKioskMode={isKioskMode}
+                isPrivacyMode={isPrivacyMode}
+                weather={weather}
+                pendingBillsCount={pendingBillsCount}
+                pendingShopCount={pendingShopCount}
+                pendingTasksCount={totalPendingTasksCount}
+                completedTasksCount={completedTasksCount}
+                upcomingEventsCount={upcomingEvents.length}
+                maintAlertsCount={maintAlertsCount}
+                warrantyAlertsCount={warrantyAlertsCount}
+                healthAlertsCount={healthAlertsCount}
+                activeFeverCount={activeFeverCount}
+                overdueVaccinesCount={overdueVaccinesCount}
+                backpackCount={backpackItems.length}
+                onOpenQuickAction={() => openQuickAction()}
+              />
+            </div>
+
+            {/* Coluna Direita: Cards de Informações Personalizáveis ocupando todo o restante da tela */}
+            <div className="flex-1 min-w-0 w-full">
+              {tabletLayout.widgets.filter((w) => w.enabled).length === 0 ? (
+                <Card className="border-dashed">
+                  <CardContent className="p-10 text-center space-y-3">
+                    <p className="text-sm font-bold text-muted-foreground">
+                      Nenhum card selecionado para o lado direito.
+                    </p>
+                    <Button size="sm" onClick={() => setTabletSettingsOpen(true)} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
+                      <SlidersHorizontal className="w-4 h-4" /> Escolher Cards
+                    </Button>
+                  </CardContent>
+                </Card>
+              ) : (
+                <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+                  {tabletLayout.widgets
+                    .filter((w) => w.enabled)
+                    .map((widget) => {
+                      const renderCard = (id: TabletWidgetId) => {
+                        if (id === 'routines') return <TodayRoutinesCard />;
+                        if (id === 'peace') return <GuidedPeaceBar />;
+                        if (id === 'health') {
+                          const hasHealthAlerts = Boolean(
+                            healthPulse && (
+                              healthPulse.activeFever.length > 0 ||
+                              healthPulse.vaccines.some((v) => v.overdue_count > 0 || v.due_soon_count > 0) ||
+                              healthPulse.cabinetAlerts.length > 0 ||
+                              (healthPulse.checkupAlerts?.length || 0) > 0 ||
+                              (healthPulse.lowContinuousMeds?.length || 0) > 0
+                            )
+                          );
+                          return (
+                            <Card className="border-rose-500/30 bg-gradient-to-r from-rose-500/[0.06] via-card to-cyan-500/[0.05] border-b-[3px]">
+                              <CardHeader className="flex flex-row items-center justify-between pb-2.5">
+                                <CardTitle className="text-base flex items-center gap-2.5">
+                                  <span className="w-8 h-8 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+                                    <HeartPulse className="w-4 h-4" />
+                                  </span>
+                                  <span>Pulso de Saúde</span>
+                                </CardTitle>
+                                <Link to="/saude" className="text-xs font-bold text-teal-600 hover:underline flex items-center gap-1">
+                                  Abrir <ArrowRight className="w-3 h-3" />
+                                </Link>
+                              </CardHeader>
+                              <CardContent>
+                                {!hasHealthAlerts ? (
+                                  <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-3 text-center">
+                                    Tudo em dia na saúde da família! 💚
+                                  </p>
+                                ) : (
+                                  <div className="flex flex-wrap gap-2 text-xs">
+                                    {healthPulse!.activeFever.map((f) => (
+                                      <Link key={f.id} to="/saude?tab=febre" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-600 text-white font-bold">
+                                        <Thermometer className="w-3.5 h-3.5" />
+                                        <span>{f.patient_name}{f.temperature !== null ? `: ${f.temperature.toFixed(1)}°C` : ''}</span>
+                                      </Link>
+                                    ))}
+                                    {healthPulse!.vaccines.filter((v) => v.overdue_count > 0 || v.due_soon_count > 0).map((v) => (
+                                      <Link key={v.profile_id} to="/saude?tab=vacinas" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-cyan-600/15 border border-cyan-600/30 text-cyan-900 dark:text-cyan-200 font-bold">
+                                        <Syringe className="w-3.5 h-3.5 text-cyan-600" />
+                                        <span>{v.name}: {v.overdue_count > 0 ? `${v.overdue_count} atraso` : `${v.due_soon_count} próx.`}</span>
+                                      </Link>
+                                    ))}
+                                    {healthPulse!.cabinetAlerts.length > 0 && (
+                                      <Link to="/farmacinha-sos?tab=farmacinha" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-900 dark:text-amber-200 font-bold">
+                                        <Pill className="w-3.5 h-3.5 text-amber-600" />
+                                        <span>Farmacinha: {healthPulse!.cabinetAlerts.length} alerta(s)</span>
+                                      </Link>
+                                    )}
+                                  </div>
+                                )}
+                              </CardContent>
+                            </Card>
+                          );
+                        }
+                        if (id === 'agenda') {
+                          return (
+                            <Card className="border-b-indigo-600/40">
+                              <CardHeader className="flex flex-row items-center justify-between pb-3">
+                                <CardTitle className="text-base flex items-center gap-2.5">
+                                  <span className="w-8 h-8 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                                    <CalendarDays className="w-4 h-4" />
+                                  </span>
+                                  <span>Agenda (7 dias)</span>
+                                </CardTitle>
+                                <Link to="/calendario" className="text-xs font-bold text-teal-600 hover:underline flex items-center gap-1">
+                                  Abrir <ArrowRight className="w-3 h-3" />
+                                </Link>
+                              </CardHeader>
+                              <CardContent className="space-y-2.5">
+                                {upcomingDates.map((d) => (
+                                  <div key={d.id} className="p-2.5 rounded-xl border bg-pink-500/10 border-pink-500/25 flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <Cake className="w-4 h-4 text-pink-600 shrink-0" />
+                                      <p className="text-xs font-bold truncate">{d.title} {d.person_name ? `(${d.person_name})` : ''}</p>
+                                    </div>
+                                    <Badge className="bg-pink-600 text-white text-[10px] shrink-0">
+                                      {d.daysLeft === 0 ? 'HOJE!' : `em ${d.daysLeft}d`}
+                                    </Badge>
+                                  </div>
+                                ))}
+                                {upcomingEvents.length === 0 && upcomingDates.length === 0 ? (
+                                  <div className="rounded-xl border border-dashed bg-muted/25 py-6 px-3 text-center">
+                                    <p className="text-xs font-semibold text-muted-foreground">Agenda livre nos próximos dias ✨</p>
+                                  </div>
+                                ) : (
+                                  upcomingEvents.map((ev) => (
+                                    <div key={ev.id} className="flex items-start gap-2.5 p-2.5 rounded-xl border bg-muted/25">
+                                      <span className="w-2.5 h-2.5 rounded-full mt-1.5 shrink-0" style={{ backgroundColor: ev.color }} />
+                                      <div className="min-w-0">
+                                        <p className="text-xs sm:text-sm font-bold truncate">{ev.title}</p>
+                                        <p className="text-[11px] text-muted-foreground tabular-nums">
+                                          {formatDateBR(ev.start_at)} {!ev.all_day ? `• ${ev.start_at.slice(11, 16)}` : ''}
+                                        </p>
+                                      </div>
+                                    </div>
+                                  ))
+                                )}
+                              </CardContent>
+                            </Card>
+                          );
+                        }
+                        if (id === 'tasks') {
+                          return (
+                            <Card className="border-b-teal-600/40">
+                              <CardHeader className="flex flex-row items-center justify-between pb-3">
+                                <CardTitle className="text-base flex items-center gap-2.5">
+                                  <span className="w-8 h-8 rounded-xl bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+                                    <CheckSquare className="w-4 h-4" />
+                                  </span>
+                                  <span>Tarefas da Casa</span>
+                                </CardTitle>
+                                <Link to="/tarefas" className="text-xs font-bold text-teal-600 hover:underline flex items-center gap-1">
+                                  Ver todas <ArrowRight className="w-3 h-3" />
+                                </Link>
+                              </CardHeader>
+                              <CardContent className="space-y-2">
+                                {pendingTasks.length === 0 ? (
+                                  <div className="rounded-xl border border-dashed bg-emerald-500/5 border-emerald-500/25 py-6 px-3 text-center">
+                                    <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">Tudo concluído em casa! 🎉</p>
+                                  </div>
+                                ) : (
+                                  pendingTasks.map((t) => (
+                                    <button
+                                      key={t.id}
+                                      type="button"
+                                      onClick={() => toggleTaskMutation.mutate(t)}
+                                      className="w-full text-left flex items-center justify-between gap-2 p-2.5 rounded-xl border bg-muted/25 hover:bg-teal-500/10 hover:border-teal-500/30 transition-all cursor-pointer"
+                                    >
+                                      <div className="flex items-center gap-2.5 min-w-0">
+                                        {t.status === 'done' ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" /> : <Circle className="w-4 h-4 text-teal-600/70 shrink-0" />}
+                                        <div className="min-w-0">
+                                          <p className="text-xs sm:text-sm font-bold truncate">{t.title}</p>
+                                          <p className="text-[11px] text-muted-foreground truncate">
+                                            {t.assignee_name || 'Qualquer membro'} {t.due_date ? `• ${formatDateBR(t.due_date)}` : ''}
+                                          </p>
+                                        </div>
+                                      </div>
+                                      <Badge variant={t.priority === 'urgent' || t.priority === 'high' ? 'destructive' : 'secondary'} className="text-[10px] shrink-0">
+                                        {t.priority === 'urgent' ? 'Urgente' : t.priority === 'high' ? 'Alta' : t.priority === 'medium' ? 'Média' : 'Baixa'}
+                                      </Badge>
+                                    </button>
+                                  ))
+                                )}
+                              </CardContent>
+                            </Card>
+                          );
+                        }
+                        if (id === 'school') {
+                          return (
+                            <Card className="border-b-violet-600/40">
+                              <CardHeader className="flex flex-row items-center justify-between pb-2.5">
+                                <CardTitle className="text-base flex items-center gap-2.5">
+                                  <span className="w-8 h-8 rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-400 flex items-center justify-center">
+                                    <Backpack className="w-4 h-4" />
+                                  </span>
+                                  <span>Escola de Hoje</span>
+                                </CardTitle>
+                                <Link to="/escola" className="text-xs font-bold text-teal-600 hover:underline">Abrir →</Link>
+                              </CardHeader>
+                              <CardContent className="space-y-2">
+                                {backpackItems.length === 0 ? (
+                                  <p className="text-xs text-muted-foreground py-3 text-center rounded-xl border border-dashed bg-muted/20">
+                                    Nenhuma aula ou item extra para hoje.
+                                  </p>
+                                ) : (
+                                  backpackItems.map((it) => (
+                                    <div key={it.id} className="p-2.5 rounded-xl border bg-violet-500/5 border-violet-500/20 space-y-1 text-xs">
+                                      <div className="flex items-center justify-between">
+                                        <span className="font-bold">{it.student_name} — {it.subject}</span>
+                                        <span className="text-muted-foreground tabular-nums">{it.start_time}</span>
+                                      </div>
+                                      {it.bring_items && (
+                                        <p className="text-amber-700 dark:text-amber-300 font-semibold">🎒 Levar: {it.bring_items}</p>
+                                      )}
+                                    </div>
+                                  ))
+                                )}
+                              </CardContent>
+                            </Card>
+                          );
+                        }
+                        if (id === 'meals') {
+                          return (
+                            <Card className="border-b-orange-600/40">
+                              <CardHeader className="flex flex-row items-center justify-between pb-2.5">
+                                <CardTitle className="text-base flex items-center gap-2.5">
+                                  <span className="w-8 h-8 rounded-xl bg-orange-500/15 text-orange-600 dark:text-orange-400 flex items-center justify-center">
+                                    <UtensilsCrossed className="w-4 h-4" />
+                                  </span>
+                                  <span>Cardápio de Hoje</span>
+                                </CardTitle>
+                                <Link to="/casa" className="text-xs font-bold text-teal-600 hover:underline">Editar →</Link>
+                              </CardHeader>
+                              <CardContent className="grid grid-cols-1 gap-2 text-xs sm:text-sm">
+                                <div className="p-2.5 rounded-xl border bg-amber-500/5 border-amber-500/20 flex items-center justify-between gap-2">
+                                  <span className="font-bold text-amber-800 dark:text-amber-300">☀️ Almoço</span>
+                                  <span className="font-semibold truncate">{todayLunch?.title || <span className="text-muted-foreground font-normal">Não definido</span>}</span>
+                                </div>
+                                <div className="p-2.5 rounded-xl border bg-indigo-500/5 border-indigo-500/20 flex items-center justify-between gap-2">
+                                  <span className="font-bold text-indigo-800 dark:text-indigo-300">🌙 Jantar</span>
+                                  <span className="font-semibold truncate">{todayDinner?.title || <span className="text-muted-foreground font-normal">Não definido</span>}</span>
+                                </div>
+                              </CardContent>
+                            </Card>
+                          );
+                        }
+                        return (
+                          <Card>
+                            <CardHeader className="flex flex-row items-center justify-between pb-2.5">
+                              <CardTitle className="text-base flex items-center gap-2">
+                                <StickyNote className="w-4 h-4 text-amber-500" />
+                                Mural de Recados
+                              </CardTitle>
+                              <Link to="/tarefas?tab=recados" className="text-xs font-bold text-teal-600 hover:underline">Ver mural →</Link>
+                            </CardHeader>
+                            <CardContent>
+                              {notes.length === 0 ? (
+                                <p className="text-xs text-muted-foreground py-3 text-center rounded-xl border border-dashed bg-muted/20">
+                                  Nenhum recado fixado no mural.
+                                </p>
+                              ) : (
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                  {notes.map((n) => (
+                                    <div key={n.id} className="p-3 rounded-xl border border-black/10 text-slate-900 text-xs sm:text-sm" style={{ backgroundColor: n.color || '#fef08a' }}>
+                                      <p className="font-medium">{n.content}</p>
+                                      <p className="text-[11px] text-slate-700 mt-1.5 font-semibold">— {n.author_name}</p>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </CardContent>
+                          </Card>
+                        );
+                      };
+
+                      return (
+                        <div key={widget.id} className={widget.wide ? 'xl:col-span-2' : ''}>
+                          {renderCard(widget.id)}
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : isKioskMode && tabletLayout.mode === 'wallboard' ? (
+          /* ==================== MODO TABLET: MURAL FOCO (MOSAICO AMPLO DE PAREDE) ==================== */
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start">
+            {tabletLayout.widgets
+              .filter((w) => w.enabled)
+              .map((widget) => (
+                <div key={widget.id} className={widget.wide ? 'md:col-span-2 xl:col-span-2' : ''}>
+                  {widget.id === 'routines' && <TodayRoutinesCard />}
+                  {widget.id === 'peace' && <GuidedPeaceBar />}
+                  {widget.id === 'agenda' && (
+                    <Card className="border-b-indigo-600/40">
+                      <CardHeader className="flex flex-row items-center justify-between pb-3">
+                        <CardTitle className="text-base flex items-center gap-2.5">
+                          <span className="w-8 h-8 rounded-xl bg-indigo-500/15 text-indigo-600 flex items-center justify-center"><CalendarDays className="w-4 h-4" /></span>
+                          <span>Agenda (7 dias)</span>
+                        </CardTitle>
+                        <Link to="/calendario" className="text-xs font-bold text-teal-600 hover:underline">Abrir →</Link>
+                      </CardHeader>
+                      <CardContent className="space-y-2">
+                        {upcomingEvents.length === 0 ? (
+                          <p className="text-xs text-muted-foreground text-center py-5">Agenda livre ✨</p>
+                        ) : (
+                          upcomingEvents.map((ev) => (
+                            <div key={ev.id} className="flex items-start gap-2.5 p-2.5 rounded-xl border bg-muted/25">
+                              <span className="w-2.5 h-2.5 rounded-full mt-1.5 shrink-0" style={{ backgroundColor: ev.color }} />
+                              <div className="min-w-0">
+                                <p className="text-sm font-bold truncate">{ev.title}</p>
+                                <p className="text-[11px] text-muted-foreground">{formatDateBR(ev.start_at)} {!ev.all_day ? `• ${ev.start_at.slice(11, 16)}` : ''}</p>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </CardContent>
+                    </Card>
+                  )}
+                  {widget.id === 'tasks' && (
+                    <Card className="border-b-teal-600/40">
+                      <CardHeader className="flex flex-row items-center justify-between pb-3">
+                        <CardTitle className="text-base flex items-center gap-2.5">
+                          <span className="w-8 h-8 rounded-xl bg-teal-500/15 text-teal-600 flex items-center justify-center"><CheckSquare className="w-4 h-4" /></span>
+                          <span>Tarefas da Casa</span>
+                        </CardTitle>
+                        <Link to="/tarefas" className="text-xs font-bold text-teal-600 hover:underline">Ver todas →</Link>
+                      </CardHeader>
+                      <CardContent className="space-y-2">
+                        {pendingTasks.length === 0 ? (
+                          <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300 text-center py-5">Tudo concluído em casa! 🎉</p>
+                        ) : (
+                          pendingTasks.map((t) => (
+                            <button key={t.id} type="button" onClick={() => toggleTaskMutation.mutate(t)} className="w-full text-left flex items-center justify-between gap-2 p-2.5 rounded-xl border bg-muted/25 hover:bg-teal-500/10 cursor-pointer">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Circle className="w-4 h-4 text-teal-600/70 shrink-0" />
+                                <p className="text-sm font-bold truncate">{t.title}</p>
+                              </div>
+                              <Badge variant={t.priority === 'urgent' || t.priority === 'high' ? 'destructive' : 'secondary'} className="text-[10px] shrink-0">
+                                {t.priority === 'urgent' ? 'Urgente' : t.priority === 'high' ? 'Alta' : t.priority === 'medium' ? 'Média' : 'Baixa'}
+                              </Badge>
+                            </button>
+                          ))
+                        )}
+                      </CardContent>
+                    </Card>
+                  )}
+                  {widget.id === 'school' && (
+                    <Card className="border-b-violet-600/40">
+                      <CardHeader className="flex flex-row items-center justify-between pb-2.5">
+                        <CardTitle className="text-base flex items-center gap-2.5">
+                          <span className="w-8 h-8 rounded-xl bg-violet-500/15 text-violet-600 flex items-center justify-center"><Backpack className="w-4 h-4" /></span>
+                          <span>Escola de Hoje</span>
+                        </CardTitle>
+                        <Link to="/escola" className="text-xs font-bold text-teal-600 hover:underline">Abrir →</Link>
+                      </CardHeader>
+                      <CardContent className="space-y-2">
+                        {backpackItems.length === 0 ? (
+                          <p className="text-xs text-muted-foreground text-center py-4">Sem aulas extras hoje.</p>
+                        ) : (
+                          backpackItems.map((it) => (
+                            <div key={it.id} className="p-2.5 rounded-xl border bg-violet-500/5 text-xs">
+                              <p className="font-bold">{it.student_name} — {it.subject} ({it.start_time})</p>
+                              {it.bring_items && <p className="text-amber-700 dark:text-amber-300 font-semibold mt-0.5">🎒 {it.bring_items}</p>}
+                            </div>
+                          ))
+                        )}
+                      </CardContent>
+                    </Card>
+                  )}
+                  {widget.id === 'meals' && (
+                    <Card className="border-b-orange-600/40">
+                      <CardHeader className="flex flex-row items-center justify-between pb-2.5">
+                        <CardTitle className="text-base flex items-center gap-2.5">
+                          <span className="w-8 h-8 rounded-xl bg-orange-500/15 text-orange-600 flex items-center justify-center"><UtensilsCrossed className="w-4 h-4" /></span>
+                          <span>Cardápio de Hoje</span>
+                        </CardTitle>
+                        <Link to="/casa" className="text-xs font-bold text-teal-600 hover:underline">Editar →</Link>
+                      </CardHeader>
+                      <CardContent className="space-y-2 text-sm">
+                        <div className="p-2.5 rounded-xl border bg-amber-500/5 flex justify-between gap-2"><span className="font-bold">☀️ Almoço</span><span className="truncate">{todayLunch?.title || '—'}</span></div>
+                        <div className="p-2.5 rounded-xl border bg-indigo-500/5 flex justify-between gap-2"><span className="font-bold">🌙 Jantar</span><span className="truncate">{todayDinner?.title || '—'}</span></div>
+                      </CardContent>
+                    </Card>
+                  )}
+                  {widget.id === 'health' && (
+                    <Card className="border-rose-500/30">
+                      <CardHeader className="flex flex-row items-center justify-between pb-2.5">
+                        <CardTitle className="text-base flex items-center gap-2.5">
+                          <span className="w-8 h-8 rounded-xl bg-rose-500/15 text-rose-600 flex items-center justify-center"><HeartPulse className="w-4 h-4" /></span>
+                          <span>Pulso de Saúde</span>
+                        </CardTitle>
+                        <Link to="/saude" className="text-xs font-bold text-teal-600 hover:underline">Abrir →</Link>
+                      </CardHeader>
+                      <CardContent className="text-xs">
+                        {activeFeverCount > 0 || overdueVaccinesCount > 0 || (healthPulse?.cabinetAlerts?.length || 0) > 0 ? (
+                          <div className="flex flex-wrap gap-2">
+                            {activeFeverCount > 0 && <Badge variant="destructive">🌡️ {activeFeverCount} febre ativa</Badge>}
+                            {overdueVaccinesCount > 0 && <Badge className="bg-cyan-600 text-white">💉 {overdueVaccinesCount} vacina(s)</Badge>}
+                            {(healthPulse?.cabinetAlerts?.length || 0) > 0 && <Badge className="bg-amber-600 text-white">💊 {healthPulse!.cabinetAlerts.length} farmacinha</Badge>}
+                          </div>
+                        ) : (
+                          <p className="text-emerald-700 dark:text-emerald-300 font-semibold text-center py-3">Saúde da família 100% em dia 💚</p>
+                        )}
+                      </CardContent>
+                    </Card>
+                  )}
+                  {widget.id === 'notes' && (
+                    <Card>
+                      <CardHeader className="flex flex-row items-center justify-between pb-2.5">
+                        <CardTitle className="text-base flex items-center gap-2"><StickyNote className="w-4 h-4 text-amber-500" /> Mural de Recados</CardTitle>
+                        <Link to="/tarefas?tab=recados" className="text-xs font-bold text-teal-600 hover:underline">Abrir →</Link>
+                      </CardHeader>
+                      <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {notes.length === 0 ? (
+                          <p className="text-xs text-muted-foreground col-span-full text-center py-3">Sem recados no mural.</p>
+                        ) : (
+                          notes.map((n) => (
+                            <div key={n.id} className="p-3 rounded-xl border border-black/10 text-slate-900 text-xs" style={{ backgroundColor: n.color || '#fef08a' }}>
+                              <p className="font-medium">{n.content}</p>
+                              <p className="text-[10px] text-slate-700 mt-1 font-semibold">— {n.author_name}</p>
+                            </div>
+                          ))
+                        )}
+                      </CardContent>
+                    </Card>
+                  )}
+                </div>
+              ))}
+          </div>
+        ) : (
+        <>
         {/* PAINEL COCKPIT AUTOMOTIVO (Mostradores Circulares + Luzes-Espia + Console de Botões Físicos com LED) */}
         <CockpitCluster
           familyName={familyName}
           greetingText={greetingText}
           userFirstName={userFirstName}
-          timeFormatted={timeFormatted}
-          secondsFormatted={secondsFormatted}
           dateLabel={dateLabel}
           isKioskMode={isKioskMode}
           isPrivacyMode={isPrivacyMode}
@@ -840,7 +1317,17 @@ export default function DashboardPage() {
             </CardContent>
           </Card>
         )}
+        </>
+        )}
       </div>
+
+      {/* Modal de Personalização de Modos de Exibição & Cards do Tablet */}
+      <TabletDisplaySettingsDialog
+        open={tabletSettingsOpen}
+        onOpenChange={setTabletSettingsOpen}
+        prefs={tabletLayout}
+        onChange={updateTabletLayout}
+      />
     </div>
   );
 }

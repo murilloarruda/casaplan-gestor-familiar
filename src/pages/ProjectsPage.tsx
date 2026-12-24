@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Plus, FolderKanban, CheckCircle2, Circle, Trash2, Calendar, Wallet, Pencil, Receipt } from 'lucide-react';
 import { api, Project } from '@/lib/api';
-import { formatCurrency, formatDateBR } from '@/lib/format';
+import { formatCurrency, formatDateBR, getLocalTodayISO } from '@/lib/format';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
 import { useConfirm } from '@/components/ConfirmDialog';
@@ -31,7 +31,7 @@ export default function ProjectsPage({ embedded = false }: { embedded?: boolean 
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [expenseProject, setExpenseProject] = useState<Project | null>(null);
-  const [expForm, setExpForm] = useState({ title: '', amount: '', due_date: new Date().toISOString().slice(0, 10), split_type: 'proportional' });
+  const [expForm, setExpForm] = useState({ title: '', amount: '', due_date: getLocalTodayISO(), split_type: 'proportional' });
   const [milestoneInputs, setMilestoneInputs] = useState<Record<string, string>>({});
 
   const [form, setForm] = useState({
@@ -39,7 +39,7 @@ export default function ProjectsPage({ embedded = false }: { embedded?: boolean 
     description: '',
     status: 'active' as Project['status'],
     budget: '',
-    start_date: new Date().toISOString().slice(0, 10),
+    start_date: getLocalTodayISO(),
     target_date: '',
     visibility: 'family' as 'family' | 'private',
     color: '#0f766e',
@@ -89,7 +89,7 @@ export default function ProjectsPage({ embedded = false }: { embedded?: boolean 
       queryClient.invalidateQueries({ queryKey: ['finance-summary'] });
       toast.success('Gasto lançado no projeto e no Financeiro!');
       setExpenseProject(null);
-      setExpForm({ title: '', amount: '', due_date: new Date().toISOString().slice(0, 10), split_type: 'proportional' });
+      setExpForm({ title: '', amount: '', due_date: getLocalTodayISO(), split_type: 'proportional' });
     },
     onError: (err: any) => toast.error(err.message),
   });
@@ -101,7 +101,7 @@ export default function ProjectsPage({ embedded = false }: { embedded?: boolean 
       description: '',
       status: 'active',
       budget: '',
-      start_date: new Date().toISOString().slice(0, 10),
+      start_date: getLocalTodayISO(),
       target_date: '',
       visibility: 'family',
       color: '#0f766e',
@@ -116,7 +116,7 @@ export default function ProjectsPage({ embedded = false }: { embedded?: boolean 
       description: p.description || '',
       status: p.status,
       budget: p.budget ? String(p.budget) : '',
-      start_date: p.start_date || new Date().toISOString().slice(0, 10),
+      start_date: p.start_date || getLocalTodayISO(),
       target_date: p.target_date || '',
       visibility: p.visibility === 'private' ? 'private' : 'family',
       color: p.color || '#0f766e',
@@ -212,7 +212,7 @@ export default function ProjectsPage({ embedded = false }: { embedded?: boolean 
                             setExpForm({
                               title: `${p.title} — `,
                               amount: '',
-                              due_date: new Date().toISOString().slice(0, 10),
+                              due_date: getLocalTodayISO(),
                               split_type: 'proportional',
                             });
                           }}

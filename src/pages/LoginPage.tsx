@@ -140,11 +140,13 @@ export default function LoginPage() {
 
         <CardContent className="space-y-4">
           {/* Seletor de 3 caminhos claros */}
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-muted/70 border">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-muted/70 border" role="tablist" aria-label="Modo de acesso">
             <button
               type="button"
+              role="tab"
+              aria-selected={mode === 'login'}
               onClick={() => setMode('login')}
-              className={`touch-compact py-2 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all ${
+              className={`min-h-[40px] py-2.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all ${
                 mode === 'login' ? 'bg-teal-600 text-white shadow-xs' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -152,8 +154,10 @@ export default function LoginPage() {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={mode === 'create'}
               onClick={() => setMode('create')}
-              className={`touch-compact py-2 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all ${
+              className={`min-h-[40px] py-2.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all ${
                 mode === 'create' ? 'bg-teal-600 text-white shadow-xs' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -161,8 +165,10 @@ export default function LoginPage() {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={mode === 'tablet'}
               onClick={() => setMode('tablet')}
-              className={`touch-compact py-2 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all ${
+              className={`min-h-[40px] py-2.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all ${
                 mode === 'tablet' ? 'bg-teal-600 text-white shadow-xs' : 'text-muted-foreground hover:text-foreground'
               }`}
             >

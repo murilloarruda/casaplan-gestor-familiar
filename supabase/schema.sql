@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS users (
 -- 2. Categorias Financeiras
 CREATE TABLE IF NOT EXISTS categories (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NULL DEFAULT NULL,
   name VARCHAR(80) NOT NULL,
   type ENUM('expense', 'income') NOT NULL,
   parent_id CHAR(36) NULL,
@@ -44,6 +45,7 @@ CREATE TABLE IF NOT EXISTS categories (
   icon VARCHAR(40) NOT NULL DEFAULT 'tag',
   is_default TINYINT(1) NOT NULL DEFAULT 0,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_categories_family (family_id),
   INDEX idx_categories_parent (parent_id),
   CONSTRAINT fk_categories_parent FOREIGN KEY (parent_id) REFERENCES categories(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -51,6 +53,7 @@ CREATE TABLE IF NOT EXISTS categories (
 -- 3. Cartões de Crédito
 CREATE TABLE IF NOT EXISTS credit_cards (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   name VARCHAR(100) NOT NULL,
   brand VARCHAR(40) NOT NULL DEFAULT 'Visa',
   last_four VARCHAR(4) NULL,
@@ -63,12 +66,14 @@ CREATE TABLE IF NOT EXISTS credit_cards (
   is_active TINYINT(1) NOT NULL DEFAULT 1,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_cards_family (family_id),
   CONSTRAINT fk_cards_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 4. Projetos Familiares
 CREATE TABLE IF NOT EXISTS projects (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   title VARCHAR(160) NOT NULL,
   description TEXT NULL,
   status ENUM('planning', 'active', 'paused', 'completed', 'cancelled') NOT NULL DEFAULT 'planning',
@@ -81,6 +86,7 @@ CREATE TABLE IF NOT EXISTS projects (
   color VARCHAR(20) NOT NULL DEFAULT '#0f766e',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_projects_family (family_id),
   CONSTRAINT fk_projects_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -102,6 +108,7 @@ CREATE TABLE IF NOT EXISTS project_milestones (
 -- 6. Transações (Contas a Pagar, Salários/Recebimentos e Compras no Cartão)
 CREATE TABLE IF NOT EXISTS transactions (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   title VARCHAR(180) NOT NULL,
   description TEXT NULL,
   type ENUM('expense', 'income') NOT NULL,
@@ -130,6 +137,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   irpf_category VARCHAR(60) NULL,
   external_id VARCHAR(140) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_transactions_family (family_id),
   INDEX idx_transactions_external_id (external_id),
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_tx_due_date (due_date),
@@ -161,6 +169,7 @@ CREATE TABLE IF NOT EXISTS transaction_splits (
 -- 8. Tarefas Familiares
 CREATE TABLE IF NOT EXISTS tasks (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   title VARCHAR(180) NOT NULL,
   description TEXT NULL,
   status ENUM('todo', 'in_progress', 'done') NOT NULL DEFAULT 'todo',
@@ -178,6 +187,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   completed_at DATETIME NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_tasks_family (family_id),
   INDEX idx_tasks_status_due (status, due_date),
   CONSTRAINT fk_tasks_assignee FOREIGN KEY (assigned_to) REFERENCES users(id) ON DELETE SET NULL,
   CONSTRAINT fk_tasks_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE,
@@ -187,6 +197,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 -- 9. Calendário de Compromissos (+ Integração Google Calendar)
 CREATE TABLE IF NOT EXISTS calendar_events (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   title VARCHAR(180) NOT NULL,
   description TEXT NULL,
   location VARCHAR(200) NULL,
@@ -202,15 +213,18 @@ CREATE TABLE IF NOT EXISTS calendar_events (
   google_html_link VARCHAR(500) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_cal_family (family_id),
   INDEX idx_events_range (start_at, end_at),
   CONSTRAINT fk_events_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 10. Configurações da Família
+-- 10. Configurações da Família (Isoladas por family_id)
 CREATE TABLE IF NOT EXISTS family_settings (
-  setting_key VARCHAR(100) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
+  setting_key VARCHAR(100) NOT NULL,
   setting_value TEXT NULL,
-  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (family_id, setting_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;
@@ -291,6 +305,7 @@ INSERT IGNORE INTO family_settings (setting_key, setting_value) VALUES
 
 CREATE TABLE IF NOT EXISTS shopping_items (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   name VARCHAR(160) NOT NULL,
   quantity VARCHAR(60) DEFAULT '1 un',
   category VARCHAR(60) NOT NULL DEFAULT 'Mercado',
@@ -298,42 +313,49 @@ CREATE TABLE IF NOT EXISTS shopping_items (
   is_checked TINYINT(1) NOT NULL DEFAULT 0,
   added_by CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_shop_family (family_id),
   CONSTRAINT fk_shop_user FOREIGN KEY (added_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS meal_plans (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   day_of_week TINYINT NOT NULL,
   meal_type ENUM('lunch', 'dinner') NOT NULL DEFAULT 'lunch',
   title VARCHAR(180) NOT NULL,
   ingredients TEXT NULL,
   updated_by CHAR(36) NULL,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  UNIQUE KEY uq_meal_slot (day_of_week, meal_type),
+  UNIQUE KEY uq_meal_family_slot (family_id, day_of_week, meal_type),
   CONSTRAINT fk_meal_user FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS family_notes (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   content TEXT NOT NULL,
   color VARCHAR(20) NOT NULL DEFAULT '#fef08a',
   is_pinned TINYINT(1) NOT NULL DEFAULT 1,
   author_id CHAR(36) NOT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_notes_family (family_id),
   CONSTRAINT fk_notes_author FOREIGN KEY (author_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS useful_contacts (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   name VARCHAR(140) NOT NULL,
   category VARCHAR(60) NOT NULL DEFAULT 'Casa',
   phone VARCHAR(60) NOT NULL,
   notes VARCHAR(255) NULL,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_contacts_family (family_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS savings_goals (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   title VARCHAR(160) NOT NULL,
   target_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   current_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
@@ -342,6 +364,7 @@ CREATE TABLE IF NOT EXISTS savings_goals (
   owner_id CHAR(36) NOT NULL,
   visibility ENUM('family', 'private') NOT NULL DEFAULT 'family',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_goals_family (family_id),
   CONSTRAINT fk_goals_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -358,14 +381,18 @@ CREATE TABLE IF NOT EXISTS goal_contributions (
 
 CREATE TABLE IF NOT EXISTS category_budgets (
   id CHAR(36) NOT NULL PRIMARY KEY,
-  category_id CHAR(36) NOT NULL UNIQUE,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
+  category_id CHAR(36) NOT NULL,
   monthly_limit DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_budget_family_cat (family_id, category_id),
+  INDEX idx_budget_cat (category_id),
   CONSTRAINT fk_budget_cat FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS vault_documents (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   title VARCHAR(180) NOT NULL,
   category VARCHAR(60) NOT NULL DEFAULT 'Documento',
   file_url VARCHAR(500) NULL,
@@ -374,11 +401,13 @@ CREATE TABLE IF NOT EXISTS vault_documents (
   owner_id CHAR(36) NOT NULL,
   visibility ENUM('family', 'private') NOT NULL DEFAULT 'family',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_vault_family (family_id),
   CONSTRAINT fk_vault_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS maintenance_items (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   asset_name VARCHAR(140) NOT NULL,
   asset_type ENUM('vehicle', 'home', 'appliance') NOT NULL DEFAULT 'vehicle',
   service_title VARCHAR(180) NOT NULL,
@@ -388,11 +417,13 @@ CREATE TABLE IF NOT EXISTS maintenance_items (
   next_due_km INT NULL,
   estimated_cost DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   notes TEXT NULL,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_maint_family (family_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS health_records (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   subject_name VARCHAR(120) NOT NULL,
   subject_type ENUM('member', 'pet') NOT NULL DEFAULT 'member',
   record_type ENUM('vaccine', 'medication', 'exam', 'appointment') NOT NULL DEFAULT 'vaccine',
@@ -402,16 +433,19 @@ CREATE TABLE IF NOT EXISTS health_records (
   next_due_date DATE NULL,
   provider_name VARCHAR(140) NULL,
   notes TEXT NULL,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_hrec_family (family_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS family_rewards (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   title VARCHAR(160) NOT NULL,
   points_cost INT NOT NULL DEFAULT 50,
   allowance_value DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   is_active TINYINT(1) NOT NULL DEFAULT 1,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_rewards_family (family_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS reward_redemptions (
@@ -439,6 +473,7 @@ CREATE TABLE IF NOT EXISTS member_points_log (
 
 CREATE TABLE IF NOT EXISTS students (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   name VARCHAR(120) NOT NULL,
   school_name VARCHAR(160) NULL,
   grade_level VARCHAR(80) NULL,
@@ -447,7 +482,8 @@ CREATE TABLE IF NOT EXISTS students (
   school_phone VARCHAR(60) NULL,
   portal_url VARCHAR(300) NULL,
   color VARCHAR(20) NOT NULL DEFAULT '#7c3aed',
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_students_family (family_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS school_schedule (
@@ -507,41 +543,49 @@ CREATE TABLE IF NOT EXISTS school_supplies (
 
 CREATE TABLE IF NOT EXISTS emergency_profiles (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   member_name VARCHAR(120) NOT NULL,
   blood_type VARCHAR(10) NULL,
   allergies VARCHAR(255) NULL,
+  doctor_name VARCHAR(120) NULL,
   health_plan_name VARCHAR(120) NULL,
   health_plan_number VARCHAR(100) NULL,
   emergency_medications VARCHAR(255) NULL,
   emergency_contact_name VARCHAR(120) NULL,
   emergency_contact_phone VARCHAR(60) NULL,
   notes TEXT NULL,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_emerg_family (family_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS special_dates (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   title VARCHAR(160) NOT NULL,
   person_name VARCHAR(120) NULL,
   event_date DATE NOT NULL,
   category ENUM('birthday', 'anniversary', 'holiday', 'other') NOT NULL DEFAULT 'birthday',
   notes VARCHAR(255) NULL,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_sdates_family (family_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS wishlist_items (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   member_name VARCHAR(120) NOT NULL,
   title VARCHAR(180) NOT NULL,
   estimated_price DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   link_url VARCHAR(500) NULL,
   priority ENUM('low', 'medium', 'high') NOT NULL DEFAULT 'medium',
   is_fulfilled TINYINT(1) NOT NULL DEFAULT 0,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_wishlist_family (family_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS trips (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   title VARCHAR(160) NOT NULL,
   destination VARCHAR(160) NOT NULL,
   start_date DATE NULL,
@@ -550,7 +594,8 @@ CREATE TABLE IF NOT EXISTS trips (
   hotel_info VARCHAR(255) NULL,
   transport_info VARCHAR(255) NULL,
   notes TEXT NULL,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_trips_family (family_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS trip_packing_items (
@@ -579,6 +624,7 @@ INSERT IGNORE INTO family_settings (setting_key, setting_value) VALUES
 
 CREATE TABLE IF NOT EXISTS bank_accounts (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   name VARCHAR(140) NOT NULL,
   account_type ENUM('checking', 'savings', 'investment', 'cash', 'asset') NOT NULL DEFAULT 'checking',
   institution VARCHAR(120) NULL,
@@ -587,11 +633,13 @@ CREATE TABLE IF NOT EXISTS bank_accounts (
   visibility ENUM('family', 'private') NOT NULL DEFAULT 'family',
   color VARCHAR(20) NOT NULL DEFAULT '#0f766e',
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_bank_family (family_id),
   CONSTRAINT fk_bank_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS recipes (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   title VARCHAR(180) NOT NULL,
   category VARCHAR(60) NOT NULL DEFAULT 'Prato Principal',
   prep_time VARCHAR(40) NULL,
@@ -600,16 +648,19 @@ CREATE TABLE IF NOT EXISTS recipes (
   instructions TEXT NULL,
   created_by CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_recipes_family (family_id),
   CONSTRAINT fk_recipe_user FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS family_polls (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   question VARCHAR(220) NOT NULL,
   options JSON NOT NULL,
   is_active TINYINT(1) NOT NULL DEFAULT 1,
   created_by CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_polls_family (family_id),
   CONSTRAINT fk_poll_user FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -624,22 +675,26 @@ INSERT IGNORE INTO family_settings (setting_key, setting_value) VALUES
 
 CREATE TABLE IF NOT EXISTS whatsapp_contacts (
   id CHAR(36) NOT NULL PRIMARY KEY,
-  phone VARCHAR(40) NOT NULL UNIQUE,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
+  phone VARCHAR(40) NOT NULL,
   label VARCHAR(120) NOT NULL,
   member_id CHAR(36) NULL,
   is_active TINYINT(1) NOT NULL DEFAULT 1,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_wa_family_phone (family_id, phone),
   CONSTRAINT fk_wa_member FOREIGN KEY (member_id) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS whatsapp_logs (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   phone VARCHAR(40) NOT NULL,
   sender_name VARCHAR(120) NULL,
   incoming_text TEXT NOT NULL,
   reply_text TEXT NOT NULL,
   action_taken VARCHAR(80) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_walogs_family (family_id),
   INDEX idx_wa_logs_created (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -656,6 +711,7 @@ INSERT IGNORE INTO family_settings (setting_key, setting_value) VALUES
 
 CREATE TABLE IF NOT EXISTS fever_logs (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   patient_name VARCHAR(120) NOT NULL,
   measured_at DATETIME NOT NULL,
   temperature DECIMAL(4,1) NULL,
@@ -668,6 +724,7 @@ CREATE TABLE IF NOT EXISTS fever_logs (
   whatsapp_notified TINYINT(1) NOT NULL DEFAULT 0,
   recorded_by CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_fever_family (family_id),
   INDEX idx_fever_patient_time (patient_name, measured_at),
   CONSTRAINT fk_fever_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -678,6 +735,7 @@ CREATE TABLE IF NOT EXISTS fever_logs (
 
 CREATE TABLE IF NOT EXISTS laundry_cycles (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   label VARCHAR(120) NOT NULL DEFAULT 'Roupas na Máquina',
   started_at DATETIME NOT NULL,
   ready_at DATETIME NOT NULL,
@@ -685,6 +743,7 @@ CREATE TABLE IF NOT EXISTS laundry_cycles (
   whatsapp_notified TINYINT(1) NOT NULL DEFAULT 0,
   started_by CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_laundry_family (family_id),
   CONSTRAINT fk_laundry_user FOREIGN KEY (started_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -699,6 +758,7 @@ INSERT IGNORE INTO family_settings (setting_key, setting_value) VALUES
 
 CREATE TABLE IF NOT EXISTS vaccine_profiles (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   name VARCHAR(120) NOT NULL,
   birth_date DATE NOT NULL,
   sex ENUM('F', 'M', 'O') NULL DEFAULT NULL,
@@ -715,6 +775,7 @@ CREATE TABLE IF NOT EXISTS vaccine_profiles (
   created_by CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_vac_profiles_family (family_id),
   INDEX idx_vaccine_profiles_birth (birth_date),
   CONSTRAINT fk_vaccine_profiles_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -752,6 +813,7 @@ CREATE TABLE IF NOT EXISTS vaccine_doses (
 
 CREATE TABLE IF NOT EXISTS child_growth_logs (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   profile_id CHAR(36) NULL,
   child_name VARCHAR(120) NOT NULL,
   measured_date DATE NOT NULL,
@@ -763,6 +825,7 @@ CREATE TABLE IF NOT EXISTS child_growth_logs (
   notes TEXT NULL,
   recorded_by CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_growth_family (family_id),
   INDEX idx_growth_child_date (child_name, measured_date),
   CONSTRAINT fk_growth_profile FOREIGN KEY (profile_id) REFERENCES vaccine_profiles(id) ON DELETE SET NULL,
   CONSTRAINT fk_growth_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE SET NULL
@@ -770,6 +833,7 @@ CREATE TABLE IF NOT EXISTS child_growth_logs (
 
 CREATE TABLE IF NOT EXISTS medicine_cabinet (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   name VARCHAR(150) NOT NULL,
   active_ingredient VARCHAR(150) NULL,
   form_type VARCHAR(60) NOT NULL DEFAULT 'Xarope',
@@ -785,12 +849,14 @@ CREATE TABLE IF NOT EXISTS medicine_cabinet (
   created_by CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_cabinet_family (family_id),
   INDEX idx_cabinet_expiry (expiry_date),
   CONSTRAINT fk_cabinet_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS health_reimbursements (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   patient_name VARCHAR(120) NOT NULL,
   provider_name VARCHAR(150) NOT NULL,
   procedure_title VARCHAR(180) NOT NULL,
@@ -805,12 +871,14 @@ CREATE TABLE IF NOT EXISTS health_reimbursements (
   owner_id CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_reimb_family (family_id),
   INDEX idx_reimb_status_date (status, service_date),
   CONSTRAINT fk_reimb_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS annual_provisions (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   title VARCHAR(150) NOT NULL,
   category VARCHAR(60) NOT NULL DEFAULT 'Imposto / Taxa',
   estimated_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
@@ -820,16 +888,18 @@ CREATE TABLE IF NOT EXISTS annual_provisions (
   created_by CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_prov_family (family_id),
   CONSTRAINT fk_provision_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS pantry_staples (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   name VARCHAR(120) NOT NULL,
   quantity VARCHAR(50) NOT NULL DEFAULT '1 un',
   category VARCHAR(60) NOT NULL DEFAULT 'Mercado',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE KEY uq_pantry_staple_name (name)
+  UNIQUE KEY uq_pantry_family_name (family_id, name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT IGNORE INTO pantry_staples (id, name, quantity, category) VALUES
@@ -999,11 +1069,12 @@ CREATE TABLE IF NOT EXISTS health_workouts (
 
 CREATE TABLE IF NOT EXISTS openfinance_credentials (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   member_id CHAR(36) NOT NULL,
   provider VARCHAR(30) NOT NULL DEFAULT 'pluggy',
   label VARCHAR(120) NULL,
   client_id VARCHAR(255) NOT NULL,
-  client_secret VARCHAR(255) NOT NULL,
+  client_secret TEXT NOT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uq_openfinance_cred_member (member_id, provider),
@@ -1012,6 +1083,7 @@ CREATE TABLE IF NOT EXISTS openfinance_credentials (
 
 CREATE TABLE IF NOT EXISTS openfinance_connections (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   member_id CHAR(36) NOT NULL,
   credential_id CHAR(36) NOT NULL,
   item_id VARCHAR(120) NOT NULL,
@@ -1027,6 +1099,7 @@ CREATE TABLE IF NOT EXISTS openfinance_connections (
 
 CREATE TABLE IF NOT EXISTS openfinance_accounts (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   connection_id CHAR(36) NOT NULL,
   member_id CHAR(36) NOT NULL,
   pluggy_account_id VARCHAR(120) NOT NULL,
@@ -1051,12 +1124,14 @@ CREATE TABLE IF NOT EXISTS openfinance_accounts (
 
 CREATE TABLE IF NOT EXISTS tablet_pairing_codes (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   code VARCHAR(12) NOT NULL UNIQUE,
   tablet_user_id CHAR(36) NOT NULL,
   created_by CHAR(36) NULL,
   expires_at DATETIME NOT NULL,
   used_at DATETIME NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_pair_family (family_id),
   INDEX idx_tablet_pair_expires (expires_at),
   CONSTRAINT fk_pair_tablet_user FOREIGN KEY (tablet_user_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_pair_created_by FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
@@ -1068,6 +1143,7 @@ CREATE TABLE IF NOT EXISTS tablet_pairing_codes (
 
 CREATE TABLE IF NOT EXISTS member_routines (
   id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
   member_id CHAR(36) NULL,
   person_name VARCHAR(100) NOT NULL,
   title VARCHAR(160) NOT NULL,
@@ -1079,6 +1155,7 @@ CREATE TABLE IF NOT EXISTS member_routines (
   is_active TINYINT(1) NOT NULL DEFAULT 1,
   created_by CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_routines_family (family_id),
   INDEX idx_routines_person (person_name, is_active),
   INDEX idx_routines_time (scheduled_time),
   CONSTRAINT fk_routines_member FOREIGN KEY (member_id) REFERENCES users(id) ON DELETE SET NULL,
