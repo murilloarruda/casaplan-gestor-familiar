@@ -24,6 +24,7 @@ import {
   CalendarCheck2,
   RefreshCw,
   Dumbbell,
+  Thermometer,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDateBR, getInitials } from '@/lib/format';
@@ -48,6 +49,7 @@ import { HealthMedsVitalsPanel } from '@/components/health/HealthMedsVitalsPanel
 import { HealthGrowthCheckupsPanel } from '@/components/health/HealthGrowthCheckupsPanel';
 import { HealthBodyFitnessPanel } from '@/components/health/HealthBodyFitnessPanel';
 import { QuickMedicalCardModal } from '@/components/health/QuickMedicalCardModal';
+import { GrowthAndCabinetPanel } from '@/components/health/GrowthAndCabinetPanel';
 
 const VaccinesPage = lazy(() => import('@/pages/VaccinesPage'));
 
@@ -71,11 +73,13 @@ export default function HealthHubPage() {
 
   const urlTab = searchParams.get('tab') || '';
 
+  const [cabinetView, setCabinetView] = useState<boolean>(() => urlTab === 'farmacinha');
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
   const [memberTab, setMemberTab] = useState<string>(() => {
     if (urlTab === 'vacinas') return 'vacinas';
     if (urlTab === 'corpo') return 'corpo';
-    if (urlTab === 'febre' || urlTab === 'meds') return 'meds';
+    if (urlTab === 'meds') return 'meds';
+    if (urlTab === 'febre' || urlTab === 'sintomas' || urlTab === 'vitais') return 'sintomas';
     if (urlTab === 'crescimento' || urlTab === 'checkups') return 'crescimento';
     if (urlTab === 'exames') return 'exames';
     if (urlTab === 'timeline') return 'timeline';
@@ -83,13 +87,21 @@ export default function HealthHubPage() {
   });
 
   useEffect(() => {
-    if (urlTab === 'vacinas') setMemberTab('vacinas');
-    else if (urlTab === 'corpo') setMemberTab('corpo');
-    else if (urlTab === 'febre' || urlTab === 'meds') setMemberTab('meds');
-    else if (urlTab === 'crescimento' || urlTab === 'checkups') setMemberTab('crescimento');
-    else if (urlTab === 'exames') setMemberTab('exames');
-    else if (urlTab === 'timeline') setMemberTab('timeline');
-  }, [urlTab]);
+    if (urlTab === 'farmacinha') {
+      setCabinetView(true);
+      return;
+    }
+    if (urlTab === 'sos' || searchParams.get('sos') === '1') {
+      setQuickCardOpen(true);
+    }
+    if (urlTab === 'vacinas') { setCabinetView(false); setMemberTab('vacinas'); }
+    else if (urlTab === 'corpo') { setCabinetView(false); setMemberTab('corpo'); }
+    else if (urlTab === 'meds') { setCabinetView(false); setMemberTab('meds'); }
+    else if (urlTab === 'febre' || urlTab === 'sintomas' || urlTab === 'vitais') { setCabinetView(false); setMemberTab('sintomas'); }
+    else if (urlTab === 'crescimento' || urlTab === 'checkups') { setCabinetView(false); setMemberTab('crescimento'); }
+    else if (urlTab === 'exames') { setCabinetView(false); setMemberTab('exames'); }
+    else if (urlTab === 'timeline') { setCabinetView(false); setMemberTab('timeline'); }
+  }, [urlTab, searchParams]);
 
   // Modal Criar/Editar Perfil de Saúde
   const [profileOpen, setProfileOpen] = useState(false);
@@ -276,15 +288,23 @@ export default function HealthHubPage() {
 
   const buildDossierText = () => {
     if (!activeProfile) return '';
+    const isPetProfile = activeProfile.profile_type === 'pet';
     const lines = [
-      `🩺 *Dossiê Clínico para Consulta — ${activeProfile.name}*`,
+      `🩺 *Dossiê ${isPetProfile ? 'Veterinário' : 'Clínico'} — ${activeProfile.name}*`,
       `🎂 Nascimento: ${formatDateBR(activeProfile.birth_date)} (${formatChildAge(activeProfile.birth_date)})`,
     ];
-    if (activeProfile.blood_type) lines.push(`🩸 Tipo Sanguíneo: ${activeProfile.blood_type}`);
+    if (!isPetProfile && activeProfile.blood_type) lines.push(`🩸 Tipo Sanguíneo: ${activeProfile.blood_type}`);
     if (activeProfile.latest_weight_kg) lines.push(`⚖️ Último Peso: ${activeProfile.latest_weight_kg} kg`);
     if (activeProfile.allergies) lines.push(`⚠️ ALERGIAS: ${activeProfile.allergies}`);
-    if (activeProfile.health_plan) lines.push(`🏥 Convênio: ${activeProfile.health_plan}${activeProfile.health_plan_card ? ` (${activeProfile.health_plan_card})` : ''}`);
-    if (activeProfile.cns_sus) lines.push(`🪪 Cartão SUS: ${activeProfile.cns_sus}`);
+    if (activeProfile.health_plan) {
+      lines.push(
+        `🏥 ${isPetProfile ? 'Clínica / Plano Pet' : 'Convênio'}: ${activeProfile.health_plan}${!isPetProfile && activeProfile.health_plan_card ? ` (${activeProfile.health_plan_card})` : ''}`
+      );
+    }
+    if (!isPetProfile && activeProfile.cns_sus) lines.push(`🪪 Cartão SUS: ${activeProfile.cns_sus}`);
+    if (activeProfile.pediatrician_name) {
+      lines.push(`👨‍⚕️ ${isPetProfile ? 'Veterinário' : activeProfile.profile_type === 'child' ? 'Pediatra' : 'Médico'}: ${activeProfile.pediatrician_name}`);
+    }
     lines.push('');
 
     const activeMeds = (dossierMeds?.medications || []).filter((m) => m.is_active);
@@ -307,38 +327,21 @@ export default function HealthHubPage() {
     return lines.join('\n');
   };
 
-  // Redirecionamento automático de abas coletivas para a página dedicada Farmacinha & S.O.S.
-  if (urlTab === 'farmacinha' || urlTab === 'sos') {
-    return <Navigate to={`/farmacinha-sos?tab=${urlTab}`} replace />;
-  }
-
   return (
     <div className="min-h-screen print:min-h-0">
       <PageHeader
-        title="Prontuário & Vacinas"
-        subtitle="Saúde individual por membro (adulto, criança e pet): linha do tempo, vacinas, exames, medicações e evolução"
+        title="Família"
+        subtitle="Prontuários individuais (adulto, criança e pet), farmacinha coletiva da casa e ficha S.O.S."
         actions={
           <div className="flex items-center gap-1.5 print:hidden">
-            {profiles.length > 0 && (
-              <Button
-                size="sm"
-                onClick={() => setQuickCardOpen(true)}
-                className="gap-1.5 h-8 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white"
-              >
-                <Stethoscope className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Ficha S.O.S.</span>
-              </Button>
-            )}
-            <Link to="/farmacinha-sos">
-              <Button
-                size="sm"
-                variant="outline"
-                className="gap-1.5 h-8 text-xs font-bold"
-              >
-                <Pill className="w-3.5 h-3.5 text-rose-500" />
-                <span className="hidden sm:inline">Farmacinha</span>
-              </Button>
-            </Link>
+            <Button
+              size="sm"
+              onClick={() => setQuickCardOpen(true)}
+              className="gap-1.5 h-8 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white"
+            >
+              <Stethoscope className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Ficha S.O.S.</span>
+            </Button>
             <Button
               size="sm"
               onClick={() => openCreateProfile()}
@@ -355,7 +358,7 @@ export default function HealthHubPage() {
         {/* ==================== SELETOR DE MEMBRO DA FAMÍLIA (TOPO FIXO) ==================== */}
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 print:hidden">
           {profiles.map((p) => {
-            const isSelected = p.id === activeProfile?.id;
+            const isSelected = !cabinetView && p.id === activeProfile?.id;
             const meta = TYPE_META[p.profile_type || 'child'];
             const TypeIcon = meta.icon;
             return (
@@ -363,6 +366,7 @@ export default function HealthHubPage() {
                 key={p.id}
                 type="button"
                 onClick={() => {
+                  setCabinetView(false);
                   setSelectedProfileId(p.id);
                   setSearchParams({ tab: memberTab }, { replace: true });
                 }}
@@ -396,6 +400,28 @@ export default function HealthHubPage() {
 
           <button
             type="button"
+            onClick={() => {
+              setCabinetView(true);
+              setSearchParams({ tab: 'farmacinha' }, { replace: true });
+            }}
+            className={cn(
+              'flex items-center gap-2 px-3.5 py-2.5 rounded-2xl border transition-all shrink-0 cursor-pointer',
+              cabinetView
+                ? 'bg-card border-rose-500/70 border-b-[3px] shadow-sm ring-1 ring-rose-500/25'
+                : 'bg-card/70 hover:bg-card border-border/80 opacity-85 hover:opacity-100'
+            )}
+          >
+            <div className="w-8 h-8 rounded-xl bg-rose-500/15 text-rose-600 flex items-center justify-center shrink-0">
+              <Pill className="w-4 h-4" />
+            </div>
+            <div className="text-left">
+              <p className="text-xs font-extrabold leading-tight">Farmacinha</p>
+              <p className="text-[10px] text-muted-foreground leading-tight">Estoque da casa</p>
+            </div>
+          </button>
+
+          <button
+            type="button"
             onClick={() => openCreateProfile()}
             className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl border border-dashed border-border hover:border-teal-500/60 hover:bg-teal-500/5 text-xs font-bold text-muted-foreground hover:text-teal-700 dark:hover:text-teal-300 transition-colors shrink-0 cursor-pointer"
           >
@@ -403,7 +429,10 @@ export default function HealthHubPage() {
           </button>
         </div>
 
-        {/* ==================== PRONTUÁRIO INDIVIDUAL DO MEMBRO ==================== */}
+        {/* ==================== FARMACINHA COLETIVA OU PRONTUÁRIO INDIVIDUAL ==================== */}
+        {cabinetView ? (
+          <GrowthAndCabinetPanel onlyCabinet />
+        ) : (
         <>
             {!loadingProfiles && profiles.length === 0 ? (
               <Card className="border-b-[3px] border-teal-500/30 overflow-hidden print:hidden">
@@ -457,7 +486,7 @@ export default function HealthHubPage() {
                             <span className="px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-extrabold uppercase tracking-wider">
                               {TYPE_META[activeProfile.profile_type || 'child'].label}
                             </span>
-                            {activeProfile.blood_type && (
+                            {activeProfile.profile_type !== 'pet' && activeProfile.blood_type && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/40 border border-white/25 text-[10px] font-extrabold">
                                 <Droplets className="w-3 h-3" /> {activeProfile.blood_type}
                               </span>
@@ -493,10 +522,14 @@ export default function HealthHubPage() {
                             {activeProfile.health_plan && (
                               <span className="inline-flex items-center gap-1">
                                 <CreditCard className="w-3.5 h-3.5" /> {activeProfile.health_plan}
-                                {activeProfile.health_plan_card ? ` • ${activeProfile.health_plan_card}` : ''}
+                                {activeProfile.profile_type !== 'pet' && activeProfile.health_plan_card
+                                  ? ` • ${activeProfile.health_plan_card}`
+                                  : ''}
                               </span>
                             )}
-                            {activeProfile.cns_sus && <span>🪪 SUS: {activeProfile.cns_sus}</span>}
+                            {activeProfile.profile_type !== 'pet' && activeProfile.cns_sus && (
+                              <span>🪪 SUS: {activeProfile.cns_sus}</span>
+                            )}
                             {activeProfile.pediatrician_name && (
                               <span className="inline-flex items-center gap-1">
                                 <Stethoscope className="w-3.5 h-3.5" /> {activeProfile.pediatrician_name}
@@ -514,15 +547,6 @@ export default function HealthHubPage() {
                         >
                           <FileText className="w-4 h-4 text-teal-700" /> Dossiê p/ Consulta
                         </Button>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => syncSosMutation.mutate(activeProfile.id)}
-                          className="bg-white/15 hover:bg-white/25 text-white border border-white/25 font-bold gap-1.5"
-                          title="Enviar sangue, alergias e médico para o Cartão S.O.S."
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" /> Sincronizar S.O.S.
-                        </Button>
                       </div>
                     </div>
                   </div>
@@ -538,7 +562,7 @@ export default function HealthHubPage() {
                   className="space-y-5 print:space-y-0"
                 >
                   {activeProfile.profile_type === 'child' ? (
-                    <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-5 w-full h-auto gap-1 p-1 print:hidden">
+                    <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-6 w-full h-auto gap-1 p-1 print:hidden">
                       <TabsTrigger value="timeline" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Clock className="w-4 h-4 text-teal-600" /> Linha do Tempo
                       </TabsTrigger>
@@ -546,17 +570,20 @@ export default function HealthHubPage() {
                         <Syringe className="w-4 h-4 text-cyan-600" /> Vacinas
                       </TabsTrigger>
                       <TabsTrigger value="meds" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-                        <Pill className="w-4 h-4 text-rose-600" /> Doses &amp; Febre
+                        <Pill className="w-4 h-4 text-indigo-600" /> Medicações
+                      </TabsTrigger>
+                      <TabsTrigger value="sintomas" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
+                        <Thermometer className="w-4 h-4 text-rose-600" /> Sintomas
                       </TabsTrigger>
                       <TabsTrigger value="crescimento" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Ruler className="w-4 h-4 text-emerald-600" /> Crescimento OMS
                       </TabsTrigger>
                       <TabsTrigger value="exames" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-                        <FileText className="w-4 h-4 text-indigo-600" /> Exames &amp; Laudos
+                        <FileText className="w-4 h-4 text-sky-600" /> Exames &amp; Laudos
                       </TabsTrigger>
                     </TabsList>
                   ) : activeProfile.profile_type === 'adult' ? (
-                    <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-5 w-full h-auto gap-1 p-1 print:hidden">
+                    <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-6 w-full h-auto gap-1 p-1 print:hidden">
                       <TabsTrigger value="timeline" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Clock className="w-4 h-4 text-teal-600" /> Linha do Tempo
                       </TabsTrigger>
@@ -564,28 +591,34 @@ export default function HealthHubPage() {
                         <Dumbbell className="w-4 h-4 text-orange-600" /> Corpo &amp; Treinos
                       </TabsTrigger>
                       <TabsTrigger value="exames" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-                        <FileText className="w-4 h-4 text-indigo-600" /> Exames &amp; Laudos
+                        <FileText className="w-4 h-4 text-sky-600" /> Exames &amp; Laudos
                       </TabsTrigger>
                       <TabsTrigger value="meds" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-                        <Pill className="w-4 h-4 text-rose-600" /> Medicações &amp; Vitais
+                        <Pill className="w-4 h-4 text-indigo-600" /> Medicações
+                      </TabsTrigger>
+                      <TabsTrigger value="sintomas" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
+                        <Thermometer className="w-4 h-4 text-rose-600" /> Sintomas
                       </TabsTrigger>
                       <TabsTrigger value="crescimento" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <CalendarCheck2 className="w-4 h-4 text-emerald-600" /> Check-ups &amp; Vacinas
                       </TabsTrigger>
                     </TabsList>
                   ) : (
-                    <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-4 w-full h-auto gap-1 p-1 print:hidden">
+                    <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-5 w-full h-auto gap-1 p-1 print:hidden">
                       <TabsTrigger value="timeline" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Clock className="w-4 h-4 text-teal-600" /> Linha do Tempo
                       </TabsTrigger>
-                      <TabsTrigger value="exames" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-                        <FileText className="w-4 h-4 text-indigo-600" /> Exames &amp; Laudos
-                      </TabsTrigger>
                       <TabsTrigger value="meds" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-                        <Pill className="w-4 h-4 text-rose-600" /> Medicações
+                        <Pill className="w-4 h-4 text-indigo-600" /> Medicações
+                      </TabsTrigger>
+                      <TabsTrigger value="sintomas" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
+                        <Thermometer className="w-4 h-4 text-rose-600" /> Sintomas
                       </TabsTrigger>
                       <TabsTrigger value="crescimento" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <CalendarCheck2 className="w-4 h-4 text-emerald-600" /> Peso, Vacinas &amp; Vet
+                      </TabsTrigger>
+                      <TabsTrigger value="exames" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
+                        <FileText className="w-4 h-4 text-sky-600" /> Exames &amp; Laudos
                       </TabsTrigger>
                     </TabsList>
                   )}
@@ -609,7 +642,11 @@ export default function HealthHubPage() {
                   )}
 
                   <TabsContent value="meds" className="mt-0 print:hidden">
-                    <HealthMedsVitalsPanel profile={activeProfile} />
+                    <HealthMedsVitalsPanel profile={activeProfile} section="meds" />
+                  </TabsContent>
+
+                  <TabsContent value="sintomas" className="mt-0 print:hidden">
+                    <HealthMedsVitalsPanel profile={activeProfile} section="symptoms" />
                   </TabsContent>
 
                   <TabsContent value="crescimento" className="mt-0 print:hidden">
@@ -623,6 +660,7 @@ export default function HealthHubPage() {
               </>
             ) : null}
           </>
+        )}
       </div>
 
       {/* ==================== MODAL: CRIAR / EDITAR PERFIL DE SAÚDE ==================== */}

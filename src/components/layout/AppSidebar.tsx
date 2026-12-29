@@ -38,6 +38,11 @@ import {
   Sparkles,
   Syringe,
   Home,
+  Clock,
+  StickyNote,
+  Wrench,
+  FileSpreadsheet,
+  Boxes,
   LucideIcon,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
@@ -91,33 +96,81 @@ const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'tarefas',
-        title: 'Tarefas & Rotinas',
+        title: 'Tarefas',
         path: '/tarefas',
         icon: CheckSquare,
         iconColor: 'text-sky-600 dark:text-sky-400',
-        keywords: 'tarefas afazeres rotina rotinas habitos horarios consistencia limpeza mural recados avisos postit',
+        keywords: 'tarefas afazeres limpeza pendencias casa',
+      },
+      {
+        id: 'rotinas',
+        title: 'Rotinas & Hábitos',
+        path: '/rotinas',
+        icon: Clock,
+        iconColor: 'text-teal-600 dark:text-teal-400',
+        keywords: 'rotina rotinas habitos horarios consistencia sequencia diaria',
+      },
+      {
+        id: 'recados',
+        title: 'Mural de Recados',
+        path: '/recados',
+        icon: StickyNote,
+        iconColor: 'text-amber-500 dark:text-amber-400',
+        keywords: 'mural recados avisos postit lembretes notas tablet',
+      },
+      {
+        id: 'alimentacao',
+        title: 'Alimentação',
+        path: '/alimentacao',
+        icon: ShoppingCart,
+        iconColor: 'text-orange-600 dark:text-orange-400',
+        keywords: 'alimentacao mercado lista compras dispensa acougue cardapio janta almoco receitas cozinha',
       },
     ],
   },
   {
-    title: 'Casa & Manutenção',
-    icon: Home,
+    title: 'Manutenção',
+    icon: Wrench,
     items: [
       {
-        id: 'casa',
-        title: 'Mercado & Cardápio',
-        path: '/casa',
-        icon: ShoppingCart,
-        iconColor: 'text-orange-600 dark:text-orange-400',
-        keywords: 'mercado lista compras dispensa acougue cardapio janta almoco receitas cozinha',
-      },
-      {
-        id: 'casa-veiculos',
-        title: 'Casa & Veículos',
-        path: '/casa-veiculos',
+        id: 'manut-garagem',
+        title: 'Veículos & Preventivas',
+        path: '/manutencao?tab=garagem',
         icon: Car,
         iconColor: 'text-amber-600 dark:text-amber-400',
-        keywords: 'carro veiculo garagem manutencao oleo revisao projetos reforma obra contatos prestadores eletricista encanador oficina',
+        keywords: 'carro veiculo garagem manutencao oleo revisao preventiva ar condicionado caixa dagua',
+      },
+      {
+        id: 'manut-reparos',
+        title: 'Pequenos Reparos',
+        path: '/manutencao?tab=reparos',
+        icon: Wrench,
+        iconColor: 'text-orange-600 dark:text-orange-400',
+        keywords: 'reparos consertos casa torneira fechadura lampada eletrica hidraulica',
+      },
+      {
+        id: 'manut-orcamentos',
+        title: 'Orçamentos',
+        path: '/manutencao?tab=orcamentos',
+        icon: FileSpreadsheet,
+        iconColor: 'text-teal-600 dark:text-teal-400',
+        keywords: 'orcamentos cotacoes comparativo prestadores servicos',
+      },
+      {
+        id: 'manut-projetos',
+        title: 'Projetos & Obras',
+        path: '/manutencao?tab=projetos',
+        icon: FolderKanban,
+        iconColor: 'text-fuchsia-600 dark:text-fuchsia-400',
+        keywords: 'projetos reforma obra construcao etapas',
+      },
+      {
+        id: 'manut-inventario',
+        title: 'Inventário & Contatos',
+        path: '/manutencao?tab=inventario',
+        icon: Boxes,
+        iconColor: 'text-indigo-600 dark:text-indigo-400',
+        keywords: 'inventario bens eletrodomesticos voltagem serie contatos prestadores eletricista encanador',
       },
     ],
   },
@@ -127,19 +180,11 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       {
         id: 'saude',
-        title: 'Prontuário & Vacinas',
+        title: 'Família',
         path: '/saude',
         icon: HeartPulse,
         iconColor: 'text-rose-600 dark:text-rose-400',
-        keywords: 'saude prontuario vacina vacinacao carteira caderneta sus pni crianca adulto pet febre temperatura consultas exames imc treino crescimento',
-      },
-      {
-        id: 'farmacinha-sos',
-        title: 'Farmacinha & S.O.S.',
-        path: '/farmacinha-sos',
-        icon: Pill,
-        iconColor: 'text-rose-500 dark:text-rose-400',
-        keywords: 'farmacinha remedios estoque validade dipirona paracetamol sos emergencia alergias sangue samu bombeiros hospital',
+        keywords: 'familia saude prontuario vacina vacinacao carteira caderneta sus pni crianca adulto pet febre temperatura consultas exames imc treino crescimento farmacinha remedios sos emergencia',
       },
     ],
   },
@@ -200,16 +245,15 @@ const NAV_SECTIONS: NavSection[] = [
 // Atalhos diretos exibidos somente ao digitar na busca rápida da sidebar
 const SEARCH_SHORTCUTS: NavItem[] = [
   { id: 'sh-vacinas', title: 'Carteira de Vacinação', path: '/saude?tab=vacinas', icon: Syringe, iconColor: 'text-cyan-600', keywords: 'vacina vacinacao carteira caderneta pni sus doses' },
-  { id: 'sh-febre', title: 'Diário de Febre & Doses', path: '/saude?tab=febre', icon: Thermometer, iconColor: 'text-rose-600', keywords: 'febre temperatura remedio dipirona paracetamol pediatra' },
-  { id: 'sh-sos', title: 'Cartão S.O.S. Emergência', path: '/farmacinha-sos?tab=sos', icon: ShieldAlert, iconColor: 'text-rose-600', keywords: 'sos emergencia alergia sangue samu bombeiros hospital', isEmergency: true },
+  { id: 'sh-febre', title: 'Sintomas & Diário de Febre', path: '/saude?tab=sintomas', icon: Thermometer, iconColor: 'text-rose-600', keywords: 'febre temperatura sintomas pressao glicemia remedio dipirona paracetamol pediatra' },
+  { id: 'sh-sos', title: 'Cartão S.O.S. Emergência', path: '/saude?sos=1', icon: ShieldAlert, iconColor: 'text-rose-600', keywords: 'sos emergencia alergia sangue samu bombeiros hospital', isEmergency: true },
   { id: 'sh-cartoes', title: 'Cartões & Faturas', path: '/financas?tab=cartoes', icon: CreditCard, iconColor: 'text-amber-600', keywords: 'cartoes credito fatura limite' },
   { id: 'sh-rateio', title: 'Equilíbrio & Rateio', path: '/financas?tab=rateio', icon: Scale, iconColor: 'text-indigo-600', keywords: 'rateio divisao acerto proporcional' },
-  { id: 'sh-garagem', title: 'Garagem & Manutenção', path: '/casa-veiculos?tab=garagem', icon: Car, iconColor: 'text-amber-600', keywords: 'carro veiculo garagem revisao oleo km' },
-  { id: 'sh-projetos', title: 'Projetos & Obras', path: '/casa-veiculos?tab=projetos', icon: FolderKanban, iconColor: 'text-fuchsia-600', keywords: 'projetos obra reforma' },
-  { id: 'sh-contatos', title: 'Contatos & Prestadores', path: '/casa-veiculos?tab=contatos', icon: Phone, iconColor: 'text-teal-600', keywords: 'contatos prestadores eletricista encanador chaveiro oficina' },
+  { id: 'sh-garagem', title: 'Veículos & Preventivas', path: '/manutencao?tab=garagem', icon: Car, iconColor: 'text-amber-600', keywords: 'carro veiculo garagem revisao oleo km' },
+  { id: 'sh-projetos', title: 'Projetos & Obras', path: '/manutencao?tab=projetos', icon: FolderKanban, iconColor: 'text-fuchsia-600', keywords: 'projetos obra reforma' },
+  { id: 'sh-contatos', title: 'Contatos & Prestadores', path: '/manutencao?tab=contatos', icon: Phone, iconColor: 'text-teal-600', keywords: 'contatos prestadores eletricista encanador chaveiro oficina' },
   { id: 'sh-engajamento', title: 'Pontos, Mesada & Enquetes', path: '/viagens-datas?tab=familia', icon: Trophy, iconColor: 'text-amber-500', keywords: 'pontos recompensas mesada enquetes votacao resumo' },
   { id: 'sh-membros', title: 'Membros da Família', path: '/configuracoes?tab=membros', icon: Users, iconColor: 'text-indigo-600', keywords: 'membros usuarios familia renda' },
-  { id: 'sh-whatsapp', title: 'Bot WhatsApp', path: '/configuracoes?tab=whatsapp', icon: Bot, iconColor: 'text-emerald-600', keywords: 'whatsapp bot qr code automacao' },
   { id: 'sh-config', title: 'Configurações & Backup', path: '/configuracoes', icon: Settings, iconColor: 'text-slate-600', keywords: 'configuracoes backup pin categorias perfil google' },
 ];
 
@@ -344,15 +388,22 @@ export const AppSidebar = () => {
   const pendingTasks = (tasksData?.tasks || []).length;
 
   const getBadgeText = (path: string): string | null => {
-    if (path === '/casa' && pendingShop > 0) return String(pendingShop);
+    if (path === '/alimentacao' && pendingShop > 0) return String(pendingShop);
     if (path === '/tarefas' && pendingTasks > 0) return String(pendingTasks);
     return null;
   };
 
   const isItemActive = (item: NavItem) => {
-    const basePath = item.path.split('?')[0];
+    const [basePath, queryStr] = item.path.split('?');
     if (basePath === '/') return location.pathname === '/';
-    return location.pathname === basePath || location.pathname.startsWith(`${basePath}/`);
+    const pathMatch = location.pathname === basePath || location.pathname.startsWith(`${basePath}/`);
+    if (!pathMatch) return false;
+    if (queryStr) {
+      const targetTab = new URLSearchParams(queryStr).get('tab');
+      const currentTab = new URLSearchParams(location.search).get('tab') || (basePath === '/manutencao' ? 'garagem' : '');
+      return targetTab === currentTab;
+    }
+    return true;
   };
 
   const allItemsFlat = useMemo(() => NAV_SECTIONS.flatMap((s) => s.items), []);
@@ -699,14 +750,14 @@ export const AppSidebar = () => {
       {/* 1. SIDEBAR DESKTOP PERSISTENTE (100% SÓLIDA — PADRÃO ENF+) */}
       <aside
         className={cn(
-          'hidden lg:flex fixed inset-y-0 left-0 z-40 bg-slate-100/95 dark:bg-slate-950 text-foreground border-r border-border/90 flex-col transition-all duration-300 ease-in-out select-none shadow-[2px_0_16px_-6px_rgba(15,23,42,0.08)]',
+          'hidden lg:flex fixed inset-y-0 left-0 z-40 bg-[#d8e1ec] dark:bg-slate-950 text-foreground border-r border-slate-400/55 dark:border-slate-800 flex-col transition-all duration-300 ease-in-out select-none shadow-[4px_0_22px_-8px_rgba(15,23,42,0.18)]',
           isCollapsed ? 'w-[70px]' : 'w-64'
         )}
       >
         {/* Topo / Marca Exclusiva CasaPlan */}
         <div
           className={cn(
-            'h-16 flex items-center border-b border-border/80 px-3.5 shrink-0 bg-white/80 dark:bg-slate-900',
+            'h-16 flex items-center border-b border-slate-400/45 dark:border-slate-800 px-3.5 shrink-0 bg-[#e4ebf3]/95 dark:bg-slate-900',
             isCollapsed ? 'justify-center px-2' : 'justify-between'
           )}
         >
@@ -754,7 +805,7 @@ export const AppSidebar = () => {
         {renderNavLinks(isCollapsed)}
 
         {/* Rodapé Discreto com Configurações & Perfil */}
-        <div className="border-t border-border/80 p-2.5 bg-white/80 dark:bg-slate-900 shrink-0 space-y-2">
+        <div className="border-t border-slate-400/45 dark:border-slate-800 p-2.5 bg-[#e4ebf3]/95 dark:bg-slate-900 shrink-0 space-y-2">
           {!isCollapsed && (
             <Link
               to="/configuracoes"

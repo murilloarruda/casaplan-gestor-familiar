@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { UserPlus, Pencil, Trash2, Shield, Wallet, Mail, Tablet, KeyRound, Copy, ShieldCheck, Loader2, Check } from 'lucide-react';
+import { UserPlus, Pencil, Trash2, Shield, Wallet, Mail, Tablet, KeyRound, Copy, ShieldCheck, Loader2, Check, Link2 } from 'lucide-react';
 import { api, Member } from '@/lib/api';
 import { formatCurrency, getInitials } from '@/lib/format';
 import { useAuth } from '@/hooks/useAuth';
@@ -28,6 +28,9 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
   const [tabletModalOpen, setTabletModalOpen] = useState(false);
   const [tabletPinInput, setTabletPinInput] = useState('');
   const [pairResult, setPairResult] = useState<{ code: string; formatted_code: string; expires_at: string } | null>(null);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [inviteForm, setInviteForm] = useState({ name: '', email: '', relationship: 'Cônjuge / Familiar', role: 'member' as 'member' | 'admin' });
+  const [generatedInviteUrl, setGeneratedInviteUrl] = useState('');
 
   const [form, setForm] = useState({
     name: '',
@@ -48,6 +51,30 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
     queryKey: ['settings'],
     queryFn: () => api.get<{ settings: Record<string, string> }>('/api/settings'),
     enabled: tabletModalOpen,
+  });
+
+  const { data: invitesData } = useQuery({
+    queryKey: ['family-invites'],
+    queryFn: () => api.get<{ invites: any[] }>('/api/invites'),
+    enabled: isAdmin && inviteModalOpen,
+  });
+
+  const createInviteMutation = useMutation({
+    mutationFn: () => api.post<{ id: string; inviteUrl: string; expires_at: string }>('/api/invites', inviteForm),
+    onSuccess: (res) => {
+      setGeneratedInviteUrl(res.inviteUrl);
+      queryClient.invalidateQueries({ queryKey: ['family-invites'] });
+      toast.success('Link de convite criado!');
+    },
+    onError: (err: any) => toast.error(err.message || 'Erro ao criar convite.'),
+  });
+
+  const revokeInviteMutation = useMutation({
+    mutationFn: (id: string) => api.delete(`/api/invites/${id}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['family-invites'] });
+      toast.success('Convite revogado.');
+    },
   });
 
   const configuredPin = (settingsData?.settings?.parental_pin || '').trim();
@@ -171,6 +198,18 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
                   <Tablet className="w-4 h-4" />
                   <span className="hidden sm:inline">Conectar Tablet</span>
                 </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setGeneratedInviteUrl('');
+                    setInviteForm({ name: '', email: '', relationship: 'Cônjuge / Familiar', role: 'member' });
+                    setInviteModalOpen(true);
+                  }}
+                  className="gap-2 border-indigo-600/40 text-indigo-700 dark:text-indigo-300"
+                >
+                  <Link2 className="w-4 h-4" />
+                  <span className="hidden sm:inline">Convidar por Link</span>
+                </Button>
                 <Button onClick={openNew} className="bg-teal-600 hover:bg-teal-700 text-white gap-2">
                   <UserPlus className="w-4 h-4" />
                   <span className="hidden sm:inline">Novo Membro</span>
@@ -194,6 +233,19 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
             >
               <Tablet className="w-4 h-4" />
               <span>Conectar Tablet da Casa</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setGeneratedInviteUrl('');
+                setInviteForm({ name: '', email: '', relationship: 'Cônjuge / Familiar', role: 'member' });
+                setInviteModalOpen(true);
+              }}
+              className="gap-2 border-indigo-600/40 text-indigo-700 dark:text-indigo-300 font-bold"
+            >
+              <Link2 className="w-4 h-4" />
+              <span>Convidar por Link</span>
             </Button>
             <Button size="sm" onClick={openNew} className="bg-teal-600 hover:bg-teal-700 text-white gap-2">
               <UserPlus className="w-4 h-4" />
@@ -514,6 +566,125 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
               </Button>
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal: Convidar Familiar por Link Único */}
+      <Dialog open={inviteModalOpen} onOpenChange={setInviteModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Link2 className="w-5 h-5 text-indigo-600" /> Convidar Familiar por Link
+            </DialogTitle>
+            <DialogDescription>
+              Envie o link pelo WhatsApp ou e-mail para a pessoa escolher a própria senha e entrar na casa.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              createInviteMutation.mutate();
+            }}
+            className="space-y-3"
+          >
+            <div className="space-y-1.5">
+              <Label>Nome da pessoa *</Label>
+              <Input
+                value={inviteForm.name}
+                onChange={(e) => setInviteForm({ ...inviteForm, name: e.target.value })}
+                placeholder="Ex: Maria"
+                required
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Papel na casa</Label>
+                <Input
+                  value={inviteForm.relationship}
+                  onChange={(e) => setInviteForm({ ...inviteForm, relationship: e.target.value })}
+                  placeholder="Cônjuge, Filho..."
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Permissão</Label>
+                <Select
+                  value={inviteForm.role}
+                  onValueChange={(v) => setInviteForm({ ...inviteForm, role: v as 'member' | 'admin' })}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="member">Membro</SelectItem>
+                    <SelectItem value="admin">Administrador</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>E-mail (opcional — envia automático se SMTP ativo)</Label>
+              <Input
+                type="email"
+                value={inviteForm.email}
+                onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })}
+                placeholder="maria@email.com"
+              />
+            </div>
+
+            <Button type="submit" disabled={createInviteMutation.isPending} className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold gap-2">
+              {createInviteMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
+              Gerar Link de Convite
+            </Button>
+          </form>
+
+          {generatedInviteUrl && (
+            <div className="p-3 rounded-xl border border-teal-500/30 bg-teal-500/10 space-y-2">
+              <p className="text-xs font-bold text-teal-800 dark:text-teal-200">Link pronto (válido por 7 dias):</p>
+              <div className="flex gap-2">
+                <Input readOnly value={generatedInviteUrl} className="text-xs font-mono h-8" />
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 shrink-0 gap-1"
+                  onClick={() => {
+                    navigator.clipboard.writeText(generatedInviteUrl);
+                    toast.success('Link copiado! Cole no WhatsApp da pessoa.');
+                  }}
+                >
+                  <Copy className="w-3.5 h-3.5" /> Copiar
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {(invitesData?.invites || []).filter((i) => !i.accepted_at).length > 0 && (
+            <div className="pt-2 border-t space-y-1.5 max-h-40 overflow-y-auto">
+              <p className="text-[11px] font-bold uppercase text-muted-foreground">Convites pendentes</p>
+              {(invitesData?.invites || [])
+                .filter((i) => !i.accepted_at)
+                .map((inv) => (
+                  <div key={inv.id} className="flex items-center justify-between text-xs p-2 rounded-lg bg-muted/40 border">
+                    <div className="truncate">
+                      <span className="font-semibold">{inv.name}</span>
+                      <span className="text-muted-foreground ml-1.5">({inv.relationship || inv.role})</span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-6 w-6 text-rose-600"
+                      onClick={() => revokeInviteMutation.mutate(inv.id)}
+                      title="Revogar convite"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
+                ))}
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>

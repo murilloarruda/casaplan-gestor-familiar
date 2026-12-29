@@ -6,12 +6,8 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
-  RefreshCw,
-  Copy,
   Trash2,
   MapPin,
-  CalendarCheck2,
-  Unlink,
   Clock,
   Pencil,
 } from 'lucide-react';
@@ -21,6 +17,7 @@ import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
 import { useConfirm } from '@/components/ConfirmDialog';
 import { useAppSidebar } from '@/contexts/SidebarContext';
+import { ExternalCalendarsCard } from '@/components/calendar/ExternalCalendarsCard';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -292,88 +289,47 @@ export default function CalendarPage() {
       />
 
       <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-5">
-        {/* Barra de Integração Google Calendar & Filtros */}
-        <Card className="bg-blue-500/5 border-blue-500/20">
-          <CardContent className="p-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-blue-700 dark:text-blue-300">
-                <CalendarCheck2 className="w-4 h-4" />
-                <span>Google Calendar</span>
-              </div>
-
-              {gcalStatus?.connected ? (
-                <div className="flex items-center gap-2">
-                  <Badge className="bg-emerald-600 text-white">Conectado</Badge>
-                  <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => syncGoogleMutation.mutate()} disabled={syncGoogleMutation.isPending}>
-                    <RefreshCw className={`w-3 h-3 ${syncGoogleMutation.isPending ? 'animate-spin' : ''}`} /> Sincronizar Agora
-                  </Button>
-                  <Button size="sm" variant="ghost" className="h-7 text-xs gap-1 text-muted-foreground" onClick={disconnectGoogle}>
-                    <Unlink className="w-3 h-3" /> Desconectar
-                  </Button>
-                </div>
-              ) : (
-                <div className="flex flex-wrap items-center gap-2">
-                  {gcalStatus?.oauthConfigured && (
-                    <Button size="sm" variant="default" className="h-7 text-xs bg-blue-600 hover:bg-blue-700 text-white" onClick={connectGoogle}>
-                      Conectar Conta Google
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs gap-1.5"
-                    onClick={() => {
-                      navigator.clipboard.writeText(gcalStatus?.icsFeedUrl || '');
-                      toast.success('Link .ics copiado! No Google Calendar, vá em Outras Agendas (+) → Do URL.');
-                    }}
-                  >
-                    <Copy className="w-3 h-3" /> Copiar Feed .ics p/ Google Calendar
-                  </Button>
-                </div>
-              )}
+        {/* Seletor de Visão (Hoje | Semana | Mês), Filtros & Navegação */}
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-card border border-border/80 rounded-2xl p-3 shadow-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex rounded-xl bg-muted/70 p-1 gap-1">
+              {(
+                [
+                  { id: 'day', label: 'Hoje' },
+                  { id: 'week', label: 'Semana' },
+                  { id: 'month', label: 'Mês' },
+                ] as const
+              ).map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => {
+                    setViewMode(mode.id);
+                    if (mode.id === 'day' && selectedDay.slice(0, 7) !== month) {
+                      setMonth(selectedDay.slice(0, 7));
+                    }
+                  }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    viewMode === mode.id
+                      ? 'bg-teal-600 text-white shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              ))}
             </div>
 
-            <div className="flex items-center gap-4 text-xs">
+            <div className="flex items-center gap-3 text-xs font-medium">
               <label className="flex items-center gap-1.5 cursor-pointer">
                 <Checkbox checked={showBills} onCheckedChange={(v) => setShowBills(Boolean(v))} />
-                <span>Mostrar contas/salários</span>
+                <span>Contas/salários</span>
               </label>
               <label className="flex items-center gap-1.5 cursor-pointer">
                 <Checkbox checked={showTasks} onCheckedChange={(v) => setShowTasks(Boolean(v))} />
-                <span>Mostrar tarefas</span>
+                <span>Tarefas</span>
               </label>
             </div>
-          </CardContent>
-        </Card>
-
-        {/* Seletor de Visão (Hoje | Semana | Mês) & Navegação */}
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-card/80 border border-border/70 rounded-2xl p-3">
-          <div className="inline-flex rounded-xl bg-muted/60 p-1 gap-1">
-            {(
-              [
-                { id: 'day', label: 'Hoje' },
-                { id: 'week', label: 'Semana' },
-                { id: 'month', label: 'Mês' },
-              ] as const
-            ).map((mode) => (
-              <button
-                key={mode.id}
-                type="button"
-                onClick={() => {
-                  setViewMode(mode.id);
-                  if (mode.id === 'day' && selectedDay.slice(0, 7) !== month) {
-                    setMonth(selectedDay.slice(0, 7));
-                  }
-                }}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  viewMode === mode.id
-                    ? 'bg-teal-600 text-white shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                {mode.label}
-              </button>
-            ))}
           </div>
 
           <div className="flex items-center gap-2">
@@ -757,6 +713,15 @@ export default function CalendarPage() {
           </Card>
         </div>
         )}
+
+        {/* Google Calendar (Exportar / OAuth) & Agendas Compartilhadas Importadas (.ics) */}
+        <ExternalCalendarsCard
+          gcalStatus={gcalStatus}
+          syncGooglePending={syncGoogleMutation.isPending}
+          onSyncGoogle={() => syncGoogleMutation.mutate()}
+          onConnectGoogle={connectGoogle}
+          onDisconnectGoogle={disconnectGoogle}
+        />
       </div>
 
       {/* Modal Novo / Editar Compromisso */}

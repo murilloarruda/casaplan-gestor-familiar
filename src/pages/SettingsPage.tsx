@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Save, Tag, Copy, RefreshCw, CalendarCheck2, Download, Upload, Lock, BellRing, HardDrive, ArrowRight } from 'lucide-react';
+import { Save, Tag, Copy, RefreshCw, CalendarCheck2, Download, Upload, Lock, BellRing, HardDrive, ArrowRight, Bell, Trash2, AlertTriangle, Loader2 } from 'lucide-react';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
 import { api, Category, getAuthToken } from '@/lib/api';
 import { getLocalTodayISO } from '@/lib/format';
@@ -19,10 +20,114 @@ import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 export default function SettingsPage({ embedded = false }: { embedded?: boolean } = {}) {
-  const { user, isAdmin, refreshUser } = useAuth();
+  const { user, isAdmin, refreshUser, signOut } = useAuth();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
   const { isTabletDevice, setIsTabletDevice, setIsKioskMode } = useAppSidebar();
+
+  const [pushBusy, setPushBusy] = useState(false);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteMode, setDeleteMode] = useState<'member' | 'family'>('member');
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
+
+  const { data: pushStatus, refetch: refetchPush } = useQuery({
+    queryKey: ['push-status'],
+    queryFn: () => api.get<{ vapidReady: boolean; subscriptionsCount: number }>('/api/push/status'),
+  });
+
+  const urlBase64ToUint8Array = (base64String: string) => {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const rawData = window.atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) outputArray[i] = rawData.charCodeAt(i);
+    return outputArray;
+  };
+
+  const handleEnablePush = async () => {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      toast.error('Este navegador não suporta notificações Web Push.');
+      return;
+    }
+    setPushBusy(true);
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        toast.error('Permissão de notificação negada pelo navegador.');
+        return;
+      }
+      const { publicKey } = await api.get<{ publicKey: string }>('/api/push/vapid-public-key');
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey),
+      });
+      await api.post('/api/push/subscribe', { subscription: sub.toJSON() });
+      await refetchPush();
+      toast.success('Notificações Push ativadas neste aparelho!');
+    } catch (err: any) {
+      toast.error(err.message || 'Não foi possível ativar as notificações.');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleDisablePush = async () => {
+    setPushBusy(true);
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) {
+          await api.post('/api/push/unsubscribe', { endpoint: sub.endpoint });
+          await sub.unsubscribe();
+        } else {
+          await api.post('/api/push/unsubscribe', {});
+        }
+      }
+      await refetchPush();
+      toast.success('Notificações Push desativadas neste aparelho.');
+    } catch (err: any) {
+      toast.error(err.message || 'Erro ao desativar notificações.');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleTestPush = async () => {
+    setPushBusy(true);
+    try {
+      await api.post('/api/push/test', {});
+      toast.success('Notificação de teste enviada!');
+    } catch (err: any) {
+      toast.error(err.message || 'Erro ao enviar teste.');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleDeleteAccountSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDeletingAccount(true);
+    try {
+      await api.post('/api/auth/delete-account', {
+        password: deletePassword,
+        mode: deleteMode,
+        confirmText: deleteConfirmText,
+      });
+      toast.success(deleteMode === 'family' ? 'Casa e dados excluídos permanentemente.' : 'Sua conta foi excluída.');
+      setDeleteModalOpen(false);
+      signOut();
+      navigate('/apresentacao', { replace: true });
+    } catch (err: any) {
+      toast.error(err.message || 'Não foi possível concluir a exclusão.');
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
 
   const [profileForm, setProfileForm] = useState({
     name: user?.name || '',
@@ -497,7 +602,150 @@ export default function SettingsPage({ embedded = false }: { embedded?: boolean 
             </Link>
           </CardContent>
         </Card>
+
+        {/* Notificações Web Push Nativas (PWA) */}
+        <Card>
+          <CardHeader className="pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Bell className="w-5 h-5 text-teal-600" /> Notificações Push no Celular / Tablet (PWA)
+                </CardTitle>
+                <CardDescription>
+                  Receba alertas nativos de horário de medicação, lembretes e avisos da casa sem precisar de WhatsApp.
+                </CardDescription>
+              </div>
+              <Badge variant={pushStatus?.subscriptionsCount ? 'default' : 'secondary'}>
+                {pushStatus?.subscriptionsCount ? `${pushStatus.subscriptionsCount} aparelho(s) ativo(s)` : 'Inativo neste usuário'}
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="flex flex-wrap items-center gap-2.5">
+            <Button
+              type="button"
+              size="sm"
+              disabled={pushBusy}
+              onClick={handleEnablePush}
+              className="bg-teal-600 hover:bg-teal-700 text-white font-bold gap-1.5"
+            >
+              {pushBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <BellRing className="w-4 h-4" />}
+              Ativar neste Aparelho
+            </Button>
+            {Boolean(pushStatus?.subscriptionsCount) && (
+              <>
+                <Button type="button" size="sm" variant="outline" disabled={pushBusy} onClick={handleTestPush}>
+                  Enviar Teste
+                </Button>
+                <Button type="button" size="sm" variant="ghost" className="text-rose-600" disabled={pushBusy} onClick={handleDisablePush}>
+                  Desativar
+                </Button>
+              </>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Zona de Privacidade & Exclusão (LGPD) */}
+        {user?.role !== 'tablet' && (
+          <Card className="border-rose-500/35 bg-rose-500/[0.03]">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base flex items-center gap-2 text-rose-700 dark:text-rose-400">
+                <AlertTriangle className="w-5 h-5" /> Privacidade &amp; Encerramento (LGPD)
+              </CardTitle>
+              <CardDescription>
+                Recomendamos baixar o backup em JSON acima antes de excluir sua conta ou encerrar os dados da família.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap gap-2.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 gap-1.5"
+                onClick={() => {
+                  setDeleteMode('member');
+                  setDeletePassword('');
+                  setDeleteConfirmText('');
+                  setDeleteModalOpen(true);
+                }}
+              >
+                <Trash2 className="w-4 h-4" /> Excluir minha Conta
+              </Button>
+              {isAdmin && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  className="gap-1.5"
+                  onClick={() => {
+                    setDeleteMode('family');
+                    setDeletePassword('');
+                    setDeleteConfirmText('');
+                    setDeleteModalOpen(true);
+                  }}
+                >
+                  <Trash2 className="w-4 h-4" /> Encerrar e Excluir toda a Casa
+                </Button>
+              )}
+            </CardContent>
+          </Card>
+        )}
       </div>
+
+      {/* Modal de Confirmação de Exclusão LGPD */}
+      <Dialog open={deleteModalOpen} onOpenChange={setDeleteModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-rose-600">
+              <AlertTriangle className="w-5 h-5" />
+              {deleteMode === 'family' ? 'Encerrar e Excluir toda a Casa' : 'Excluir minha Conta'}
+            </DialogTitle>
+            <DialogDescription>
+              {deleteMode === 'family'
+                ? 'Esta ação é irreversível e apaga todos os membros, transações, documentos, exames, fotos e configurações desta família.'
+                : 'Esta ação é irreversível e remove seu acesso pessoal desta família.'}
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleDeleteAccountSubmit} className="space-y-3">
+            <div className="space-y-1.5">
+              <Label>Sua senha atual *</Label>
+              <Input
+                type="password"
+                value={deletePassword}
+                onChange={(e) => setDeletePassword(e.target.value)}
+                placeholder="Digite sua senha"
+                required
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>
+                Digite{' '}
+                <code className="font-mono font-bold text-rose-600">
+                  {deleteMode === 'family' ? 'EXCLUIR CASA' : 'EXCLUIR CONTA'}
+                </code>{' '}
+                para confirmar *
+              </Label>
+              <Input
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value)}
+                placeholder={deleteMode === 'family' ? 'EXCLUIR CASA' : 'EXCLUIR CONTA'}
+                required
+              />
+            </div>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setDeleteModalOpen(false)}>
+                Cancelar
+              </Button>
+              <Button type="submit" variant="destructive" disabled={deletingAccount} className="gap-1.5">
+                {deletingAccount && <Loader2 className="w-4 h-4 animate-spin" />}
+                Confirmar Exclusão
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

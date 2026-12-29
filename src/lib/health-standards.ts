@@ -79,13 +79,16 @@ export interface HealthMedication {
 export interface HealthVital {
   id: string;
   profile_id: string;
+  symptom_category?: string | null;
   measured_at: string;
   systolic: number | null;
   diastolic: number | null;
   heart_rate: number | null;
+  spo2?: number | null;
   glucose_mgdl: number | null;
   weight_kg: number | null;
   pain_or_symptom: string | null;
+  clinical_details?: Record<string, any> | null;
   notes: string | null;
 }
 

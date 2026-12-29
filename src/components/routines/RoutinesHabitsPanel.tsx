@@ -27,6 +27,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
@@ -66,9 +67,11 @@ interface RoutineItem {
   member_id: string | null;
   person_name: string;
   title: string;
+  kind?: 'routine' | 'habit';
   scheduled_time: string | null;
   category: string;
   days_of_week: string;
+  weekly_goal?: number;
   color: string;
   visibility?: 'family' | 'private';
   expected_on_date: boolean;
@@ -102,11 +105,13 @@ export function RoutinesHabitsPanel() {
   const todayISO = toLocalISO(new Date());
   const [selectedDate, setSelectedDate] = useState(todayISO);
   const [selectedPerson, setSelectedPerson] = useState<string>('');
+  const [activeTab, setActiveTab] = useState<'routine' | 'habit'>('routine');
 
-  // Form rápido de nova rotina
+  // Form rápido de nova rotina ou hábito
   const [newTime, setNewTime] = useState('08:00');
   const [newTitle, setNewTitle] = useState('');
   const [newCategory, setNewCategory] = useState('Manhã');
+  const [newWeeklyGoal, setNewWeeklyGoal] = useState(5);
   const [newDays, setNewDays] = useState<number[]>([0, 1, 2, 3, 4, 5, 6]);
   const [newPrivate, setNewPrivate] = useState(false);
 
@@ -114,8 +119,10 @@ export function RoutinesHabitsPanel() {
   const [editing, setEditing] = useState<{
     id: string;
     title: string;
+    kind: 'routine' | 'habit';
     scheduled_time: string;
     category: string;
+    weekly_goal: number;
     visibility: 'family' | 'private';
     days: number[];
   } | null>(null);
@@ -146,23 +153,27 @@ export function RoutinesHabitsPanel() {
   );
 
   const addMutation = useMutation({
-    mutationFn: (override?: { time: string; title: string; category: string }) =>
-      api.post('/api/routines', {
+    mutationFn: (override?: { time: string; title: string; category: string; kind?: 'routine' | 'habit' }) => {
+      const targetKind = override?.kind || activeTab;
+      return api.post('/api/routines', {
         member_id: activePersonObj?.member_id || null,
         person_name: activePersonObj?.name || user?.name || 'Família',
         title: override ? override.title : newTitle.trim(),
-        scheduled_time: override ? override.time : newTime || null,
+        kind: targetKind,
+        scheduled_time: targetKind === 'routine' ? (override ? override.time : newTime || null) : null,
         category: override ? override.category : newCategory,
         days_of_week: (newDays.length > 0 ? newDays : [0, 1, 2, 3, 4, 5, 6]).sort().join(','),
+        weekly_goal: targetKind === 'habit' ? newWeeklyGoal : 7,
         color: activePersonObj?.color || '#0d9488',
         visibility: newPrivate ? 'private' : 'family',
-      }),
+      });
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['routines'] });
       setNewTitle('');
-      toast.success('Rotina adicionada!');
+      toast.success(activeTab === 'habit' ? 'Hábito adicionado!' : 'Rotina adicionada!');
     },
-    onError: (err: any) => toast.error(err.message || 'Erro ao adicionar rotina.'),
+    onError: (err: any) => toast.error(err.message || 'Erro ao adicionar.'),
   });
 
   const updateMutation = useMutation({
@@ -170,8 +181,10 @@ export function RoutinesHabitsPanel() {
       if (!editing) return Promise.resolve();
       return api.put(`/api/routines/${editing.id}`, {
         title: editing.title.trim(),
-        scheduled_time: editing.scheduled_time || null,
+        kind: editing.kind,
+        scheduled_time: editing.kind === 'routine' ? editing.scheduled_time || null : null,
         category: editing.category,
+        weekly_goal: editing.weekly_goal,
         visibility: editing.visibility,
         days_of_week: (editing.days.length > 0 ? editing.days : [0, 1, 2, 3, 4, 5, 6]).sort().join(','),
       });
@@ -199,7 +212,10 @@ export function RoutinesHabitsPanel() {
     },
   });
 
-  const routines = data?.routines || [];
+  const allRoutines = data?.routines || [];
+  const routines = allRoutines.filter((r) => (r.kind || (r.scheduled_time ? 'routine' : 'habit')) === activeTab);
+  const routineCount = allRoutines.filter((r) => (r.kind || (r.scheduled_time ? 'routine' : 'habit')) === 'routine').length;
+  const habitCount = allRoutines.filter((r) => (r.kind || (r.scheduled_time ? 'routine' : 'habit')) === 'habit').length;
   const todayRoutines = routines.filter((r) => r.expected_on_date);
   const offDayRoutines = routines.filter((r) => !r.expected_on_date);
   const summary = data?.summary;
@@ -339,12 +355,27 @@ export function RoutinesHabitsPanel() {
         </Card>
       </div>
 
-      {/* Criação Rápida de Rotina por Horário */}
+      {/* Seletor claro: Rotina Diária (horários) vs Hábitos & Metas (consistência) */}
+      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'routine' | 'habit')}>
+        <TabsList className="grid grid-cols-2 w-full max-w-md h-auto p-1">
+          <TabsTrigger value="routine" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
+            <Clock className="w-4 h-4 text-teal-600" /> Rotina Diária ({routineCount})
+          </TabsTrigger>
+          <TabsTrigger value="habit" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
+            <Flame className="w-4 h-4 text-orange-500" /> Hábitos &amp; Metas ({habitCount})
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
+
+      {/* Criação Rápida */}
       <Card className="border-b-[3px]">
         <CardHeader className="pb-2.5">
           <CardTitle className="text-sm flex items-center gap-2">
-            <Clock className="w-4 h-4 text-teal-600" />
-            Nova Rotina / Hábito para {activePersonObj?.name || 'Membro'}
+            {activeTab === 'routine' ? (
+              <><Clock className="w-4 h-4 text-teal-600" /> Novo Horário na Rotina de {activePersonObj?.name || 'Membro'}</>
+            ) : (
+              <><Flame className="w-4 h-4 text-orange-500" /> Novo Hábito / Meta para {activePersonObj?.name || 'Membro'}</>
+            )}
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -355,17 +386,35 @@ export function RoutinesHabitsPanel() {
             }}
             className="flex flex-wrap gap-2"
           >
-            <Input
-              type="time"
-              value={newTime}
-              onChange={(e) => setNewTime(e.target.value)}
-              className="w-28 h-10 font-mono font-bold"
-              title="Horário previsto"
-            />
+            {activeTab === 'routine' ? (
+              <Input
+                type="time"
+                value={newTime}
+                onChange={(e) => setNewTime(e.target.value)}
+                className="w-28 h-10 font-mono font-bold"
+                title="Horário previsto"
+                required
+              />
+            ) : (
+              <Select value={String(newWeeklyGoal)} onValueChange={(v) => setNewWeeklyGoal(Number(v))}>
+                <SelectTrigger className="w-36 h-10 text-xs font-bold" title="Meta semanal">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {[1, 2, 3, 4, 5, 6, 7].map((n) => (
+                    <SelectItem key={n} value={String(n)}>Meta: {n}x / sem</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
             <Input
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
-              placeholder="Ex: Fazer café, Ir para academia, Ver e-mail..."
+              placeholder={
+                activeTab === 'routine'
+                  ? 'Ex: Fazer café, Levar na escola, Ver e-mail...'
+                  : 'Ex: Ir para academia, Beber 2L de água, Ler 15 min...'
+              }
               className="flex-1 min-w-[200px] h-10"
               required
             />
@@ -525,14 +574,21 @@ export function RoutinesHabitsPanel() {
                           <Lock className="w-2.5 h-2.5" /> Privado
                         </Badge>
                       )}
-                      {r.current_streak > 0 && (
-                        <span className="inline-flex items-center gap-0.5 text-[11px] font-extrabold text-orange-600 dark:text-orange-400">
-                          <Flame className="w-3 h-3" /> {r.current_streak}d seguidos
-                        </span>
+                      {activeTab === 'habit' && (
+                        <>
+                          <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
+                            • {r.last_7_days.filter((d) => d.done).length}/{r.weekly_goal || 7} na semana
+                          </span>
+                          {r.current_streak > 0 && (
+                            <span className="inline-flex items-center gap-0.5 text-[11px] font-extrabold text-orange-600 dark:text-orange-400">
+                              <Flame className="w-3 h-3" /> {r.current_streak}d seguidos
+                            </span>
+                          )}
+                          <span className={cn('text-[11px] font-bold', consistencyColor(r.consistency_30d))}>
+                            • {r.consistency_30d}% (30d)
+                          </span>
+                        </>
                       )}
-                      <span className={cn('text-[11px] font-bold', consistencyColor(r.consistency_30d))}>
-                        • {r.consistency_30d}% (30d)
-                      </span>
                     </div>
                   </div>
                 </div>
@@ -569,8 +625,10 @@ export function RoutinesHabitsPanel() {
                         setEditing({
                           id: r.id,
                           title: r.title,
+                          kind: r.kind || (r.scheduled_time ? 'routine' : 'habit'),
                           scheduled_time: r.scheduled_time || '',
                           category: r.category || 'Rotina',
+                          weekly_goal: r.weekly_goal || 7,
                           visibility: r.visibility === 'private' ? 'private' : 'family',
                           days: String(r.days_of_week || '0,1,2,3,4,5,6')
                             .split(',')
@@ -620,11 +678,11 @@ export function RoutinesHabitsPanel() {
         </div>
       )}
 
-      {/* Modal Editar Rotina */}
+      {/* Modal Editar Rotina / Hábito */}
       <Dialog open={Boolean(editing)} onOpenChange={(o) => !o && setEditing(null)}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Editar Rotina / Hábito</DialogTitle>
+            <DialogTitle>{editing?.kind === 'habit' ? 'Editar Hábito' : 'Editar Rotina'}</DialogTitle>
           </DialogHeader>
           {editing && (
             <form
@@ -635,14 +693,28 @@ export function RoutinesHabitsPanel() {
               className="space-y-4"
             >
               <div className="grid grid-cols-3 gap-2">
-                <div className="space-y-1.5">
-                  <Label>Horário</Label>
-                  <Input
-                    type="time"
-                    value={editing.scheduled_time}
-                    onChange={(e) => setEditing({ ...editing, scheduled_time: e.target.value })}
-                  />
-                </div>
+                {editing.kind === 'routine' ? (
+                  <div className="space-y-1.5">
+                    <Label>Horário</Label>
+                    <Input
+                      type="time"
+                      value={editing.scheduled_time}
+                      onChange={(e) => setEditing({ ...editing, scheduled_time: e.target.value })}
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <Label>Meta / sem</Label>
+                    <Select value={String(editing.weekly_goal)} onValueChange={(v) => setEditing({ ...editing, weekly_goal: Number(v) })}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {[1, 2, 3, 4, 5, 6, 7].map((n) => (
+                          <SelectItem key={n} value={String(n)}>{n}x / sem</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
                 <div className="col-span-2 space-y-1.5">
                   <Label>Título</Label>
                   <Input

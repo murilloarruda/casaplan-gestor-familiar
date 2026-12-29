@@ -356,8 +356,8 @@ export function HealthFeverTracker({
           </DialogHeader>
 
           <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
                 <Label>Data e Hora</Label>
                 <Input
                   type="datetime-local"
@@ -365,7 +365,7 @@ export function HealthFeverTracker({
                   onChange={(e) => setForm((p) => ({ ...p, measured_at: e.target.value }))}
                 />
               </div>
-              <div>
+              <div className="space-y-1">
                 <Label>Temperatura (°C)</Label>
                 <Input
                   placeholder="Ex: 38,4"

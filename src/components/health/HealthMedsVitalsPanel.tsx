@@ -34,9 +34,9 @@ import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
-import type { HealthProfile, HealthMedication, HealthVital } from '@/lib/health-standards';
+import type { HealthProfile, HealthMedication } from '@/lib/health-standards';
 import { useConfirm } from '@/components/ConfirmDialog';
-import { HealthFeverTracker } from '@/components/health/HealthFeverTracker';
+import { HealthSymptomsPanel } from '@/components/health/HealthSymptomsPanel';
 
 function classifyBP(sys: number | null, dia: number | null) {
   if (!sys || !dia) return null;
@@ -45,12 +45,20 @@ function classifyBP(sys: number | null, dia: number | null) {
   return { label: 'Normal', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' };
 }
 
-export function HealthMedsVitalsPanel({ profile }: { profile: HealthProfile }) {
+export function HealthMedsVitalsPanel({
+  profile,
+  section = 'all',
+}: {
+  profile: HealthProfile;
+  section?: 'meds' | 'symptoms' | 'all';
+}) {
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
   const isChild = profile.profile_type === 'child';
   const isAdult = profile.profile_type === 'adult';
   const isPet = profile.profile_type === 'pet';
+  const showMeds = section === 'all' || section === 'meds';
+  const showSymptoms = section === 'all' || section === 'symptoms';
 
   // Modal Medicação
   const [medOpen, setMedOpen] = useState(false);
@@ -91,7 +99,7 @@ export function HealthMedsVitalsPanel({ profile }: { profile: HealthProfile }) {
   const { data: vitalsData } = useQuery({
     queryKey: ['health-vitals', profile.id],
     queryFn: () => api.get<{ vitals: HealthVital[] }>(`/api/health/vitals?profile_id=${profile.id}`),
-    enabled: isAdult,
+    enabled: isAdult && showSymptoms,
   });
 
   const meds = medsData?.medications || [];
@@ -221,7 +229,7 @@ export function HealthMedsVitalsPanel({ profile }: { profile: HealthProfile }) {
   return (
     <div className="space-y-6">
       {/* ==================== CRIANÇA: TABELA DE DOSES PRESCRITAS PELO PEDIATRA ==================== */}
-      {isChild && (
+      {showMeds && isChild && (
         <Card className="border-b-[3px] border-cyan-500/30">
           <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -308,6 +316,7 @@ export function HealthMedsVitalsPanel({ profile }: { profile: HealthProfile }) {
       )}
 
       {/* ==================== USO CONTÍNUO / SUPLEMENTOS (ADULTO & CRIANÇA) ==================== */}
+      {showMeds && (
       <Card className="border-b-[3px]">
         <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -417,8 +426,10 @@ export function HealthMedsVitalsPanel({ profile }: { profile: HealthProfile }) {
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* ==================== TRATAMENTOS ATIVOS COM CHECKLIST (EX: ANTIBIÓTICO) ==================== */}
+      {showMeds && (
       <Card className="border-b-[3px]">
         <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -485,95 +496,10 @@ export function HealthMedsVitalsPanel({ profile }: { profile: HealthProfile }) {
           )}
         </CardContent>
       </Card>
-
-      {/* ==================== DIÁRIO DE FEBRE & REMÉDIOS CONTEXTUALIZADO (CRIANÇA & ADULTO) ==================== */}
-      {!isPet && <HealthFeverTracker profile={profile} prescribedGuides={pediatricGuides} />}
-
-      {/* ==================== ADULTO: MONITOR DE SINAIS VITAIS (PRESSÃO, GLICEMIA, ENXAQUECA) ==================== */}
-      {isAdult && (
-        <Card className="border-b-[3px] border-rose-500/25">
-          <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <CardTitle className="text-base flex items-center gap-2">
-                <Activity className="w-5 h-5 text-rose-600" />
-                Monitor de Sinais Vitais &amp; Sintomas
-              </CardTitle>
-              <CardDescription>
-                Pressão arterial, frequência cardíaca, glicemia, peso e episódios de enxaqueca/dor
-              </CardDescription>
-            </div>
-            <Button size="sm" onClick={() => setVitalOpen(true)} className="bg-rose-600 hover:bg-rose-700 text-white gap-1.5 font-bold">
-              <Plus className="w-4 h-4" /> Registrar Medição
-            </Button>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {bpChartData.length >= 2 && (
-              <div className="h-48 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={bpChartData}>
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-                    <XAxis dataKey="data" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} />
-                    <Tooltip />
-                    <Legend />
-                    <Line type="monotone" dataKey="sistolica" name="Sistólica (mmHg)" stroke="#e11d48" strokeWidth={2.5} dot={{ r: 3.5 }} />
-                    <Line type="monotone" dataKey="diastolica" name="Diastólica (mmHg)" stroke="#0284c7" strokeWidth={2.5} dot={{ r: 3.5 }} />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-
-            {vitals.length === 0 ? (
-              <p className="text-xs text-muted-foreground text-center py-4">
-                Nenhuma medição registrada ainda para {profile.name}.
-              </p>
-            ) : (
-              <div className="divide-y divide-border rounded-xl border overflow-hidden">
-                {vitals.slice(0, 15).map((v) => {
-                  const bp = classifyBP(v.systolic, v.diastolic);
-                  return (
-                    <div key={v.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs bg-card">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="font-bold tabular-nums">{formatDateTimeBR(v.measured_at)}</span>
-                        {v.systolic && v.diastolic && (
-                          <span className="font-extrabold tabular-nums">
-                            ❤️ {v.systolic}/{v.diastolic} mmHg
-                          </span>
-                        )}
-                        {bp && <Badge className={cn('text-[10px]', bp.cls)}>{bp.label}</Badge>}
-                        {v.heart_rate && <span className="text-muted-foreground">{v.heart_rate} bpm</span>}
-                        {v.glucose_mgdl && <span className="font-semibold">🩸 {v.glucose_mgdl} mg/dL</span>}
-                        {v.weight_kg && (
-                          <span className="inline-flex items-center gap-0.5 text-muted-foreground">
-                            <Scale className="w-3 h-3" /> {v.weight_kg} kg
-                          </span>
-                        )}
-                        {v.pain_or_symptom && <Badge variant="outline" className="text-[10px]">{v.pain_or_symptom}</Badge>}
-                      </div>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="h-7 w-7 text-destructive shrink-0"
-                        onClick={async () => {
-                          const ok = await confirmDialog({
-                            title: 'Excluir sinal vital?',
-                            description: 'Esta aferição será removida do histórico.',
-                            confirmText: 'Excluir',
-                            variant: 'destructive',
-                          });
-                          if (ok) deleteVitalMutation.mutate(v.id);
-                        }}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </Button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </CardContent>
-        </Card>
       )}
+
+      {/* ==================== PRONTUÁRIO DINÂMICO DE SINTOMAS & SSVV (CRIANÇA, ADULTO & PET) ==================== */}
+      {showSymptoms && <HealthSymptomsPanel profile={profile} prescribedGuides={pediatricGuides} />}
 
       {/* Modal Medicação */}
       <Dialog open={medOpen} onOpenChange={setMedOpen}>

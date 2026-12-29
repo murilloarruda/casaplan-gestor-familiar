@@ -11,6 +11,7 @@ import {
   Scale,
   CreditCard,
   ShieldAlert,
+  MapPin,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDateBR } from '@/lib/format';
@@ -80,6 +81,14 @@ export function QuickMedicalCardModal({
     enabled: open,
   });
 
+  const { data: settingsData } = useQuery({
+    queryKey: ['settings'],
+    queryFn: () => api.get<{ settings: Record<string, string> }>('/api/settings'),
+    enabled: open,
+  });
+
+  const homeAddress = settingsData?.settings?.home_address || '';
+
   const latestGrowth = useMemo(() => {
     if (!profile) return null;
     const firstWord = profile.name.trim().toLowerCase().split(' ')[0];
@@ -119,13 +128,50 @@ export function QuickMedicalCardModal({
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto p-4 sm:p-6">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base sm:text-lg">
-            <ShieldAlert className="w-5 h-5 text-rose-600" />
-            Ficha Rápida de Consulta / S.O.S.
+            <Stethoscope className="w-5 h-5 text-rose-600" />
+            <span>Ficha Rápida de Consulta &amp; S.O.S.</span>
           </DialogTitle>
           <DialogDescription className="text-xs">
-            Tudo que o médico, pronto-socorro ou farmácia pede em 1 tela
+            Telefones de emergência, endereço e dados clínicos em 1 toque
           </DialogDescription>
         </DialogHeader>
+
+        {/* Emergência 1-toque (192 / 193 / 190) + Endereço da Casa */}
+        <div className="rounded-2xl border border-rose-500/35 bg-rose-500/[0.06] p-3 space-y-2">
+          <div className="grid grid-cols-3 gap-2">
+            {[
+              { label: 'SAMU', num: '192' },
+              { label: 'Bombeiros', num: '193' },
+              { label: 'Polícia', num: '190' },
+            ].map((em) => (
+              <a
+                key={em.num}
+                href={`tel:${em.num}`}
+                className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-xs"
+              >
+                <PhoneCall className="w-3.5 h-3.5" />
+                <span>{em.label} {em.num}</span>
+              </a>
+            ))}
+          </div>
+          {homeAddress && (
+            <div className="flex items-center justify-between gap-2 text-xs bg-card/90 rounded-xl px-2.5 py-1.5 border">
+              <span className="truncate font-medium">
+                <MapPin className="w-3.5 h-3.5 text-rose-600 inline mr-1" />
+                {homeAddress}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-6 text-[11px] px-2 shrink-0"
+                onClick={() => copyText('Endereço', homeAddress)}
+              >
+                <Copy className="w-3 h-3" />
+              </Button>
+            </div>
+          )}
+        </div>
 
         {profiles.length === 0 ? (
           <div className="py-8 text-center text-sm text-muted-foreground">

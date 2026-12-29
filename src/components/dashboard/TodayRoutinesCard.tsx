@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Clock, CheckCircle2, Circle, Flame, ArrowRight, Plus } from 'lucide-react';
+import { Clock, CheckCircle2, Circle, Flame, ChevronRight, Plus } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import { cn } from '@/lib/utils';
@@ -19,6 +19,7 @@ export function TodayRoutinesCard() {
   const queryClient = useQueryClient();
   const todayIso = getTodayIsoLocal();
   const [personFilter, setPersonFilter] = useState<string>('all');
+  const [kindFilter, setKindFilter] = useState<'all' | 'routine' | 'habit'>('all');
 
   const { data } = useQuery({
     queryKey: ['routines', '', todayIso],
@@ -29,6 +30,7 @@ export function TodayRoutinesCard() {
           id: string;
           person_name: string;
           title: string;
+          kind?: 'routine' | 'habit';
           scheduled_time: string | null;
           category: string;
           color: string;
@@ -54,12 +56,26 @@ export function TodayRoutinesCard() {
   );
 
   const visibleRoutines = useMemo(() => {
-    if (personFilter === 'all') return allToday;
-    return allToday.filter((r) => r.person_name.toLowerCase() === personFilter.toLowerCase());
-  }, [allToday, personFilter]);
+    return allToday.filter((r) => {
+      if (personFilter !== 'all' && r.person_name.toLowerCase() !== personFilter.toLowerCase()) return false;
+      const itemKind = r.kind || (r.scheduled_time ? 'routine' : 'habit');
+      if (kindFilter !== 'all' && itemKind !== kindFilter) return false;
+      return true;
+    });
+  }, [allToday, personFilter, kindFilter]);
 
   const doneCount = visibleRoutines.filter((r) => r.done_on_date).length;
   const pct = visibleRoutines.length > 0 ? Math.round((doneCount / visibleRoutines.length) * 100) : 0;
+
+  // Próxima rotina pendente ordenada por horário para leitura instantânea
+  const nowHHMM = `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
+  const pendingSorted = visibleRoutines
+    .filter((r) => !r.done_on_date)
+    .sort((a, b) => (a.scheduled_time || '99:99').localeCompare(b.scheduled_time || '99:99'));
+  const nextRoutine =
+    pendingSorted.find((r) => r.scheduled_time && r.scheduled_time >= nowHHMM) ||
+    pendingSorted[0] ||
+    null;
 
   return (
     <Card className="border-b-teal-600/40">
@@ -69,18 +85,48 @@ export function TodayRoutinesCard() {
             <Clock className="w-4 h-4" />
           </span>
           <div>
-            <CardTitle className="text-base leading-tight flex items-center gap-2">
+            <CardTitle className="text-base leading-tight flex flex-wrap items-center gap-2">
               <span>Rotinas &amp; Hábitos de Hoje</span>
               {visibleRoutines.length > 0 && (
                 <Badge variant="secondary" className="text-[11px] font-bold tabular-nums">
-                  {doneCount}/{visibleRoutines.length}
+                  {doneCount}/{visibleRoutines.length} ({pct}%)
                 </Badge>
               )}
             </CardTitle>
+            {nextRoutine && (
+              <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
+                Próxima:{' '}
+                <strong className="text-teal-700 dark:text-teal-300 font-mono">
+                  {nextRoutine.scheduled_time || 'Hoje'}
+                </strong>{' '}
+                • <strong className="text-foreground">{nextRoutine.title}</strong> ({nextRoutine.person_name.split(' ')[0]})
+              </p>
+            )}
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1">
+            {([
+              ['all', 'Tudo'],
+              ['routine', 'Rotina'],
+              ['habit', 'Hábitos'],
+            ] as const).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setKindFilter(k)}
+                className={cn(
+                  'touch-compact px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer',
+                  kindFilter === k
+                    ? 'bg-slate-800 text-white border-slate-800 dark:bg-slate-200 dark:text-slate-900'
+                    : 'bg-background text-muted-foreground hover:text-foreground border-border'
+                )}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
           {people.length > 1 && (
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
               <button
@@ -116,8 +162,11 @@ export function TodayRoutinesCard() {
               })}
             </div>
           )}
-          <Link to="/rotinas" className="text-xs font-bold text-teal-600 hover:underline flex items-center gap-1 ml-1">
-            Gerenciar <ArrowRight className="w-3 h-3" />
+          <Link
+            to="/rotinas"
+            className="touch-compact inline-flex items-center gap-1 h-8 px-2.5 rounded-xl border border-slate-400/55 dark:border-slate-700 border-b-[2px] border-b-slate-500/45 bg-gradient-to-b from-white to-[#e7edf5] dark:from-slate-800 dark:to-slate-900 hover:border-teal-600/60 text-xs font-extrabold text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.08)] active:translate-y-[1px] transition-all ml-1"
+          >
+            Gerenciar <ChevronRight className="w-3.5 h-3.5 text-teal-600" />
           </Link>
         </div>
       </CardHeader>
@@ -143,10 +192,10 @@ export function TodayRoutinesCard() {
                 type="button"
                 onClick={() => toggleMutation.mutate(r.id)}
                 className={cn(
-                  'w-full text-left flex items-center justify-between gap-2 p-2.5 rounded-xl border transition-all cursor-pointer active:scale-[0.99]',
+                  'w-full text-left flex items-center justify-between gap-2 p-2.5 rounded-xl border border-b-[3px] shadow-[0_1px_2px_rgba(15,23,42,0.07),inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[0_2px_6px_rgba(0,0,0,0.35)] transition-all cursor-pointer active:translate-y-[1px] active:border-b-[2px]',
                   r.done_on_date
-                    ? 'bg-emerald-500/[0.06] border-emerald-500/35'
-                    : 'bg-muted/25 hover:bg-teal-500/10 hover:border-teal-500/30'
+                    ? 'bg-emerald-500/[0.09] border-emerald-500/40 border-b-emerald-600/45'
+                    : 'bg-gradient-to-b from-white to-[#e9eff6] dark:from-slate-800/90 dark:to-slate-900 border-slate-400/50 border-b-slate-500/40 dark:border-slate-700 hover:border-teal-600/55'
                 )}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -157,10 +206,14 @@ export function TodayRoutinesCard() {
                   )}
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      {r.scheduled_time && (
+                      {(r.kind || (r.scheduled_time ? 'routine' : 'habit')) === 'routine' && r.scheduled_time ? (
                         <span className="font-mono text-[11px] font-black text-teal-700 dark:text-teal-300 shrink-0">
                           {r.scheduled_time}
                         </span>
+                      ) : (
+                        <Badge variant="outline" className="text-[9.5px] px-1.5 py-0 border-orange-500/40 text-orange-700 dark:text-orange-300 shrink-0">
+                          Hábito
+                        </Badge>
                       )}
                       <p className={cn('text-xs sm:text-sm font-bold truncate', r.done_on_date && 'line-through text-muted-foreground')}>
                         {r.title}

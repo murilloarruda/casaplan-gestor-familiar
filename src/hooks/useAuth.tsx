@@ -17,6 +17,15 @@ interface AuthContextType {
     relationship?: string;
     monthly_income?: number;
     parental_pin?: string;
+    acceptTerms?: boolean;
+  }) => Promise<void>;
+  acceptInvite: (payload: {
+    token: string;
+    name: string;
+    email: string;
+    password: string;
+    monthly_income?: number;
+    acceptTerms: boolean;
   }) => Promise<void>;
   refreshUser: () => Promise<void>;
   signOut: () => void;
@@ -31,6 +40,7 @@ const AuthContext = createContext<AuthContextType>({
   login: async () => {},
   pairTablet: async () => {},
   setupFamily: async () => {},
+  acceptInvite: async () => {},
   refreshUser: async () => {},
   signOut: () => {},
 });
@@ -113,14 +123,30 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     relationship?: string;
     monthly_income?: number;
     parental_pin?: string;
+    acceptTerms?: boolean;
   }) => {
-    const data = await api.post<{ token: string; user: Member }>('/api/auth/setup', payload);
+    const data = await api.post<{ token: string; user: Member; familyName?: string }>('/api/auth/setup', payload);
     setAuthToken(data.token);
     setUser(data.user);
     if (payload.familyName) setFamilyName(payload.familyName);
   };
 
+  const acceptInvite = async (payload: {
+    token: string;
+    name: string;
+    email: string;
+    password: string;
+    monthly_income?: number;
+    acceptTerms: boolean;
+  }) => {
+    const data = await api.post<{ token: string; user: Member; familyName?: string }>('/api/auth/accept-invite', payload);
+    setAuthToken(data.token);
+    setUser(data.user);
+    if (data.familyName) setFamilyName(data.familyName);
+  };
+
   const signOut = () => {
+    api.post('/api/auth/logout', {}).catch(() => {});
     clearAuthToken();
     setUser(null);
   };
@@ -136,6 +162,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         login,
         pairTablet,
         setupFamily,
+        acceptInvite,
         refreshUser,
         signOut,
       }}

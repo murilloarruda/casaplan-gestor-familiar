@@ -485,6 +485,45 @@ export default function VaultHealthPage({
                 <Plus className="w-4 h-4" /> Nova Manutenção
               </Button>
             </div>
+
+            {/* Preventivas Prontas (1 clique para agendar rotinas que todo mundo esquece) */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-bold text-muted-foreground mr-1">Preventivas prontas:</span>
+              {[
+                { label: 'Limpar filtro Ar-condicionado (3m)', asset: 'Ar-condicionado', type: 'appliance', months: 3 },
+                { label: "Limpar caixa d'água (6m)", asset: 'Casa', type: 'home', months: 6 },
+                { label: 'Filtro do purificador (6m)', asset: 'Purificador de Água', type: 'appliance', months: 6 },
+                { label: 'Dedetização (12m)', asset: 'Casa', type: 'home', months: 12 },
+                { label: 'Troca de óleo (6m)', asset: 'Carro', type: 'vehicle', months: 6 },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    const today = new Date();
+                    const next = new Date(today.getFullYear(), today.getMonth() + preset.months, today.getDate());
+                    const fmt = (d: Date) =>
+                      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                    setEditingMaintId(null);
+                    setMaintForm({
+                      asset_name: preset.asset,
+                      asset_type: preset.type,
+                      service_title: preset.label.replace(/\s*\(\d+m\)$/, ''),
+                      last_done_date: fmt(today),
+                      next_due_date: fmt(next),
+                      current_km: '',
+                      next_due_km: '',
+                      estimated_cost: '',
+                      notes: '',
+                    });
+                    setMaintOpen(true);
+                  }}
+                  className="touch-compact px-2.5 py-1 rounded-xl border border-border bg-card hover:border-teal-600/50 hover:text-teal-700 dark:hover:text-teal-300 text-[11px] font-bold transition-colors cursor-pointer"
+                >
+                  + {preset.label}
+                </button>
+              ))}
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {maintItems.filter((m) => {
                 if (maintTypeFilter !== 'all' && m.asset_type !== maintTypeFilter) return false;

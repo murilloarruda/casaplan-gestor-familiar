@@ -161,6 +161,7 @@ export interface Member {
   color: string;
   avatar_url: string | null;
   is_active: boolean;
+  is_super_admin?: boolean;
   google_connected?: boolean;
   created_at?: string;
 }
@@ -315,7 +316,9 @@ export interface CalendarEvent {
   participants?: string[];
   google_event_id?: string | null;
   google_html_link?: string | null;
-  source: 'event' | 'transaction' | 'task';
+  external_calendar_id?: string | null;
+  external_calendar_name?: string | null;
+  source: 'event' | 'transaction' | 'task' | 'external' | 'school' | 'health';
   status?: string;
   amount?: number;
 }

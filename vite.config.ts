@@ -58,7 +58,7 @@ export default defineConfig(({ mode }) => ({
     versionManifestPlugin(BUILD_ID),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["favicon.svg", "favicon.ico", "icon-192.png", "icon-512.png"],
+      includeAssets: ["favicon.svg", "favicon.ico", "icon-192.png", "icon-512.png", "push-sw.js"],
       manifest: {
         name: "CasaPlan — Gestor Familiar",
         short_name: "CasaPlan",
@@ -79,7 +79,7 @@ export default defineConfig(({ mode }) => ({
             name: "Modo Carrinho (Mercado)",
             short_name: "Carrinho",
             description: "Abrir lista de compras no modo supermercado",
-            url: "/casa?tab=shopping&cart=1",
+            url: "/alimentacao?tab=shopping&cart=1",
             icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }],
           },
           {
@@ -106,6 +106,7 @@ export default defineConfig(({ mode }) => ({
         ],
       },
       workbox: {
+        importScripts: ["/push-sw.js"],
         cleanupOutdatedCaches: true,
         skipWaiting: true,
         clientsClaim: true,

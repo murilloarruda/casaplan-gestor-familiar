@@ -467,8 +467,8 @@ export default function HomeRoutinePage({
     <div className={embeddedSection ? '' : 'min-h-screen'}>
       {!embeddedSection && (
         <PageHeader
-          title="Mercado & Cozinha"
-          subtitle="Lista de compras por corredor integrada ao financeiro, cardápio semanal e livro de receitas da família"
+          title="Alimentação"
+          subtitle="Lista de compras por corredor, cardápio semanal e livro de receitas da família"
           actions={
             activeKitchenTab === 'shopping' ? (
               <div className="flex items-center gap-2">

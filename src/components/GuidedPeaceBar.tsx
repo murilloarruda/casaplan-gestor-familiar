@@ -610,7 +610,7 @@ export function GuidedPeaceBar() {
                 </button>
               </div>
               <Link
-                to={quickBarMode === 'shop' ? '/casa' : '/tarefas?tab=recados'}
+                to={quickBarMode === 'shop' ? '/alimentacao' : '/recados'}
                 className="text-xs text-teal-600 hover:underline inline-flex items-center gap-1 font-bold"
               >
                 Abrir <ArrowRight className="w-3 h-3" />

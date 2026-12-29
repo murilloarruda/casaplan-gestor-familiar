@@ -16,6 +16,8 @@ import {
   ShieldCheck,
   Settings,
   ShoppingBag,
+  Clock,
+  StickyNote,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from '@/components/ui/drawer';
@@ -26,12 +28,14 @@ interface MobileBottomNavProps {
 
 const QUICK_MENU_ITEMS = [
   { label: 'Agenda', desc: 'Hoje e Semana', path: '/calendario?view=day', icon: CalendarDays, color: 'text-sky-600 bg-sky-500/10' },
-  { label: 'Tarefas & Recados', desc: 'Afazeres da casa', path: '/tarefas', icon: CheckSquare, color: 'text-teal-600 bg-teal-500/10' },
-  { label: 'Saúde & Vacinas', desc: 'Prontuário familiar', path: '/saude', icon: HeartPulse, color: 'text-rose-600 bg-rose-500/10' },
-  { label: 'Farmacinha & S.O.S.', desc: 'Remédios e febre', path: '/farmacinha-sos', icon: Pill, color: 'text-pink-600 bg-pink-500/10' },
-  { label: 'Modo Carrinho', desc: 'Supermercado 1 toque', path: '/casa?tab=shopping&cart=1', icon: ShoppingBag, color: 'text-emerald-600 bg-emerald-500/10' },
+  { label: 'Tarefas', desc: 'Afazeres da casa', path: '/tarefas', icon: CheckSquare, color: 'text-sky-600 bg-sky-500/10' },
+  { label: 'Rotinas & Hábitos', desc: 'Horários e consistência', path: '/rotinas', icon: Clock, color: 'text-teal-600 bg-teal-500/10' },
+  { label: 'Mural de Recados', desc: 'Avisos da casa', path: '/recados', icon: StickyNote, color: 'text-amber-600 bg-amber-500/10' },
+  { label: 'Família & Saúde', desc: 'Prontuários e farmacinha', path: '/saude', icon: HeartPulse, color: 'text-rose-600 bg-rose-500/10' },
+  { label: 'Ficha S.O.S.', desc: 'Emergência e remédios', path: '/saude?sos=1', icon: Pill, color: 'text-pink-600 bg-pink-500/10' },
+  { label: 'Modo Carrinho', desc: 'Supermercado 1 toque', path: '/alimentacao?tab=shopping&cart=1', icon: ShoppingBag, color: 'text-emerald-600 bg-emerald-500/10' },
   { label: 'Escola', desc: 'Mochila e provas', path: '/escola', icon: GraduationCap, color: 'text-violet-600 bg-violet-500/10' },
-  { label: 'Casa & Veículos', desc: 'Manutenção e obras', path: '/casa-veiculos', icon: Car, color: 'text-amber-600 bg-amber-500/10' },
+  { label: 'Manutenção', desc: 'Veículos, obras e reparos', path: '/manutencao', icon: Car, color: 'text-amber-600 bg-amber-500/10' },
   { label: 'Viagens & Datas', desc: 'Malas e aniversários', path: '/viagens-datas', icon: Plane, color: 'text-cyan-600 bg-cyan-500/10' },
   { label: 'Cofre & Garantias', desc: 'Documentos e senhas', path: '/cofre', icon: ShieldCheck, color: 'text-indigo-600 bg-indigo-500/10' },
   { label: 'Configurações', desc: 'Família, PIN e Bot', path: '/configuracoes', icon: Settings, color: 'text-slate-600 bg-slate-500/10' },
@@ -48,7 +52,7 @@ export const MobileBottomNav = ({ onOpenQuickAction }: MobileBottomNavProps) => 
 
   const pathname = location.pathname;
   const isHomeActive = pathname === '/';
-  const isMarketActive = pathname === '/casa' || pathname.startsWith('/casa/');
+  const isMarketActive = pathname === '/alimentacao' || pathname === '/casa' || pathname.startsWith('/casa/');
   const isFinanceActive =
     pathname.startsWith('/financas') ||
     pathname.startsWith('/planejamento') ||
@@ -87,7 +91,7 @@ export const MobileBottomNav = ({ onOpenQuickAction }: MobileBottomNavProps) => 
 
           <button
             type="button"
-            onClick={() => goTo('/casa')}
+            onClick={() => goTo('/alimentacao')}
             className={cn(
               'touch-compact flex flex-col items-center justify-center gap-1 h-12 rounded-xl transition-all active:scale-95 cursor-pointer relative',
               isMarketActive
@@ -99,7 +103,7 @@ export const MobileBottomNav = ({ onOpenQuickAction }: MobileBottomNavProps) => 
               <span className="absolute top-0.5 w-6 h-1 rounded-full bg-teal-600 dark:bg-teal-400" />
             )}
             <ShoppingCart className={cn('w-5 h-5', isMarketActive && 'stroke-[2.5px]')} />
-            <span className="text-[10px] leading-none tracking-tight">Mercado</span>
+            <span className="text-[10px] leading-none tracking-tight">Alimentação</span>
           </button>
 
           {/* Botão Central Sólido */}

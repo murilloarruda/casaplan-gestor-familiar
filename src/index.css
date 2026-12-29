@@ -6,35 +6,35 @@
 
 @layer base {
   :root {
-    /* Arquitetura 60-30-10 inspirada no Enf+: fundo slate frio para destacar os cards brancos com profundidade real */
-    --background: 213 27% 93.5%;
-    --foreground: 215 30% 13%;
+    /* Arquitetura de alto conforto ocular: canvas slate médio -> cards alabastro suave -> insets slate */
+    --background: 216 24% 75.5%;
+    --foreground: 218 38% 11%;
 
-    --card: 0 0% 100%;
-    --card-foreground: 215 30% 13%;
+    --card: 210 25% 96%;
+    --card-foreground: 218 38% 11%;
 
-    --popover: 0 0% 100%;
-    --popover-foreground: 215 30% 13%;
+    --popover: 210 25% 97.5%;
+    --popover-foreground: 218 38% 11%;
 
     /* Identidade CasaPlan — Teal/Emerald Digital */
-    --primary: 175 78% 27%;
+    --primary: 175 78% 25%;
     --primary-foreground: 0 0% 100%;
 
-    --secondary: 214 24% 88.5%;
-    --secondary-foreground: 215 28% 15%;
+    --secondary: 215 22% 81%;
+    --secondary-foreground: 218 32% 13%;
 
-    --muted: 214 24% 89.5%;
-    --muted-foreground: 215 16% 41%;
+    --muted: 215 21% 85.5%;
+    --muted-foreground: 216 20% 30%;
 
-    --accent: 174 35% 91%;
-    --accent-foreground: 175 78% 22%;
+    --accent: 174 38% 82%;
+    --accent-foreground: 175 78% 17%;
 
-    --destructive: 0 72% 50%;
+    --destructive: 0 72% 46%;
     --destructive-foreground: 0 0% 100%;
 
-    --border: 214 22% 82.5%;
-    --input: 214 22% 82%;
-    --ring: 175 78% 27%;
+    --border: 215 20% 64%;
+    --input: 215 20% 62%;
+    --ring: 175 78% 25%;
 
     --radius: 0.75rem;
 
@@ -54,32 +54,32 @@
   }
 
   .dark {
-    --background: 220 30% 8%;
-    --foreground: 210 20% 93%;
+    --background: 222 35% 6%;
+    --foreground: 210 22% 94%;
 
     --card: 220 26% 12.5%;
-    --card-foreground: 210 20% 93%;
+    --card-foreground: 210 22% 94%;
 
-    --popover: 220 26% 12.5%;
-    --popover-foreground: 210 20% 93%;
+    --popover: 220 26% 14%;
+    --popover-foreground: 210 22% 94%;
 
     --primary: 173 68% 42%;
     --primary-foreground: 0 0% 100%;
 
-    --secondary: 218 22% 18%;
-    --secondary-foreground: 210 20% 92%;
+    --secondary: 218 24% 20%;
+    --secondary-foreground: 210 20% 93%;
 
-    --muted: 218 22% 17.5%;
-    --muted-foreground: 215 14% 60%;
+    --muted: 218 24% 18.5%;
+    --muted-foreground: 215 16% 66%;
 
-    --accent: 175 35% 18%;
-    --accent-foreground: 173 70% 78%;
+    --accent: 175 35% 20%;
+    --accent-foreground: 173 70% 82%;
 
     --destructive: 0 72% 48%;
     --destructive-foreground: 0 0% 100%;
 
-    --border: 218 20% 21%;
-    --input: 218 20% 22%;
+    --border: 217 24% 26%;
+    --input: 217 24% 27%;
     --ring: 173 68% 42%;
 
     --sidebar-background: 220 32% 7%;
@@ -106,11 +106,18 @@
   html {
     -webkit-tap-highlight-color: transparent;
     scroll-behavior: smooth;
+    scrollbar-gutter: stable;
   }
 
   body {
     @apply bg-background text-foreground font-sans antialiased;
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+
+  /* Evita tremor/deslocamento horizontal da página ao abrir e fechar modais Radix */
+  body[data-scroll-locked] {
+    margin-right: 0 !important;
+    padding-right: 0 !important;
   }
 }
 
@@ -158,7 +165,7 @@ input[type="number"],
 @layer components {
   /* Botão/Card Analógico Tátil com relevo estilo Enf+ */
   .tactile-tile {
-    @apply rounded-2xl border border-slate-200/95 dark:border-slate-800 border-b-[4px] border-b-slate-300/95 dark:border-b-slate-950 bg-gradient-to-b from-white via-white to-slate-50/90 dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 shadow-[0_4px_14px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[0_6px_16px_rgba(0,0,0,0.38),inset_0_1px_0_rgba(255,255,255,0.06)] transition-all duration-150 hover:shadow-md hover:-translate-y-[1px] active:translate-y-[1px] active:border-b-[2px];
+    @apply rounded-2xl border border-slate-400/55 dark:border-slate-700/85 border-b-[4px] border-b-slate-500/50 dark:border-b-slate-950 bg-gradient-to-b from-[#fbfcfe] via-[#f5f7fb] to-[#e9eef5] dark:from-slate-800/95 dark:via-slate-900 dark:to-slate-950 shadow-[0_2px_4px_rgba(15,23,42,0.08),0_8px_18px_-4px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[0_8px_22px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.09)] transition-all duration-150 hover:shadow-[0_4px_8px_rgba(15,23,42,0.10),0_12px_24px_-6px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,1)] hover:-translate-y-[1px] active:translate-y-[1px] active:border-b-[2px];
   }
 }
 
@@ -177,12 +184,23 @@ input[type="number"],
   animation: pageEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Fundo digital sutil com aurora + micro-grid arquitetônico */
+/* Fundo atmosférico com profundidade suave e micro-grid arquitetônico (descansa os olhos) */
 .bg-ambient-mesh {
   background-image:
-    radial-gradient(ellipse 65% 45% at 88% -8%, hsl(175 78% 35% / 0.11), transparent 65%),
-    radial-gradient(ellipse 55% 40% at 6% 12%, hsl(199 89% 48% / 0.08), transparent 60%),
-    radial-gradient(ellipse 50% 45% at 50% 105%, hsl(160 84% 39% / 0.06), transparent 65%);
+    radial-gradient(ellipse 68% 48% at 90% -6%, hsl(175 72% 36% / 0.16), transparent 62%),
+    radial-gradient(ellipse 58% 44% at 4% 10%, hsl(204 82% 48% / 0.14), transparent 58%),
+    radial-gradient(ellipse 55% 48% at 50% 106%, hsl(222 52% 46% / 0.10), transparent 62%),
+    radial-gradient(rgba(15, 23, 42, 0.055) 1px, transparent 1px);
+  background-size: auto, auto, auto, 24px 24px;
+}
+
+.dark .bg-ambient-mesh {
+  background-image:
+    radial-gradient(ellipse 65% 45% at 90% -8%, hsl(173 72% 38% / 0.14), transparent 62%),
+    radial-gradient(ellipse 55% 42% at 5% 12%, hsl(212 80% 48% / 0.12), transparent 58%),
+    radial-gradient(ellipse 55% 45% at 50% 105%, hsl(190 70% 35% / 0.08), transparent 62%),
+    radial-gradient(rgba(148, 163, 184, 0.06) 1px, transparent 1px);
+  background-size: auto, auto, auto, 24px 24px;
 }
 
 /* Impressão limpa em 1 folha A4 (Caderneta de Vacinação) */

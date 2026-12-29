@@ -124,10 +124,25 @@ MYSQL_DATABASE="gestao_familiar"
 PORT="8086"
 NODE_ENV="production"
 JWT_SECRET="GERE_UM_SEGREDO_ALEATORIO_LONGO_AQUI"
+ENCRYPTION_SECRET="GERE_OUTRO_SEGREDO_ALEATORIO_LONGO_AQUI"
 FRONTEND_URL="https://familia.seudominio.com.br"
+CORS_ORIGINS="https://familia.seudominio.com.br"
+
+# SMTP (opcional inicialmente — habilita envio de e-mail para "Esqueci minha senha")
+# SMTP_HOST="smtp.seudominio.com.br"
+# SMTP_PORT="587"
+# SMTP_SECURE="false"
+# SMTP_USER="no-reply@seudominio.com.br"
+# SMTP_PASS="SUA_SENHA_SMTP"
+# SMTP_FROM="CasaPlan <no-reply@seudominio.com.br>"
+
+# Mercado Pago & Super-Admin (opcional inicialmente — Fase C SaaS)
+# MP_ACCESS_TOKEN="APP_USR-..."
+# MP_WEBHOOK_SECRET="segredo-opcional-webhook-mp"
+# SUPER_ADMIN_EMAILS="seuemail@dominio.com"
 EOF
 ```
-*(Dica: gere um `JWT_SECRET` forte rodando `openssl rand -hex 32`.)*
+*(Dica: gere `JWT_SECRET` e `ENCRYPTION_SECRET` fortes rodando `openssl rand -hex 32`. Em produção `NODE_ENV=production`, o servidor recusa iniciar se qualquer um dos dois estiver ausente ou com menos de 24 caracteres.)*
 
 Instale dependências, gere o build do frontend e inicie com um processo PM2 **próprio**:
 ```bash

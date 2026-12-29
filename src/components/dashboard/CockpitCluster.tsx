@@ -18,9 +18,15 @@ import {
   Syringe,
   Wrench,
   Receipt,
-  Power,
+  Plus,
   EyeOff,
+  ChevronRight,
+  MapPin,
 } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { Badge } from '@/components/ui/badge';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
 
 interface CockpitClusterProps {
   familyName: string;
@@ -42,12 +48,12 @@ interface CockpitClusterProps {
   overdueVaccinesCount: number;
   backpackCount: number;
   onOpenQuickAction: () => void;
-  /** 'horizontal' = topo clássico; 'sidebar' = coluna esquerda estilo cockpit vertical no Tablet */
+  /** 'horizontal' = topo clássico; 'sidebar' = coluna esquerda no Tablet */
   variant?: 'horizontal' | 'sidebar';
 }
 
 /** Relógio isolado de 1 segundo para não causar re-render do Dashboard inteiro (PERF-001) */
-function LiveCockpitClock({ compact = false }: { compact?: boolean }) {
+function LiveClock({ compact = false }: { compact?: boolean }) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 1000);
@@ -56,15 +62,16 @@ function LiveCockpitClock({ compact = false }: { compact?: boolean }) {
   const timeFormatted = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
   const secondsFormatted = String(now.getSeconds()).padStart(2, '0');
   return (
-    <div className="flex items-baseline gap-2 pt-0.5">
+    <div className="flex items-baseline gap-1.5">
       <span
-        className={`${
-          compact ? 'text-4xl' : 'text-4xl sm:text-5xl'
-        } font-black tabular-nums tracking-tight text-white drop-shadow-[0_0_14px_rgba(45,212,191,0.22)]`}
+        className={cn(
+          'font-black tabular-nums tracking-tighter text-white leading-none',
+          compact ? 'text-4xl' : 'text-4xl sm:text-[44px]'
+        )}
       >
         {timeFormatted}
       </span>
-      <span className="text-sm font-mono font-bold text-teal-400/80 tabular-nums">
+      <span className="text-xs font-mono font-bold text-teal-300/90 tabular-nums">
         :{secondsFormatted}
       </span>
     </div>
@@ -78,78 +85,34 @@ function WeatherIcon({ icon, className }: { icon?: string; className?: string })
   return <Cloud className={className} />;
 }
 
-/** Mostrador circular SVG estilo conta-giros / velocímetro automotivo */
-function AutomotiveGauge({
-  percent,
-  valueLabel,
-  unitLabel,
-  title,
-  subtitle,
-  accentColor,
-}: {
-  percent: number;
-  valueLabel: string;
-  unitLabel?: string;
-  title: string;
-  subtitle: string;
-  accentColor: string;
-}) {
+/** Anel de progresso SVG fino e elegante (zero aparência grosseira) */
+function PrecisionRing({ percent, colorClass, empty = false }: { percent: number; colorClass: string; empty?: boolean }) {
   const clamped = Math.max(0, Math.min(100, percent));
-  const radius = 52;
-  const circumference = 2 * Math.PI * radius;
-  // Arco de 240° (de 150° a 390°) — clássico de velocímetro de carro
-  const arcLength = circumference * (240 / 360);
-  const dashOffset = arcLength - (arcLength * clamped) / 100;
-
+  const r = 18;
+  const c = 2 * Math.PI * r;
+  const offset = c - (c * clamped) / 100;
   return (
-    <div className="relative flex flex-col items-center justify-center rounded-2xl bg-[#0c121d] border border-slate-800/90 px-3 py-3.5 shadow-[inset_0_2px_12px_rgba(0,0,0,0.65)]">
-      <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400 mb-1">
-        {title}
-      </p>
-      <div className="relative w-32 h-28 flex items-center justify-center">
-        <svg viewBox="0 0 130 130" className="w-32 h-32 -rotate-[210deg]">
-          {/* Trilha de fundo com marcações */}
+    <div className="relative w-11 h-11 flex items-center justify-center shrink-0">
+      <svg viewBox="0 0 44 44" className="w-11 h-11 -rotate-90">
+        <circle cx="22" cy="22" r={r} fill="none" stroke="currentColor" strokeWidth="4" className="text-white/15" />
+        {!empty && (
           <circle
-            cx="65"
-            cy="65"
-            r={radius}
+            cx="22"
+            cy="22"
+            r={r}
             fill="none"
-            stroke="rgba(148,163,184,0.14)"
-            strokeWidth="10"
-            strokeDasharray={`${arcLength} ${circumference}`}
+            stroke="currentColor"
+            strokeWidth="4"
+            strokeDasharray={c}
+            strokeDashoffset={offset}
             strokeLinecap="round"
+            className={cn('transition-all duration-700', colorClass)}
           />
-          {/* Arco ativo iluminado */}
-          <circle
-            cx="65"
-            cy="65"
-            r={radius}
-            fill="none"
-            stroke={accentColor}
-            strokeWidth="10"
-            strokeDasharray={`${arcLength} ${circumference}`}
-            strokeDashoffset={dashOffset}
-            strokeLinecap="round"
-            style={{
-              filter: `drop-shadow(0 0 6px ${accentColor})`,
-              transition: 'stroke-dashoffset 600ms cubic-bezier(0.22, 1, 0.36, 1)',
-            }}
-          />
-        </svg>
-        <div className="absolute inset-0 flex flex-col items-center justify-center pt-1">
-          <div className="flex items-baseline gap-0.5">
-            <span className="text-2xl font-black tabular-nums text-white tracking-tight">
-              {valueLabel}
-            </span>
-            {unitLabel && (
-              <span className="text-xs font-bold text-slate-400">{unitLabel}</span>
-            )}
-          </div>
-          <span className="text-[10px] font-semibold text-slate-400 max-w-[92px] truncate text-center mt-0.5">
-            {subtitle}
-          </span>
-        </div>
-      </div>
+        )}
+      </svg>
+      <span className="absolute text-[10px] font-black tabular-nums text-white">
+        {empty ? '--' : `${clamped}%`}
+      </span>
     </div>
   );
 }
@@ -176,144 +139,143 @@ export function CockpitCluster({
   onOpenQuickAction,
   variant = 'horizontal',
 }: CockpitClusterProps) {
-  // Índice de "Ritmo da Casa" (0 a 100%) para o mostrador esquerdo
+  const [weatherModalOpen, setWeatherModalOpen] = useState(false);
   const totalTasks = pendingTasksCount + completedTasksCount;
   const housePacePercent =
     totalTasks > 0
       ? Math.round((completedTasksCount / totalTasks) * 100)
-      : pendingTasksCount === 0
-      ? 100
-      : 50;
+      : 0;
 
-  // Temperatura normalizada (0°C a 42°C) para o mostrador direito
+  const paceRingColor =
+    housePacePercent >= 75
+      ? 'text-emerald-400'
+      : housePacePercent >= 40
+      ? 'text-teal-300'
+      : 'text-amber-400';
+
   const tempVal = typeof weather?.temperature === 'number' ? weather.temperature : null;
-  const tempPercent = tempVal !== null ? Math.round(((tempVal - 5) / 35) * 100) : 40;
-  const tempColor =
-    tempVal === null
-      ? '#38bdf8'
-      : tempVal >= 30
-      ? '#f97316'
-      : tempVal <= 16
-      ? '#38bdf8'
-      : '#2dd4bf';
+  const isRainy = weather?.icon === 'rain' || weather?.icon === 'storm';
+  const isSunny = weather?.icon === 'sun';
 
-  // Luzes-espia (tell-tales) estilo painel automotivo
-  const warningLights = [
+  const weatherBadgeBg = isRainy
+    ? 'bg-gradient-to-br from-sky-500 to-blue-600 text-white shadow-sky-600/25'
+    : isSunny
+    ? 'bg-gradient-to-br from-amber-400 to-orange-500 text-white shadow-amber-500/25'
+    : 'bg-gradient-to-br from-slate-500 to-slate-600 text-white shadow-slate-500/20';
+
+  const statusPills = [
     {
       id: 'bills',
-      label: isPrivacyMode ? 'Contas' : `${pendingBillsCount} conta(s)`,
+      label: isPrivacyMode ? 'Contas ocultas' : pendingBillsCount > 0 ? `${pendingBillsCount} conta(s)` : 'Sem contas pendentes',
       active: !isPrivacyMode && pendingBillsCount > 0,
-      color: 'text-amber-400 border-amber-500/40 bg-amber-500/15 shadow-[0_0_12px_rgba(245,158,11,0.35)]',
       icon: Receipt,
       to: '/financas',
     },
     {
       id: 'fever',
-      label: activeFeverCount > 0 ? 'Febre ativa' : 'Febre OK',
+      label: activeFeverCount > 0 ? 'Febre ativa' : 'Sem febre ativa',
       active: activeFeverCount > 0,
-      color: 'text-rose-400 border-rose-500/50 bg-rose-500/20 shadow-[0_0_14px_rgba(244,63,94,0.45)] animate-pulse',
       icon: Thermometer,
-      to: '/saude?tab=febre',
+      to: '/saude?tab=sintomas',
     },
     {
       id: 'vaccines',
-      label: overdueVaccinesCount > 0 ? `${overdueVaccinesCount} vacina(s)` : 'Vacinas OK',
+      label: overdueVaccinesCount > 0 ? `${overdueVaccinesCount} vacina(s)` : 'Sem vacinas atrasadas',
       active: overdueVaccinesCount > 0,
-      color: 'text-cyan-300 border-cyan-400/45 bg-cyan-500/15 shadow-[0_0_12px_rgba(34,211,238,0.35)]',
       icon: Syringe,
       to: '/saude?tab=vacinas',
     },
     {
       id: 'maint',
-      label: maintAlertsCount + warrantyAlertsCount > 0 ? `${maintAlertsCount + warrantyAlertsCount} revisão` : 'Casa/Carro OK',
+      label: maintAlertsCount + warrantyAlertsCount > 0 ? `${maintAlertsCount + warrantyAlertsCount} revisão(ões)` : 'Casa & Veículos',
       active: maintAlertsCount + warrantyAlertsCount > 0,
-      color: 'text-orange-400 border-orange-500/45 bg-orange-500/15 shadow-[0_0_12px_rgba(249,115,22,0.35)]',
       icon: Wrench,
-      to: '/casa-veiculos?tab=garagem',
+      to: '/manutencao?tab=garagem',
     },
     {
       id: 'rain',
       label: weather?.rainAlert ? 'Chuva hoje' : 'Tempo seco',
       active: Boolean(weather?.rainAlert),
-      color: 'text-sky-300 border-sky-400/45 bg-sky-500/15 shadow-[0_0_12px_rgba(56,189,248,0.35)]',
       icon: Umbrella,
-      to: '/calendario',
+      onClick: () => setWeatherModalOpen(true),
     },
   ];
 
-  // Botões táteis estilo console central automotivo (piano keys com LED de status)
-  const consoleButtons = [
+  // Medalhões com gradiente próprio + brilho especular (visual executivo de Command Center)
+  const quickModules = [
     {
       label: 'Finanças',
-      sub: isPrivacyMode ? 'Oculto' : pendingBillsCount > 0 ? `${pendingBillsCount} pendente(s)` : 'Em dia',
-      badge: isPrivacyMode ? '••' : String(pendingBillsCount),
+      sub: isPrivacyMode ? 'Oculto' : pendingBillsCount > 0 ? `${pendingBillsCount} pendente(s)` : 'Abrir painel',
+      count: isPrivacyMode ? 0 : pendingBillsCount,
+      badgeText: isPrivacyMode ? '••' : undefined,
       to: '/financas',
       icon: Wallet,
-      led: pendingBillsCount > 0 && !isPrivacyMode ? 'bg-amber-400 shadow-[0_0_8px_#fbbf24]' : 'bg-emerald-400 shadow-[0_0_8px_#34d399]',
-      iconColor: 'text-emerald-400',
+      medallion: 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-emerald-600/25',
+      badgeClass: 'bg-amber-500/15 text-amber-900 dark:text-amber-300 border-amber-500/40',
     },
     {
-      label: 'Mercado',
-      sub: pendingShopCount > 0 ? `${pendingShopCount} na lista` : 'Abastecido',
-      badge: String(pendingShopCount),
-      to: '/casa',
+      label: 'Alimentação',
+      sub: pendingShopCount > 0 ? `${pendingShopCount} na lista` : 'Lista & Cardápio',
+      count: pendingShopCount,
+      to: '/alimentacao',
       icon: ShoppingCart,
-      led: pendingShopCount > 0 ? 'bg-orange-400 shadow-[0_0_8px_#fb923c]' : 'bg-slate-600',
-      iconColor: 'text-orange-400',
+      medallion: 'bg-gradient-to-br from-orange-500 to-amber-600 text-white shadow-orange-600/25',
+      badgeClass: 'bg-orange-500/15 text-orange-900 dark:text-orange-300 border-orange-500/40',
     },
     {
       label: 'Tarefas',
-      sub: pendingTasksCount > 0 ? `${pendingTasksCount} abertas` : 'Tudo feito',
-      badge: String(pendingTasksCount),
+      sub: pendingTasksCount > 0 ? `${pendingTasksCount} aberta(s)` : completedTasksCount > 0 ? 'Tudo feito' : 'Sem tarefas',
+      count: pendingTasksCount,
       to: '/tarefas',
       icon: CheckSquare,
-      led: pendingTasksCount > 0 ? 'bg-sky-400 shadow-[0_0_8px_#38bdf8]' : 'bg-emerald-400 shadow-[0_0_8px_#34d399]',
-      iconColor: 'text-sky-400',
+      medallion: 'bg-gradient-to-br from-sky-500 to-blue-600 text-white shadow-sky-600/25',
+      badgeClass: 'bg-sky-500/15 text-sky-900 dark:text-sky-300 border-sky-500/40',
     },
     {
       label: 'Agenda',
-      sub: upcomingEventsCount > 0 ? `${upcomingEventsCount} evento(s)` : 'Semana livre',
-      badge: String(upcomingEventsCount),
+      sub: upcomingEventsCount > 0 ? `${upcomingEventsCount} evento(s)` : 'Ver calendário',
+      count: upcomingEventsCount,
       to: '/calendario',
       icon: CalendarDays,
-      led: upcomingEventsCount > 0 ? 'bg-indigo-400 shadow-[0_0_8px_#818cf8]' : 'bg-slate-600',
-      iconColor: 'text-indigo-400',
+      medallion: 'bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-indigo-600/25',
+      badgeClass: 'bg-indigo-500/15 text-indigo-900 dark:text-indigo-300 border-indigo-500/40',
     },
     {
       label: 'Saúde',
       sub: healthAlertsCount > 0 ? `${healthAlertsCount} alerta(s)` : 'Prontuário',
-      badge: String(healthAlertsCount),
+      count: healthAlertsCount,
       to: '/saude',
       icon: HeartPulse,
-      led: healthAlertsCount > 0 || activeFeverCount > 0 ? 'bg-rose-500 shadow-[0_0_10px_#f43f5e]' : 'bg-teal-400 shadow-[0_0_8px_#2dd4bf]',
-      iconColor: 'text-rose-400',
+      medallion: 'bg-gradient-to-br from-rose-500 to-pink-600 text-white shadow-rose-600/25',
+      badgeClass: 'bg-rose-500/15 text-rose-800 dark:text-rose-300 border-rose-500/40',
     },
     {
       label: 'Escola',
-      sub: backpackCount > 0 ? `${backpackCount} item(ns)` : 'Mochila & Provas',
-      badge: String(backpackCount),
+      sub: backpackCount > 0 ? `${backpackCount} item(ns)` : 'Mochila',
+      count: backpackCount,
       to: '/escola',
       icon: GraduationCap,
-      led: backpackCount > 0 ? 'bg-violet-400 shadow-[0_0_8px_#a78bfa]' : 'bg-slate-600',
-      iconColor: 'text-violet-400',
+      medallion: 'bg-gradient-to-br from-violet-500 to-purple-600 text-white shadow-violet-600/25',
+      badgeClass: 'bg-violet-500/15 text-violet-900 dark:text-violet-300 border-violet-500/40',
     },
     {
-      label: 'Casa & Carro',
-      sub: maintAlertsCount + warrantyAlertsCount > 0 ? `${maintAlertsCount + warrantyAlertsCount} alerta(s)` : 'Revisões OK',
-      badge: String(maintAlertsCount + warrantyAlertsCount),
-      to: '/casa-veiculos',
+      label: 'Manutenção',
+      sub: maintAlertsCount + warrantyAlertsCount > 0 ? `${maintAlertsCount + warrantyAlertsCount} alerta(s)` : 'Casa & Veículos',
+      count: maintAlertsCount + warrantyAlertsCount,
+      to: '/manutencao',
       icon: Car,
-      led: maintAlertsCount + warrantyAlertsCount > 0 ? 'bg-amber-400 shadow-[0_0_8px_#fbbf24]' : 'bg-slate-600',
-      iconColor: 'text-amber-400',
+      medallion: 'bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-amber-600/25',
+      badgeClass: 'bg-amber-500/15 text-amber-900 dark:text-amber-300 border-amber-500/40',
     },
     {
       label: 'S.O.S.',
-      sub: 'Farmacinha & Ficha',
-      badge: activeFeverCount > 0 ? '!' : 'OK',
-      to: '/farmacinha-sos',
+      sub: 'Farmacinha',
+      count: activeFeverCount,
+      badgeText: activeFeverCount > 0 ? '!' : undefined,
+      to: '/saude?sos=1',
       icon: ShieldAlert,
-      led: activeFeverCount > 0 ? 'bg-rose-500 shadow-[0_0_10px_#f43f5e] animate-pulse' : 'bg-rose-500/60',
-      iconColor: 'text-rose-400',
+      medallion: 'bg-gradient-to-br from-rose-600 to-red-700 text-white shadow-rose-700/30',
+      badgeClass: 'bg-rose-600 text-white border-rose-700',
     },
   ];
 
@@ -321,192 +283,296 @@ export function CockpitCluster({
 
   return (
     <section
-      aria-label="Painel Cockpit da Casa"
-      className={`rounded-[28px] bg-gradient-to-b from-[#0b1019] via-[#0f1623] to-[#090d15] text-white ${
-        isSidebar ? 'p-4 h-full flex flex-col justify-between gap-3.5' : 'p-4 sm:p-5 space-y-4'
-      } border border-slate-700/75 shadow-[0_20px_50px_-15px_rgba(2,6,23,0.75),inset_0_1px_0_rgba(255,255,255,0.1)] relative overflow-hidden`}
+      aria-label="Centro de comando da casa"
+      className={cn(
+        'relative overflow-hidden rounded-[22px] border border-slate-700/80 bg-gradient-to-br from-[#1d2e40] via-[#172536] to-[#111b28] text-white shadow-[0_6px_18px_-4px_rgba(15,23,42,0.35),0_20px_44px_-12px_rgba(15,23,42,0.45),inset_0_1px_0_rgba(255,255,255,0.14)]',
+        isSidebar ? 'p-4 flex flex-col gap-4' : 'p-4 sm:p-6 space-y-4'
+      )}
     >
-      {/* Filete de LED ambiente no topo (estilo iluminação interna automotiva) */}
-      <div className="pointer-events-none absolute top-0 inset-x-10 h-[2px] bg-gradient-to-r from-transparent via-teal-400/90 to-transparent shadow-[0_0_16px_rgba(45,212,191,0.85)]" />
+      {/* Brilho atmosférico sutil no topo */}
+      <div className="pointer-events-none absolute -top-24 right-8 w-72 h-48 rounded-full bg-teal-400/15 blur-3xl" />
+      <div className="pointer-events-none absolute top-0 inset-x-0 h-[3px] bg-gradient-to-r from-teal-400 via-emerald-400 to-sky-400" />
 
-      {/* CLUSTER PRINCIPAL: 3 Módulos (Horizontal 12-col ou Vertical Sidebar) */}
-      <div className={isSidebar ? 'space-y-3' : 'grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch'}>
-        {/* Display Central + Luzes-Espia (fica no topo quando em modo sidebar) */}
-        <div
-          className={`${
-            isSidebar ? 'order-1' : 'lg:col-span-6 lg:order-2'
-          } rounded-2xl bg-[#070b12] border border-slate-800/90 p-4 flex flex-col justify-between gap-3 shadow-[inset_0_2px_18px_rgba(0,0,0,0.75)]`}
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div className="space-y-1 min-w-0">
-              <div className="inline-flex items-center gap-2 text-[10px] font-extrabold uppercase tracking-[0.2em] text-teal-300">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse" />
-                <span className="truncate">COCKPIT • {familyName}</span>
-                {isPrivacyMode && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px]">
-                    <EyeOff className="w-2.5 h-2.5" /> VISITAS
-                  </span>
-                )}
-              </div>
-
-              {/* Relógio grande quando não está duplicado no header do Kiosk (ou sempre no modo sidebar) */}
-              {!isKioskMode || isSidebar ? (
-                <LiveCockpitClock compact={isSidebar} />
-              ) : (
-                <h2 className="text-xl sm:text-2xl font-black text-white pt-1">
-                  {greetingText}, {userFirstName}!
-                </h2>
+      {/* CABEÇALHO + PODS DE TELEMETRIA + BOTÃO PRINCIPAL */}
+      <div
+        className={cn(
+          'relative',
+          isSidebar
+            ? 'space-y-3.5'
+            : 'flex flex-col lg:flex-row lg:items-center justify-between gap-4'
+        )}
+      >
+        {/* Identificação, Relógio e Saudação */}
+        <div className="flex items-start justify-between gap-3 min-w-0">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-[10px] font-extrabold uppercase tracking-wider text-teal-200">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                <span className="truncate">{familyName}</span>
+              </span>
+              {isPrivacyMode && (
+                <Badge
+                  variant="secondary"
+                  className="bg-amber-500/20 text-amber-200 border-amber-400/35 text-[10px] font-bold gap-1 h-5"
+                >
+                  <EyeOff className="w-3 h-3" /> Modo Visitas
+                </Badge>
               )}
-
-              <p className="text-xs text-slate-300 capitalize">
-                {!isKioskMode || isSidebar ? `${greetingText}, ${userFirstName} • ` : ''}
-                {dateLabel}
-              </p>
             </div>
 
-            {/* Botão estilo ENGINE START/STOP -> Lançamento Rápido */}
+            {!isKioskMode || isSidebar ? (
+              <LiveClock compact={isSidebar} />
+            ) : (
+              <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-white leading-tight">
+                {greetingText}, {userFirstName}!
+              </h2>
+            )}
+
+            <p className="text-xs font-medium text-slate-300 capitalize">
+              {!isKioskMode || isSidebar ? `${greetingText}, ${userFirstName} • ` : ''}
+              {dateLabel}
+            </p>
+          </div>
+
+          {isSidebar && (
             <button
               type="button"
               onClick={onOpenQuickAction}
               title="Lançamento Rápido (Alt + N)"
-              aria-label="Abrir Lançamento Rápido"
-              className="group relative w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-full bg-gradient-to-b from-slate-800 to-slate-950 border-2 border-teal-400/70 shadow-[0_0_20px_rgba(45,212,191,0.3),inset_0_2px_4px_rgba(255,255,255,0.15)] hover:border-teal-300 hover:shadow-[0_0_26px_rgba(45,212,191,0.55)] active:scale-95 transition-all flex flex-col items-center justify-center shrink-0 cursor-pointer"
+              className="touch-compact inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-gradient-to-b from-teal-400 to-teal-600 hover:from-teal-400 hover:to-teal-500 text-white border border-teal-300/40 border-b-[4px] border-b-teal-900 text-xs font-extrabold shadow-[0_4px_14px_rgba(20,184,166,0.35),inset_0_1px_0_rgba(255,255,255,0.4)] active:translate-y-[2px] active:border-b-[2px] transition-all shrink-0 cursor-pointer"
             >
-              <Power className="w-5 h-5 text-teal-300 group-hover:text-white transition-colors" />
-              <span className="text-[9px] font-black uppercase tracking-wider text-teal-200 mt-0.5">
-                Lançar
+              <Plus className="w-4 h-4 stroke-[2.75]" />
+              <span>Lançar</span>
+            </button>
+          )}
+        </div>
+
+        {/* Pods de Telemetria (Ritmo + Clima) + Botão Primário 3D */}
+        <div
+          className={cn(
+            'grid gap-2.5',
+            isSidebar
+              ? 'grid-cols-2'
+              : 'grid-cols-2 sm:flex sm:items-stretch lg:gap-3 shrink-0'
+          )}
+        >
+          {/* Pod: Ritmo da Casa (com anel SVG fino) */}
+          <Link
+            to="/tarefas"
+            className={cn(
+              'group rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] px-3.5 py-2.5 flex items-center gap-3 transition-all hover:border-teal-400/50',
+              !isSidebar && 'sm:min-w-[186px]'
+            )}
+          >
+            <PrecisionRing percent={housePacePercent} colorClass={paceRingColor} empty={totalTasks === 0} />
+            <div className="min-w-0">
+              <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-300">
+                Ritmo da Casa
+              </p>
+              <p className="text-xs font-bold text-white truncate mt-0.5">
+                {totalTasks > 0
+                  ? `${completedTasksCount}/${totalTasks} feitas`
+                  : 'Sem tarefas'}
+              </p>
+            </div>
+          </Link>
+
+          {/* Pod: Clima com medalhão atmosférico (abre detalhes do clima) */}
+          <button
+            type="button"
+            onClick={() => setWeatherModalOpen(true)}
+            className={cn(
+              'group rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] px-3.5 py-2.5 flex items-center gap-3 text-left transition-all hover:border-sky-400/50 cursor-pointer',
+              !isSidebar && 'sm:min-w-[186px]'
+            )}
+          >
+            <div
+              className={cn(
+                'w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-md',
+                weatherBadgeBg
+              )}
+            >
+              <WeatherIcon icon={weather?.icon} className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-xl font-black tabular-nums text-white leading-none">
+                  {tempVal !== null ? `${tempVal}°` : '--'}
+                </span>
+                <span className="text-[10px] font-bold uppercase tracking-wide text-slate-300 truncate">
+                  {weather?.city || 'Clima'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-300/90 truncate mt-1">
+                {weather?.tempMin !== null && weather?.tempMin !== undefined
+                  ? `${weather.tempMin}° / ${weather.tempMax}° • ${weather?.rainProbability ?? 0}%`
+                  : weather?.condition || 'Atualizando...'}
+              </p>
+            </div>
+          </button>
+
+          {/* Botão Primário + Lançar */}
+          {!isSidebar && (
+            <button
+              type="button"
+              onClick={onOpenQuickAction}
+              title="Lançamento Rápido (Alt + N)"
+              className="col-span-2 sm:col-span-1 sm:min-w-[138px] rounded-2xl bg-gradient-to-b from-teal-400 via-teal-500 to-teal-700 hover:from-teal-400 hover:to-teal-600 border border-teal-300/40 border-b-[4px] border-b-teal-950 text-white px-4 py-2.5 shadow-[0_6px_18px_-3px_rgba(20,184,166,0.45),inset_0_1px_0_rgba(255,255,255,0.45)] active:translate-y-[2px] active:border-b-[2px] transition-all flex sm:flex-col items-center justify-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-5 h-5 stroke-[2.75]" />
+              <span className="text-xs font-black leading-none tracking-tight">Lançamento</span>
+              <span className="hidden lg:inline text-[9.5px] text-teal-50 font-semibold leading-none bg-black/25 px-1.5 py-0.5 rounded">
+                Alt + N
               </span>
             </button>
-          </div>
-
-          {/* Barra de Luzes-Espia (Tell-Tales) com contraste WCAG AA (UI-002) */}
-          <div className="pt-2.5 border-t border-slate-800/80">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {warningLights.map((light) => {
-                const Icon = light.icon;
-                return (
-                  <Link
-                    key={light.id}
-                    to={light.to}
-                    title={light.label}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all ${
-                      light.active
-                        ? light.color
-                        : 'text-slate-300/85 border-slate-700/80 bg-slate-900/70 hover:text-white hover:border-slate-600'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{light.label}</span>
-                  </Link>
-                );
-              })}
-            </div>
-          </div>
+          )}
         </div>
+      </div>
 
-        {/* Mostradores Circulares (lado a lado no sidebar, ou esquerda/direita no horizontal) */}
-        {isSidebar ? (
-          <div className="grid grid-cols-2 gap-2.5">
-            <AutomotiveGauge
-              percent={housePacePercent}
-              valueLabel={`${housePacePercent}`}
-              unitLabel="%"
-              title="Ritmo"
-              subtitle={pendingTasksCount === 0 ? 'Em ordem' : `${pendingTasksCount} aberta(s)`}
-              accentColor={housePacePercent >= 75 ? '#2dd4bf' : housePacePercent >= 40 ? '#38bdf8' : '#f59e0b'}
-            />
-            <AutomotiveGauge
-              percent={tempPercent}
-              valueLabel={tempVal !== null ? `${tempVal}` : '--'}
-              unitLabel="°C"
-              title={weather?.city || 'Clima'}
-              subtitle={
-                weather?.tempMin !== null && weather?.tempMin !== undefined
-                  ? `${weather.tempMin}° / ${weather.tempMax}°`
-                  : weather?.condition || 'Atualizando...'
-              }
-              accentColor={tempColor}
-            />
-          </div>
-        ) : (
-          <>
-            {/* Esquerda: Mostrador Circular de Ritmo da Casa */}
-            <div className="hidden sm:block lg:col-span-3 lg:order-1">
-              <AutomotiveGauge
-                percent={housePacePercent}
-                valueLabel={`${housePacePercent}`}
-                unitLabel="%"
-                title="Ritmo da Casa"
-                subtitle={pendingTasksCount === 0 ? 'Casa em ordem' : `${pendingTasksCount} tarefa(s)`}
-                accentColor={housePacePercent >= 75 ? '#2dd4bf' : housePacePercent >= 40 ? '#38bdf8' : '#f59e0b'}
-              />
-            </div>
+      {/* STATUS DO DIA */}
+      <div className="flex flex-wrap items-center gap-1.5 pt-3 border-t border-white/10">
+        {statusPills.map((pill) => {
+          const Icon = pill.icon;
+          const classes = cn(
+            'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-bold transition-all',
+            pill.active
+              ? 'bg-amber-400/20 text-amber-200 border-amber-400/45 border-b-[3px] border-b-amber-600/60 hover:bg-amber-400/30 active:translate-y-[1px]'
+              : 'bg-white/[0.07] text-slate-300 border-white/10 hover:bg-white/[0.14] hover:text-white'
+          );
+          const content = (
+            <>
+              <Icon className={cn('w-3.5 h-3.5 shrink-0', pill.active ? '' : 'text-slate-400')} />
+              <span className="truncate">{pill.label}</span>
+              {pill.active && <ChevronRight className="w-3 h-3 opacity-85 shrink-0 -ml-0.5" />}
+            </>
+          );
+          if (pill.onClick) {
+            return (
+              <button key={pill.id} type="button" onClick={pill.onClick} className={cn(classes, 'cursor-pointer')}>
+                {content}
+              </button>
+            );
+          }
+          return (
+            <Link key={pill.id} to={pill.to!} className={classes}>
+              {content}
+            </Link>
+          );
+        })}
+      </div>
 
-            {/* Direita: Mostrador Circular de Clima Externo */}
-            <div className="lg:col-span-3 lg:order-3">
-              <div className="h-full flex flex-col justify-center">
-                <AutomotiveGauge
-                  percent={tempPercent}
-                  valueLabel={tempVal !== null ? `${tempVal}` : '--'}
-                  unitLabel="°C"
-                  title={weather?.city || 'Clima Externo'}
-                  subtitle={
-                    weather?.tempMin !== null && weather?.tempMin !== undefined
-                      ? `${weather.tempMin}° / ${weather.tempMax}° • ${weather?.rainProbability ?? 0}%`
-                      : weather?.condition || 'Atualizando...'
-                  }
-                  accentColor={tempColor}
-                />
-                {weather?.condition && (
-                  <div className="mt-1.5 flex items-center justify-center gap-1.5 text-[11px] text-slate-300">
-                    <WeatherIcon icon={weather?.icon} className="w-3.5 h-3.5 text-teal-300" />
-                    <span className="truncate">{weather.condition}</span>
-                  </div>
+      {/* GRADE DE ATALHOS RÁPIDOS (Botões porcelana em relevo 3D contrastando com o painel escuro!) */}
+      <div
+        className={cn(
+          'grid gap-2.5',
+          isSidebar
+            ? 'grid-cols-2'
+            : 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-8'
+        )}
+      >
+        {quickModules.map((mod) => {
+          const Icon = mod.icon;
+          const showBadge = Boolean(mod.badgeText) || mod.count > 0;
+          return (
+            <Link
+              key={mod.to}
+              to={mod.to}
+              className="group rounded-2xl border border-white/60 dark:border-slate-700/85 border-b-[4px] border-b-slate-400 dark:border-b-slate-950 bg-gradient-to-b from-[#ffffff] via-[#f2f6fb] to-[#e2e9f2] hover:from-white hover:to-[#eef3f9] dark:from-slate-800/95 dark:via-slate-800/85 dark:to-slate-900 hover:border-teal-400 hover:-translate-y-[1px] active:translate-y-[2px] active:border-b-[2px] shadow-[0_4px_10px_rgba(0,0,0,0.28),inset_0_1px_0_rgba(255,255,255,1)] p-2.5 transition-all flex flex-col justify-between gap-2.5 min-h-[88px] text-slate-900 dark:text-white"
+            >
+              <div className="flex items-start justify-between gap-1">
+                <span
+                  className={cn(
+                    'w-9 h-9 rounded-xl flex items-center justify-center shrink-0 shadow-md transition-transform group-hover:scale-105',
+                    mod.medallion
+                  )}
+                >
+                  <Icon className="w-[18px] h-[18px] stroke-[2.2]" />
+                </span>
+                {showBadge ? (
+                  <span
+                    className={cn(
+                      'inline-flex items-center justify-center min-w-[21px] h-5 px-1.5 rounded-full border text-[10px] font-black tabular-nums',
+                      mod.badgeClass
+                    )}
+                  >
+                    {mod.badgeText ?? mod.count}
+                  </span>
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-teal-600 group-hover:translate-x-0.5 transition-all mt-1" />
                 )}
               </div>
+
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-foreground leading-tight truncate flex items-center justify-between gap-1">
+                  <span className="truncate">{mod.label}</span>
+                  {showBadge && (
+                    <ChevronRight className="w-3 h-3 text-slate-400 group-hover:text-teal-600 shrink-0" />
+                  )}
+                </p>
+                <p className="text-[10px] text-muted-foreground font-medium leading-tight truncate mt-0.5">
+                  {mod.sub}
+                </p>
+              </div>
+            </Link>
+          );
+        })}
+      </div>
+
+      {/* Modal de Previsão do Tempo */}
+      <Dialog open={weatherModalOpen} onOpenChange={setWeatherModalOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <WeatherIcon icon={weather?.icon} className="w-5 h-5 text-sky-600" />
+              Previsão do Tempo — {weather?.city || 'Sua Cidade'}
+            </DialogTitle>
+            <DialogDescription>
+              Condições climáticas atuais configuradas para a casa.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-1">
+            <div className="flex items-center justify-between p-4 rounded-xl border bg-muted/30">
+              <div>
+                <p className="text-3xl font-black tabular-nums">
+                  {tempVal !== null ? `${tempVal}°C` : '--'}
+                </p>
+                <p className="text-xs font-semibold text-muted-foreground mt-0.5">
+                  {weather?.condition || 'Sem dados no momento'}
+                </p>
+              </div>
+              <div className={cn('w-12 h-12 rounded-2xl flex items-center justify-center shadow-md', weatherBadgeBg)}>
+                <WeatherIcon icon={weather?.icon} className="w-6 h-6" />
+              </div>
             </div>
-          </>
-        )}
-      </div>
 
-      {/* CONSOLE CENTRAL: Botões Físicos Estilo Painel de Carro (Teclas Táteis com LED de Status) */}
-      <div className="pt-1">
-        <div className={isSidebar ? 'grid grid-cols-2 gap-2' : 'grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2'}>
-          {consoleButtons.map((btn) => {
-            const Icon = btn.icon;
-            return (
-              <Link
-                key={btn.to}
-                to={btn.to}
-                className={`group relative rounded-2xl bg-gradient-to-b from-[#1a2333] via-[#131a27] to-[#0d121c] hover:from-[#212d42] hover:to-[#111826] border border-slate-700/80 border-b-[4px] border-b-black/90 px-3 py-2.5 shadow-[0_6px_14px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.12)] active:translate-y-[2px] active:border-b-[2px] transition-all flex flex-col justify-between gap-2 ${
-                  isSidebar ? 'min-h-[76px]' : 'min-h-[82px]'
-                }`}
-              >
-                {/* Topo da tecla: LED indicador + contador odômetro */}
-                <div className="flex items-center justify-between gap-1">
-                  <span className={`w-5 h-1.5 rounded-full ${btn.led}`} />
-                  <span className="text-[11px] font-mono font-black tabular-nums px-1.5 py-0.5 rounded bg-black/50 text-slate-200 border border-slate-700/60">
-                    {btn.badge}
-                  </span>
-                </div>
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div className="p-3 rounded-xl border bg-muted/20">
+                <p className="text-muted-foreground">Mínima / Máxima</p>
+                <p className="font-bold text-sm mt-0.5">
+                  {weather?.tempMin !== null && weather?.tempMin !== undefined
+                    ? `${weather.tempMin}° / ${weather.tempMax}°`
+                    : '--'}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl border bg-muted/20">
+                <p className="text-muted-foreground">Chance de Chuva</p>
+                <p className="font-bold text-sm mt-0.5">
+                  {weather?.rainProbability ?? 0}% {weather?.rainAlert ? '(Leve guarda-chuva)' : ''}
+                </p>
+              </div>
+            </div>
+          </div>
 
-                {/* Ícone + Rótulo tátil */}
-                <div className="flex items-center gap-2 min-w-0">
-                  <Icon className={`w-5 h-5 shrink-0 ${btn.iconColor} group-hover:scale-110 transition-transform`} />
-                  <div className="min-w-0">
-                    <p className="text-xs font-extrabold text-white leading-tight truncate">
-                      {btn.label}
-                    </p>
-                    <p className="text-[10px] text-slate-300/85 leading-tight truncate mt-0.5">
-                      {btn.sub}
-                    </p>
-                  </div>
-                </div>
+          <DialogFooter>
+            <Button asChild variant="outline" size="sm" className="gap-1.5 w-full sm:w-auto">
+              <Link to="/configuracoes" onClick={() => setWeatherModalOpen(false)}>
+                <MapPin className="w-3.5 h-3.5" /> Alterar cidade nas Configurações
               </Link>
-            );
-          })}
-        </div>
-      </div>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

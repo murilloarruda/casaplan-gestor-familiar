@@ -211,10 +211,13 @@ CREATE TABLE IF NOT EXISTS calendar_events (
   participants JSON NULL,
   google_event_id VARCHAR(255) NULL,
   google_html_link VARCHAR(500) NULL,
+  external_calendar_id CHAR(36) NULL,
+  external_uid VARCHAR(255) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_cal_family (family_id),
   INDEX idx_events_range (start_at, end_at),
+  INDEX idx_events_external (external_calendar_id, external_uid),
   CONSTRAINT fk_events_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -1001,13 +1004,16 @@ CREATE TABLE IF NOT EXISTS health_medications (
 CREATE TABLE IF NOT EXISTS health_vitals (
   id CHAR(36) NOT NULL PRIMARY KEY,
   profile_id CHAR(36) NOT NULL,
+  symptom_category VARCHAR(40) NULL,
   measured_at DATETIME NOT NULL,
   systolic INT NULL,
   diastolic INT NULL,
   heart_rate INT NULL,
+  spo2 INT NULL,
   glucose_mgdl INT NULL,
   weight_kg DECIMAL(5,2) NULL,
   pain_or_symptom VARCHAR(160) NULL,
+  clinical_details JSON NULL,
   notes VARCHAR(255) NULL,
   recorded_by CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1147,9 +1153,11 @@ CREATE TABLE IF NOT EXISTS member_routines (
   member_id CHAR(36) NULL,
   person_name VARCHAR(100) NOT NULL,
   title VARCHAR(160) NOT NULL,
+  kind ENUM('routine', 'habit') NOT NULL DEFAULT 'routine',
   scheduled_time CHAR(5) NULL,
   category VARCHAR(50) NOT NULL DEFAULT 'Rotina',
   days_of_week VARCHAR(30) NOT NULL DEFAULT '0,1,2,3,4,5,6',
+  weekly_goal INT NOT NULL DEFAULT 7,
   color VARCHAR(20) NOT NULL DEFAULT '#0d9488',
   visibility ENUM('family', 'private') NOT NULL DEFAULT 'family',
   is_active TINYINT(1) NOT NULL DEFAULT 1,
@@ -1172,4 +1180,141 @@ CREATE TABLE IF NOT EXISTS member_routine_logs (
   INDEX idx_routine_logs_date (log_date),
   CONSTRAINT fk_rlog_routine FOREIGN KEY (routine_id) REFERENCES member_routines(id) ON DELETE CASCADE,
   CONSTRAINT fk_rlog_user FOREIGN KEY (completed_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 62. Agendas Externas Compartilhadas (.ics — Google Calendar, Apple, Outlook)
+CREATE TABLE IF NOT EXISTS external_calendars (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
+  name VARCHAR(120) NOT NULL,
+  ics_url VARCHAR(1000) NOT NULL,
+  color VARCHAR(20) NOT NULL DEFAULT '#2563eb',
+  visibility ENUM('family', 'private') NOT NULL DEFAULT 'family',
+  owner_id CHAR(36) NULL,
+  is_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  last_sync_at DATETIME NULL,
+  last_error VARCHAR(500) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_ext_cal_family (family_id),
+  CONSTRAINT fk_ext_cal_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 63. Manutenção: Orçamentos Comparativos
+CREATE TABLE IF NOT EXISTS maintenance_quotes (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
+  service_group VARCHAR(140) NOT NULL,
+  provider_name VARCHAR(120) NOT NULL,
+  provider_phone VARCHAR(40) NULL,
+  description VARCHAR(255) NULL,
+  amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  delivery_deadline VARCHAR(80) NULL,
+  payment_terms VARCHAR(100) NULL,
+  status ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
+  attachment_url VARCHAR(500) NULL,
+  notes TEXT NULL,
+  created_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_mquotes_family (family_id, service_group)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 64. Manutenção: Lista de Pequenos Reparos da Casa
+CREATE TABLE IF NOT EXISTS home_repairs (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
+  title VARCHAR(180) NOT NULL,
+  location_area VARCHAR(80) NOT NULL DEFAULT 'Casa',
+  priority ENUM('low', 'medium', 'high') NOT NULL DEFAULT 'medium',
+  status ENUM('open', 'waiting_parts', 'done') NOT NULL DEFAULT 'open',
+  assigned_provider VARCHAR(120) NULL,
+  estimated_cost DECIMAL(12,2) NULL,
+  notes TEXT NULL,
+  completed_at DATETIME NULL,
+  created_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_repairs_family (family_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 65. Manutenção: Inventário de Bens & Eletrodomésticos
+CREATE TABLE IF NOT EXISTS home_assets (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL DEFAULT 'fam-default',
+  name VARCHAR(140) NOT NULL,
+  category VARCHAR(60) NOT NULL DEFAULT 'Eletrodoméstico',
+  brand_model VARCHAR(140) NULL,
+  voltage ENUM('110V', '220V', 'Bivolt', 'N/A') NOT NULL DEFAULT 'Bivolt',
+  serial_number VARCHAR(100) NULL,
+  location_room VARCHAR(80) NULL,
+  purchase_date DATE NULL,
+  purchase_price DECIMAL(12,2) NULL,
+  warranty_until DATE NULL,
+  notes TEXT NULL,
+  created_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_assets_family (family_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 66. Segurança SaaS: Tokens de Recuperação de Senha
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  user_id CHAR(36) NOT NULL,
+  family_id CHAR(36) NOT NULL,
+  token_hash CHAR(64) NOT NULL,
+  expires_at DATETIME NOT NULL,
+  used_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_pwd_reset_hash (token_hash),
+  INDEX idx_pwd_reset_user (user_id, expires_at),
+  CONSTRAINT fk_pwd_reset_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 67. Produto SaaS (Fase B): Convites por Link Único & Aceite LGPD
+CREATE TABLE IF NOT EXISTS family_invites (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL,
+  token_hash CHAR(64) NOT NULL,
+  name VARCHAR(120) NOT NULL,
+  email VARCHAR(160) NULL,
+  role ENUM('admin', 'member') NOT NULL DEFAULT 'member',
+  relationship VARCHAR(60) NULL,
+  created_by CHAR(36) NULL,
+  expires_at DATETIME NOT NULL,
+  accepted_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_family_invites_hash (token_hash),
+  INDEX idx_family_invites_family (family_id, expires_at),
+  CONSTRAINT fk_family_invites_family FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 68. Monetização SaaS (Fase C): Histórico de Assinaturas & Eventos MercadoPago
+CREATE TABLE IF NOT EXISTS subscription_events (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL,
+  source ENUM('system', 'mercadopago', 'super_admin') NOT NULL DEFAULT 'system',
+  event_type VARCHAR(80) NOT NULL,
+  plan_code VARCHAR(32) NULL,
+  status VARCHAR(32) NULL,
+  payload JSON NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_sub_events_family (family_id, created_at),
+  CONSTRAINT fk_sub_events_family FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 69. Notificações Web Push nativas no PWA
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  family_id CHAR(36) NOT NULL,
+  user_id CHAR(36) NOT NULL,
+  endpoint VARCHAR(512) NOT NULL,
+  p256dh VARCHAR(255) NOT NULL,
+  auth VARCHAR(255) NOT NULL,
+  user_agent VARCHAR(255) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_push_endpoint (endpoint(255)),
+  INDEX idx_push_family (family_id, user_id),
+  CONSTRAINT fk_push_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

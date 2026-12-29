@@ -10,9 +10,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
+import helmet from 'helmet';
+import nodemailer from 'nodemailer';
+import webpush from 'web-push';
 import { runMigrations } from './scripts/migrate.js';
-import { whatsappBot } from './services/whatsappBot.js';
-import { processWhatsAppMessage } from './services/whatsappBrain.js';
 
 dotenv.config();
 
@@ -20,36 +21,143 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const PORT = parseInt(process.env.PORT || '8086', 10);
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:8085';
+
+if (IS_PRODUCTION && (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 24)) {
+  console.error('❌ ERRO FATAL DE SEGURANÇA: Defina JWT_SECRET (mínimo 24 caracteres) no .env de produção.');
+  process.exit(1);
+}
+if (IS_PRODUCTION && (!process.env.ENCRYPTION_SECRET || process.env.ENCRYPTION_SECRET.length < 24)) {
+  console.error('❌ ERRO FATAL DE SEGURANÇA: Defina ENCRYPTION_SECRET (mínimo 24 caracteres) no .env de produção.');
+  process.exit(1);
+}
+
 const JWT_SECRET = process.env.JWT_SECRET || 'casaplan_gestor_familiar_jwt_secret_2026';
 
 const ALLOWED_ORIGINS = process.env.CORS_ORIGINS
   ? process.env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
-  : null;
+  : (IS_PRODUCTION ? [FRONTEND_URL] : null);
+
+app.use(
+  helmet({
+    contentSecurityPolicy: false,
+    crossOriginResourcePolicy: { policy: 'same-site' },
+  })
+);
 app.use(
   cors({
     origin: ALLOWED_ORIGINS || true,
+    credentials: true,
   })
 );
 app.use(express.json({ limit: '10mb' }));
+
+// Rate limit global para proteger toda a API contra abuso e scraping
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 1200,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Muitas requisições em sequência. Aguarde alguns instantes e tente novamente.' },
+});
+app.use('/api', apiLimiter);
+
 app.use('/api', (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   next();
 });
 
-// Servir uploads estáticos com cabeçalhos anti-XSS (bloqueia execução de scripts inline)
 const uploadsDir = path.join(__dirname, 'public', 'uploads');
-app.use(
-  '/uploads',
-  (_req, res, next) => {
+
+function sanitizeFamilySegment(familyId) {
+  return String(familyId || 'fam-default').replace(/[^a-zA-Z0-9_-]/g, '') || 'fam-default';
+}
+
+function parseCookies(req) {
+  const raw = req.headers?.cookie;
+  if (!raw) return {};
+  const out = {};
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function setSessionCookie(req, res, token, maxAgeSeconds = 30 * 24 * 60 * 60) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https' || FRONTEND_URL.startsWith('https://');
+  const parts = [
+    `casaplan_session=${encodeURIComponent(token)}`,
+    'HttpOnly',
+    'Path=/',
+    'SameSite=Lax',
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (IS_PRODUCTION && isHttps) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(res) {
+  res.setHeader('Set-Cookie', 'casaplan_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
+}
+
+// Servir uploads de forma isolada por família (somente usuário autenticado da própria família)
+app.get('/uploads/:familyId/:filename', async (req, res) => {
+  try {
+    const header = req.headers.authorization;
+    const cookies = parseCookies(req);
+    const token =
+      (header && header.startsWith('Bearer ') ? header.slice(7).trim() : null) ||
+      cookies.casaplan_session ||
+      (typeof req.query.token === 'string' ? req.query.token.trim() : null);
+
+    if (!token) {
+      return res.status(401).json({ error: 'Autenticação necessária para acessar este arquivo.' });
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(token, JWT_SECRET);
+    } catch {
+      return res.status(401).json({ error: 'Sessão inválida ou expirada.' });
+    }
+
+    const reqFamily = sanitizeFamilySegment(req.params.familyId);
+    const userFamily = sanitizeFamilySegment(decoded.family_id || 'fam-default');
+    if (reqFamily !== userFamily) {
+      return res.status(403).json({ error: 'Acesso negado: arquivo pertence a outra família.' });
+    }
+
+    const safeName = path.basename(req.params.filename || '');
+    if (!safeName || safeName === '.' || safeName === '..') {
+      return res.status(400).json({ error: 'Nome de arquivo inválido.' });
+    }
+
+    const filePath = path.join(uploadsDir, reqFamily, safeName);
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
     res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox");
-    next();
-  },
-  express.static(uploadsDir)
-);
+    return res.sendFile(filePath, (err) => {
+      if (err && !res.headersSent) {
+        res.status(404).json({ error: 'Arquivo não encontrado.' });
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
 
 // Rate limit leve para rotas de autenticação
 const authLimiter = rateLimit({
@@ -61,11 +169,12 @@ const authLimiter = rateLimit({
 const ALLOWED_UPLOAD_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.csv', '.txt']);
 const BLOCKED_MIME_PREFIXES = ['text/html', 'image/svg+xml', 'application/javascript', 'text/javascript', 'application/x-msdownload'];
 
-// Configuração do Multer para uploads locais seguros
+// Configuração do Multer para uploads locais seguros e isolados por família
 const storage = multer.diskStorage({
-  destination: async (_req, _file, cb) => {
-    await fs.mkdir(uploadsDir, { recursive: true });
-    cb(null, uploadsDir);
+  destination: async (req, _file, cb) => {
+    const familyDir = path.join(uploadsDir, sanitizeFamilySegment(req.familyId));
+    await fs.mkdir(familyDir, { recursive: true });
+    cb(null, familyDir);
   },
   filename: (_req, file, cb) => {
     const rawExt = (path.extname(file.originalname) || '').toLowerCase();
@@ -338,6 +447,120 @@ function signToken(user) {
   );
 }
 
+const PLAN_CATALOG = {
+  free: {
+    code: 'free',
+    name: 'Grátis',
+    priceBrl: 0,
+    maxAdults: 2,
+    storageLimitMb: 50,
+    allowTablet: false,
+    allowOpenFinance: false,
+    features: [
+      'Até 2 adultos na casa',
+      'Tarefas, Lista de Compras e Calendário',
+      '50 MB para anexos e comprovantes',
+    ],
+  },
+  casa: {
+    code: 'casa',
+    name: 'Plano Casa',
+    priceBrl: 19.9,
+    maxAdults: 6,
+    storageLimitMb: 512,
+    allowTablet: true,
+    allowOpenFinance: false,
+    features: [
+      'Até 6 adultos + crianças e pets ilimitados',
+      'Modo Tablet da Casa + PIN de proteção',
+      'Finanças, Rateio Justo, Saúde, Vacinas e Cofre',
+      '512 MB para exames, laudos e documentos',
+    ],
+  },
+  casa_pro: {
+    code: 'casa_pro',
+    name: 'Casa Pro',
+    priceBrl: 34.9,
+    maxAdults: 50,
+    storageLimitMb: 2048,
+    allowTablet: true,
+    allowOpenFinance: true,
+    features: [
+      'Tudo do Plano Casa sem limite prático de membros',
+      'Open Finance Brasil (Meu Pluggy) integrado',
+      '2 GB para documentos, exames e anexos',
+      'Prioridade em novos recursos',
+    ],
+  },
+};
+
+function isSuperAdminEmail(email) {
+  if (!email) return false;
+  const raw = (process.env.SUPER_ADMIN_EMAILS || '').trim();
+  if (!raw) return false;
+  const list = raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return list.includes(String(email).trim().toLowerCase());
+}
+
+async function requireSuperAdmin(req, res, next) {
+  try {
+    const [[me]] = await pool.query(`SELECT email FROM users WHERE id = ? LIMIT 1`, [req.userId]);
+    if (!me || !isSuperAdminEmail(me.email)) {
+      return res.status(403).json({ error: 'Acesso restrito ao operador Super-Admin do SaaS.' });
+    }
+    next();
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+async function getFamilyStorageBytes(familyId) {
+  const dir = path.join(uploadsDir, sanitizeFamilySegment(familyId));
+  try {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    let total = 0;
+    for (const ent of entries) {
+      if (ent.isFile()) {
+        const st = await fs.stat(path.join(dir, ent.name)).catch(() => null);
+        if (st) total += st.size;
+      }
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
+
+async function getFamilyPlanContext(familyId) {
+  const [[fam]] = await pool.query(
+    `SELECT id, name, plan_code, subscription_status, trial_ends_at, current_period_end, storage_limit_mb
+     FROM families WHERE id = ? LIMIT 1`,
+    [familyId]
+  ).catch(() => [[]]);
+
+  const rawPlan = fam?.plan_code || 'casa_pro';
+  const status = fam?.subscription_status || (familyId === 'fam-default' ? 'lifetime' : 'trialing');
+  const trialExpired =
+    status === 'trialing' && fam?.trial_ends_at && new Date(fam.trial_ends_at).getTime() < Date.now();
+  const isBlocked = status === 'canceled' || status === 'past_due' || trialExpired;
+  const effectiveCode = isBlocked ? 'free' : (PLAN_CATALOG[rawPlan] ? rawPlan : 'casa_pro');
+  const plan = PLAN_CATALOG[effectiveCode];
+  const storageLimitMb = Number(fam?.storage_limit_mb || plan.storageLimitMb);
+
+  return {
+    family: fam || { id: familyId, name: 'CasaPlan' },
+    rawPlan,
+    status,
+    trialExpired: Boolean(trialExpired),
+    trialEndsAt: fam?.trial_ends_at || null,
+    currentPeriodEnd: fam?.current_period_end || null,
+    effectiveCode,
+    plan,
+    storageLimitMb,
+    storageLimitBytes: storageLimitMb * 1024 * 1024,
+  };
+}
+
 function sanitizeUser(u) {
   if (!u) return null;
   return {
@@ -351,6 +574,7 @@ function sanitizeUser(u) {
     color: u.color || '#0f766e',
     avatar_url: u.avatar_url || null,
     is_active: Boolean(u.is_active),
+    is_super_admin: isSuperAdminEmail(u.email),
     google_connected: Boolean(u.google_access_token || u.google_refresh_token),
     created_at: u.created_at,
   };
@@ -359,19 +583,33 @@ function sanitizeUser(u) {
 // ==============================================================================
 // 3. ROTAS DE SAÚDE E AUTENTICAÇÃO
 // ==============================================================================
-app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, app: 'CasaPlan — Gestor Familiar', port: PORT });
+app.get('/api/health', async (_req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    res.json({
+      ok: true,
+      app: 'CasaPlan — Gestor Familiar',
+      port: PORT,
+      db: 'connected',
+      uptime_seconds: Math.round(process.uptime()),
+    });
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      app: 'CasaPlan — Gestor Familiar',
+      port: PORT,
+      db: 'disconnected',
+      error: err.message,
+    });
+  }
 });
 
 app.get('/api/auth/status', async (_req, res) => {
   try {
     const [[countRow]] = await pool.query(`SELECT COUNT(*) AS total FROM users`);
-    const [[nameRow]] = await pool.query(
-      `SELECT setting_value FROM family_settings WHERE family_id = 'fam-default' AND setting_key = 'family_name' LIMIT 1`
-    );
     res.json({
       hasUsers: Number(countRow.total) > 0,
-      familyName: nameRow?.setting_value || 'CasaPlan',
+      familyName: 'CasaPlan',
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -381,9 +619,12 @@ app.get('/api/auth/status', async (_req, res) => {
 // Criar Nova Família (Multi-Família: cria nova família 100% isolada e conta do Administrador)
 app.post('/api/auth/setup', authLimiter, async (req, res) => {
   try {
-    const { name, email, password, familyName, relationship, monthly_income, parental_pin } = req.body;
+    const { name, email, password, familyName, relationship, monthly_income, parental_pin, acceptTerms } = req.body;
     if (!name || !email || !password || password.length < 6) {
       return res.status(400).json({ error: 'Informe nome, e-mail e uma senha com pelo menos 6 caracteres.' });
+    }
+    if (acceptTerms === false) {
+      return res.status(400).json({ error: 'É necessário aceitar os Termos de Uso e a Política de Privacidade.' });
     }
 
     const normalizedEmail = email.trim().toLowerCase();
@@ -397,17 +638,24 @@ app.post('/api/auth/setup', authLimiter, async (req, res) => {
     const cleanFamilyName = (familyName || 'Nossa Família').trim();
     const newFamilyId = isFirstFamily ? 'fam-default' : uuid();
 
+    const trialEndsAt = isFirstFamily
+      ? null
+      : new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+    const subStatus = isFirstFamily ? 'lifetime' : 'trialing';
+    const limitMb = isFirstFamily ? 5120 : PLAN_CATALOG.casa_pro.storageLimitMb;
+
     await pool.query(
-      `INSERT INTO families (id, name) VALUES (?, ?)
+      `INSERT INTO families (id, name, plan_code, subscription_status, trial_ends_at, storage_limit_mb)
+       VALUES (?, ?, 'casa_pro', ?, ?, ?)
        ON DUPLICATE KEY UPDATE name = VALUES(name)`,
-      [newFamilyId, cleanFamilyName]
+      [newFamilyId, cleanFamilyName, subStatus, trialEndsAt, limitMb]
     );
 
     const id = uuid();
     const hash = await bcrypt.hash(password, 10);
     await pool.query(
-      `INSERT INTO users (id, family_id, name, email, password_hash, role, relationship, monthly_income, color)
-       VALUES (?, ?, ?, ?, ?, 'admin', ?, ?, '#0f766e')`,
+      `INSERT INTO users (id, family_id, name, email, password_hash, role, relationship, monthly_income, color, terms_accepted_at)
+       VALUES (?, ?, ?, ?, ?, 'admin', ?, ?, '#0f766e', NOW())`,
       [id, newFamilyId, name.trim(), normalizedEmail, hash, relationship || 'Administrador', Math.max(0, Number(monthly_income || 0))]
     );
 
@@ -455,6 +703,7 @@ app.post('/api/auth/setup', authLimiter, async (req, res) => {
 
     const [[user]] = await pool.query(`SELECT * FROM users WHERE id = ?`, [id]);
     const token = signToken(user);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user: sanitizeUser(user), familyName: cleanFamilyName });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -479,6 +728,7 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
       return res.status(401).json({ error: 'E-mail ou senha inválidos.' });
     }
     const token = signToken(user);
+    setSessionCookie(req, res, token, user.role === 'tablet' ? 365 * 24 * 60 * 60 : 30 * 24 * 60 * 60);
     res.json({ token, user: sanitizeUser(user) });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -488,6 +738,13 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
 // Gerar código de pareamento de 6 dígitos para conectar o Tablet da Casa (Admin)
 app.post('/api/auth/tablet/pair-code', authenticate, requireAdmin, async (req, res) => {
   try {
+    const planCtx = await getFamilyPlanContext(req.familyId);
+    if (!planCtx.plan.allowTablet) {
+      return res.status(403).json({
+        error: 'O Modo Tablet da Casa está disponível a partir do Plano Casa. Faça upgrade em Configurações → Plano.',
+        code: 'PLAN_UPGRADE_REQUIRED',
+      });
+    }
     const { tablet_user_id, tablet_name, parental_pin } = req.body || {};
 
     // Se o adulto informou um PIN de 4 dígitos, já salva/atualiza a proteção do Tablet desta família
@@ -579,7 +836,278 @@ app.post('/api/auth/tablet/pair', authLimiter, async (req, res) => {
     await pool.query(`UPDATE tablet_pairing_codes SET used_at = NOW() WHERE id = ?`, [row.id]);
     const [[tabletUser]] = await pool.query(`SELECT * FROM users WHERE id = ?`, [row.tablet_user_id]);
     const token = signToken(tabletUser);
+    setSessionCookie(req, res, token, 365 * 24 * 60 * 60);
     res.json({ token, user: sanitizeUser(tabletUser) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/logout', (_req, res) => {
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
+function createMailTransporter() {
+  const host = (process.env.SMTP_HOST || '').trim();
+  if (!host) return null;
+  const port = parseInt(process.env.SMTP_PORT || '587', 10);
+  const secure = process.env.SMTP_SECURE === 'true' || port === 465;
+  const user = (process.env.SMTP_USER || '').trim();
+  const pass = process.env.SMTP_PASS || '';
+  return nodemailer.createTransport({
+    host,
+    port,
+    secure,
+    auth: user ? { user, pass } : undefined,
+  });
+}
+
+// Solicitar redefinição de senha (SMTP configurável via .env)
+app.post('/api/auth/forgot-password', authLimiter, async (req, res) => {
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    if (!email || !email.includes('@')) {
+      return res.status(400).json({ error: 'Informe um e-mail válido.' });
+    }
+
+    const genericMsg = 'Se o e-mail estiver cadastrado, enviaremos as instruções para redefinir sua senha.';
+    const [[user]] = await pool.query(
+      `SELECT id, family_id, name, email, role FROM users WHERE email = ? AND is_active = 1 LIMIT 1`,
+      [email]
+    );
+    if (!user) {
+      return res.json({ ok: true, message: genericMsg });
+    }
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+
+    await pool.query(`DELETE FROM password_reset_tokens WHERE user_id = ? AND used_at IS NULL`, [user.id]);
+    await pool.query(
+      `INSERT INTO password_reset_tokens (id, user_id, family_id, token_hash, expires_at) VALUES (?, ?, ?, ?, ?)`,
+      [uuid(), user.id, user.family_id || 'fam-default', tokenHash, expiresAt]
+    );
+
+    const resetUrl = `${FRONTEND_URL.replace(/\/$/, '')}/login?reset=${rawToken}`;
+    const transporter = createMailTransporter();
+    if (transporter) {
+      const from = process.env.SMTP_FROM || process.env.SMTP_USER || 'no-reply@casaplan.local';
+      await transporter.sendMail({
+        from,
+        to: user.email,
+        subject: 'CasaPlan — Redefinição de senha',
+        text: `Olá, ${user.name}!\n\nRecebemos uma solicitação para redefinir sua senha no CasaPlan.\nAcesse o link abaixo (válido por 30 minutos):\n\n${resetUrl}\n\nSe você não solicitou, ignore este e-mail.`,
+        html: `<p>Olá, <strong>${user.name}</strong>!</p><p>Recebemos uma solicitação para redefinir sua senha no <strong>CasaPlan</strong>.</p><p><a href="${resetUrl}" style="display:inline-block;padding:10px 18px;background:#0d9488;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;">Redefinir minha senha</a></p><p style="font-size:12px;color:#64748b;">O link expira em 30 minutos. Se você não fez esta solicitação, ignore este e-mail.</p>`,
+      });
+    } else {
+      console.warn(`[AUTH] SMTP_HOST não configurado. Link de redefinição para ${user.email}: ${resetUrl}`);
+    }
+
+    res.json({ ok: true, message: genericMsg });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Concluir redefinição de senha com token
+app.post('/api/auth/reset-password', authLimiter, async (req, res) => {
+  try {
+    const token = String(req.body?.token || '').trim();
+    const password = String(req.body?.password || '');
+    if (!token || password.length < 6) {
+      return res.status(400).json({ error: 'Token inválido ou senha menor que 6 caracteres.' });
+    }
+
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const [[row]] = await pool.query(
+      `SELECT * FROM password_reset_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at >= NOW() LIMIT 1`,
+      [tokenHash]
+    );
+    if (!row) {
+      return res.status(400).json({ error: 'Link de recuperação inválido ou expirado. Solicite um novo.' });
+    }
+
+    const hash = await bcrypt.hash(password, 10);
+    await pool.query(`UPDATE users SET password_hash = ? WHERE id = ?`, [hash, row.user_id]);
+    await pool.query(`UPDATE password_reset_tokens SET used_at = NOW() WHERE id = ?`, [row.id]);
+    res.json({ ok: true, message: 'Senha redefinida com sucesso! Você já pode entrar.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// CONVITES DE FAMÍLIA POR LINK ÚNICO (FASE B)
+// ==============================================================================
+app.get('/api/invites', authenticate, requireAdmin, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT id, name, email, role, relationship, expires_at, accepted_at, created_at
+       FROM family_invites
+       WHERE family_id = ?
+       ORDER BY created_at DESC
+       LIMIT 30`,
+      [req.familyId]
+    );
+    res.json({ invites: rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/invites', authenticate, requireAdmin, async (req, res) => {
+  try {
+    const { name, email, role, relationship } = req.body || {};
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ error: 'Informe o nome da pessoa convidada.' });
+    }
+    const cleanRole = role === 'admin' ? 'admin' : 'member';
+    const planCtx = await getFamilyPlanContext(req.familyId);
+    const [[adultCount]] = await pool.query(
+      `SELECT COUNT(*) AS total FROM users WHERE family_id = ? AND role != 'tablet' AND is_active = 1`,
+      [req.familyId]
+    );
+    if (Number(adultCount.total) >= planCtx.plan.maxAdults) {
+      return res.status(403).json({
+        error: `Seu plano atual (${planCtx.plan.name}) permite até ${planCtx.plan.maxAdults} adultos. Faça upgrade em Configurações → Plano.`,
+        code: 'PLAN_UPGRADE_REQUIRED',
+      });
+    }
+    const cleanEmail = email ? String(email).trim().toLowerCase() : null;
+    if (cleanEmail) {
+      const [[existing]] = await pool.query(`SELECT id FROM users WHERE email = ? LIMIT 1`, [cleanEmail]);
+      if (existing) {
+        return res.status(409).json({ error: 'Este e-mail já está cadastrado no CasaPlan.' });
+      }
+    }
+
+    const id = uuid();
+    const rawToken = crypto.randomBytes(24).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+
+    await pool.query(
+      `INSERT INTO family_invites (id, family_id, token_hash, name, email, role, relationship, created_by, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, tokenHash, String(name).trim(), cleanEmail, cleanRole, (relationship || 'Familiar').trim(), req.userId, expiresAt]
+    );
+
+    const inviteUrl = `${FRONTEND_URL.replace(/\/$/, '')}/login?invite=${rawToken}`;
+
+    if (cleanEmail) {
+      const transporter = createMailTransporter();
+      if (transporter) {
+        const [[fam]] = await pool.query(`SELECT name FROM families WHERE id = ? LIMIT 1`, [req.familyId]).catch(() => [[]]);
+        const from = process.env.SMTP_FROM || process.env.SMTP_USER || 'no-reply@casaplan.local';
+        transporter.sendMail({
+          from,
+          to: cleanEmail,
+          subject: `CasaPlan — Convite para entrar na família ${fam?.name || ''}`.trim(),
+          text: `Olá, ${String(name).trim()}!\n\nVocê foi convidado para participar da casa "${fam?.name || 'CasaPlan'}".\nAcesse o link abaixo para criar sua senha:\n\n${inviteUrl}\n\nO convite expira em 7 dias.`,
+        }).catch(() => {});
+      }
+    }
+
+    res.status(201).json({ id, inviteUrl, expires_at: expiresAt });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/invites/:id', authenticate, requireAdmin, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM family_invites WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/auth/invite/:token', authLimiter, async (req, res) => {
+  try {
+    const rawToken = String(req.params.token || '').trim();
+    if (!rawToken) return res.status(400).json({ error: 'Token de convite inválido.' });
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const [[invite]] = await pool.query(
+      `SELECT i.id, i.name, i.email, i.role, i.relationship, i.expires_at, f.name AS family_name
+       FROM family_invites i
+       JOIN families f ON f.id = i.family_id
+       WHERE i.token_hash = ? AND i.accepted_at IS NULL AND i.expires_at >= NOW()
+       LIMIT 1`,
+      [tokenHash]
+    );
+    if (!invite) {
+      return res.status(404).json({ error: 'Convite inválido, já utilizado ou expirado.' });
+    }
+    res.json({
+      invite: {
+        name: invite.name,
+        email: invite.email,
+        role: invite.role,
+        relationship: invite.relationship,
+        familyName: invite.family_name,
+        expires_at: invite.expires_at,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/accept-invite', authLimiter, async (req, res) => {
+  try {
+    const { token, name, email, password, monthly_income, acceptTerms } = req.body || {};
+    if (!token || !name || !email || !password || String(password).length < 6) {
+      return res.status(400).json({ error: 'Preencha nome, e-mail e senha (mínimo 6 caracteres).' });
+    }
+    if (!acceptTerms) {
+      return res.status(400).json({ error: 'É necessário aceitar os Termos de Uso e a Política de Privacidade.' });
+    }
+
+    const tokenHash = crypto.createHash('sha256').update(String(token).trim()).digest('hex');
+    const [[invite]] = await pool.query(
+      `SELECT * FROM family_invites WHERE token_hash = ? AND accepted_at IS NULL AND expires_at >= NOW() LIMIT 1`,
+      [tokenHash]
+    );
+    if (!invite) {
+      return res.status(400).json({ error: 'Convite inválido, já utilizado ou expirado.' });
+    }
+
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const [[existingEmail]] = await pool.query(`SELECT id FROM users WHERE email = ? LIMIT 1`, [normalizedEmail]);
+    if (existingEmail) {
+      return res.status(409).json({ error: 'Este e-mail já está cadastrado. Faça login normalmente.' });
+    }
+
+    const userId = uuid();
+    const hash = await bcrypt.hash(String(password), 10);
+    await pool.query(
+      `INSERT INTO users (id, family_id, name, email, password_hash, role, relationship, monthly_income, color, terms_accepted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '#2563eb', NOW())`,
+      [
+        userId,
+        invite.family_id,
+        String(name).trim(),
+        normalizedEmail,
+        hash,
+        invite.role === 'admin' ? 'admin' : 'member',
+        invite.relationship || 'Familiar',
+        Math.max(0, Number(monthly_income || 0)),
+      ]
+    );
+    await pool.query(`UPDATE family_invites SET accepted_at = NOW() WHERE id = ?`, [invite.id]);
+
+    const [[user]] = await pool.query(`SELECT * FROM users WHERE id = ?`, [userId]);
+    const [[fam]] = await pool.query(`SELECT name FROM families WHERE id = ?`, [invite.family_id]).catch(() => [[]]);
+    const jwtToken = signToken(user);
+    setSessionCookie(req, res, jwtToken);
+    res.status(201).json({
+      token: jwtToken,
+      user: sanitizeUser(user),
+      familyName: fam?.name || 'Nossa Família',
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -589,6 +1117,10 @@ app.get('/api/auth/me', authenticate, async (req, res) => {
   try {
     const [[user]] = await pool.query(`SELECT * FROM users WHERE id = ?`, [req.userId]);
     if (!user) return res.status(404).json({ error: 'Usuário não encontrado.' });
+    const header = req.headers.authorization;
+    if (header && header.startsWith('Bearer ')) {
+      setSessionCookie(req, res, header.slice(7).trim(), user.role === 'tablet' ? 365 * 24 * 60 * 60 : 30 * 24 * 60 * 60);
+    }
     const [[fam]] = await pool.query(`SELECT name FROM families WHERE id = ?`, [user.family_id || 'fam-default']).catch(() => [[]]);
     res.json({ user: sanitizeUser(user), familyName: fam?.name || null });
   } catch (err) {
@@ -626,12 +1158,25 @@ app.put('/api/auth/me', authenticate, async (req, res) => {
 });
 
 app.post('/api/uploads', authenticate, (req, res) => {
-  upload.single('file')(req, res, (err) => {
+  upload.single('file')(req, res, async (err) => {
     if (err) {
       return res.status(400).json({ error: err.message || 'Falha ao enviar arquivo.' });
     }
     if (!req.file) return res.status(400).json({ error: 'Nenhum arquivo enviado.' });
-    res.json({ url: `/uploads/${req.file.filename}`, filename: req.file.originalname });
+    try {
+      const planCtx = await getFamilyPlanContext(req.familyId);
+      const usedBytes = await getFamilyStorageBytes(req.familyId);
+      if (usedBytes > planCtx.storageLimitBytes) {
+        await fs.unlink(req.file.path).catch(() => {});
+        return res.status(403).json({
+          error: `Limite de armazenamento do plano (${planCtx.storageLimitMb} MB) atingido. Faça upgrade em Configurações → Plano.`,
+          code: 'PLAN_UPGRADE_REQUIRED',
+        });
+      }
+      res.json({ url: `/uploads/${sanitizeFamilySegment(req.familyId)}/${req.file.filename}`, filename: req.file.originalname });
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    }
   });
 });
 
@@ -661,6 +1206,25 @@ app.post('/api/members', authenticate, requireAdmin, async (req, res) => {
 
     const id = uuid();
     const safeRole = role === 'admin' ? 'admin' : role === 'tablet' ? 'tablet' : 'member';
+    const planCtx = await getFamilyPlanContext(req.familyId);
+    if (safeRole === 'tablet' && !planCtx.plan.allowTablet) {
+      return res.status(403).json({
+        error: 'O Usuário Tablet está disponível a partir do Plano Casa.',
+        code: 'PLAN_UPGRADE_REQUIRED',
+      });
+    }
+    if (safeRole !== 'tablet') {
+      const [[adultCount]] = await pool.query(
+        `SELECT COUNT(*) AS total FROM users WHERE family_id = ? AND role != 'tablet' AND is_active = 1`,
+        [req.familyId]
+      );
+      if (Number(adultCount.total) >= planCtx.plan.maxAdults) {
+        return res.status(403).json({
+          error: `Limite de ${planCtx.plan.maxAdults} adultos do plano ${planCtx.plan.name} atingido.`,
+          code: 'PLAN_UPGRADE_REQUIRED',
+        });
+      }
+    }
     const hash = await bcrypt.hash(password, 10);
     await pool.query(
       `INSERT INTO users (id, family_id, name, email, password_hash, role, relationship, monthly_income, color)
@@ -2221,12 +2785,15 @@ app.get('/api/calendar/unified', authenticate, async (req, res) => {
     const start = req.query.start || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
     const end = req.query.end || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-31`;
 
-    // 1. Compromissos próprios
+    // 1. Compromissos próprios + agendas externas compartilhadas (.ics) ativas
     const [eventRows] = await pool.query(
-      `SELECT e.*, u.name AS owner_name, u.color AS owner_color
+      `SELECT e.*, u.name AS owner_name, u.color AS owner_color,
+              ec.name AS external_calendar_name, ec.is_enabled AS external_calendar_enabled
        FROM calendar_events e
        JOIN users u ON u.id = e.owner_id
+       LEFT JOIN external_calendars ec ON ec.id = e.external_calendar_id
        WHERE e.family_id = ? AND DATE(e.start_at) <= ? AND DATE(e.end_at) >= ?
+         AND (e.external_calendar_id IS NULL OR ec.is_enabled = 1)
        ORDER BY e.start_at ASC`,
       [req.familyId, end, start]
     );
@@ -2236,7 +2803,7 @@ app.get('/api/calendar/unified', authenticate, async (req, res) => {
         ...e,
         all_day: Boolean(e.all_day),
         participants: parseJsonSafe(e.participants, []),
-        source: 'event',
+        source: e.external_calendar_id ? 'external' : 'event',
       }));
 
     // 2. Vencimentos financeiros (ocultos no usuário Tablet para não expor salários/boletos na Agenda)
@@ -4714,6 +5281,10 @@ const FAMILY_SCOPED_BACKUP_QUERIES = {
   health_workouts: `SELECT w.* FROM health_workouts w JOIN vaccine_profiles p ON p.id = w.profile_id WHERE p.family_id = ?`,
   member_routines: `SELECT * FROM member_routines WHERE family_id = ?`,
   member_routine_logs: `SELECT l.* FROM member_routine_logs l JOIN member_routines r ON r.id = l.routine_id WHERE r.family_id = ?`,
+  external_calendars: `SELECT * FROM external_calendars WHERE family_id = ?`,
+  maintenance_quotes: `SELECT * FROM maintenance_quotes WHERE family_id = ?`,
+  home_repairs: `SELECT * FROM home_repairs WHERE family_id = ?`,
+  home_assets: `SELECT * FROM home_assets WHERE family_id = ?`,
 };
 
 async function exportFamilyBackupPayload(familyId, appLabel = 'CasaPlan — Gestor Familiar') {
@@ -5132,199 +5703,8 @@ app.post('/api/admin/restore', authenticate, requireAdmin, async (req, res) => {
 });
 
 // ==============================================================================
-// 19. FASE 6 — BOT DE WHATSAPP INTELIGENTE (QR CODE + SIMULADOR + WEBHOOK)
+// 19. BOT DE WHATSAPP (DESATIVADO TEMPORARIAMENTE NA FASE A — MULTI-TENANT)
 // ==============================================================================
-app.get('/api/whatsapp/status', authenticate, async (req, res) => {
-  try {
-    const [settingsRows] = await pool.query(
-      `SELECT setting_key, setting_value FROM family_settings WHERE family_id = ? AND setting_key IN ('whatsapp_allow_self_chat','gemini_api_key','whatsapp_webhook_token')`,
-      [req.familyId]
-    ).catch(() => [[]]);
-    const cfg = {};
-    for (const r of settingsRows || []) cfg[r.setting_key] = r.setting_value;
-    res.json({
-      ...whatsappBot.getStatus(),
-      allowSelfChat: cfg.whatsapp_allow_self_chat !== '0',
-      geminiConfigured: Boolean(cfg.gemini_api_key || process.env.GEMINI_API_KEY),
-      webhookToken: req.isAdmin && req.userRole !== 'tablet' ? (cfg.whatsapp_webhook_token || null) : null,
-    });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/whatsapp/connect', authenticate, requireAdmin, async (_req, res) => {
-  try {
-    whatsappBot.init({ pool, computeSplits });
-    const status = await whatsappBot.connect();
-    res.json(status);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/whatsapp/disconnect', authenticate, requireAdmin, async (req, res) => {
-  try {
-    const status = await whatsappBot.disconnect(Boolean(req.body?.clearSession));
-    res.json(status);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.put('/api/whatsapp/config', authenticate, requireAdmin, async (req, res) => {
-  try {
-    const { gemini_api_key, whatsapp_allow_self_chat } = req.body;
-    if (gemini_api_key !== undefined) {
-      await pool.query(
-        `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, 'gemini_api_key', ?)
-         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-        [req.familyId, String(gemini_api_key).trim()]
-      );
-    }
-    if (whatsapp_allow_self_chat !== undefined) {
-      await pool.query(
-        `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, 'whatsapp_allow_self_chat', ?)
-         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-        [req.familyId, whatsapp_allow_self_chat ? '1' : '0']
-      );
-    }
-    res.json({ ok: true });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Whitelist de números autorizados da família
-app.get('/api/whatsapp/contacts', authenticate, async (req, res) => {
-  try {
-    const [contacts] = await pool.query(
-      `SELECT c.*, u.name AS member_name
-       FROM whatsapp_contacts c LEFT JOIN users u ON u.id = c.member_id
-       WHERE c.family_id = ?
-       ORDER BY c.label ASC`,
-      [req.familyId]
-    );
-    res.json({ contacts });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/whatsapp/contacts', authenticate, requireAdmin, async (req, res) => {
-  try {
-    const { phone, label, member_id } = req.body;
-    const digits = String(phone || '').replace(/\D/g, '');
-    if (digits.length < 10 || !label?.trim()) {
-      return res.status(400).json({ error: 'Informe nome/apelido e número com DDD (ex: 5511999999999).' });
-    }
-    const id = uuid();
-    await pool.query(
-      `INSERT INTO whatsapp_contacts (id, family_id, phone, label, member_id) VALUES (?, ?, ?, ?, ?)`,
-      [id, req.familyId, digits, label.trim(), member_id || null]
-    );
-    res.status(201).json({ id });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.delete('/api/whatsapp/contacts/:id', authenticate, requireAdmin, async (req, res) => {
-  try {
-    await pool.query(`DELETE FROM whatsapp_contacts WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
-    res.json({ ok: true });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Simulador de Chat ao Vivo (funciona mesmo sem conectar o celular!)
-app.post('/api/whatsapp/simulate', authenticate, async (req, res) => {
-  try {
-    const { text } = req.body;
-    if (!text?.trim()) return res.status(400).json({ error: 'Digite uma mensagem.' });
-    const [[me]] = await pool.query(`SELECT name FROM users WHERE id = ? AND family_id = ?`, [req.userId, req.familyId]);
-    const result = await processWhatsAppMessage({
-      pool,
-      familyId: req.familyId,
-      text,
-      memberId: req.userId,
-      senderName: me?.name || 'Família',
-      phone: 'simulador',
-      computeSplits,
-    });
-    res.json(result);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Histórico de conversas com o Bot
-app.get('/api/whatsapp/logs', authenticate, async (req, res) => {
-  try {
-    const [logs] = await pool.query(
-      `SELECT * FROM whatsapp_logs WHERE family_id = ? ORDER BY created_at DESC LIMIT 30`,
-      [req.familyId]
-    );
-    res.json({ logs });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Webhook genérico protegido por token secreto por família (SEC-005)
-app.post('/api/whatsapp/webhook', async (req, res) => {
-  try {
-    const bearer = String(req.headers.authorization || '').startsWith('Bearer ')
-      ? String(req.headers.authorization).slice(7).trim()
-      : '';
-    const token = String(req.headers['x-webhook-token'] || bearer || req.query.token || '').trim();
-    if (!token) {
-      return res.status(401).json({ error: 'Token do webhook ausente. Envie X-Webhook-Token ou ?token=...' });
-    }
-
-    const [[tokenRow]] = await pool.query(
-      `SELECT family_id FROM family_settings WHERE setting_key = 'whatsapp_webhook_token' AND setting_value = ? LIMIT 1`,
-      [token]
-    );
-    if (!tokenRow) {
-      return res.status(403).json({ error: 'Token do webhook inválido.' });
-    }
-    const webhookFamilyId = tokenRow.family_id || 'fam-default';
-
-    const phone = String(req.body?.phone || req.body?.from || req.body?.data?.key?.remoteJid || '').replace(/\D/g, '');
-    const text = req.body?.text || req.body?.message || req.body?.data?.message?.conversation || '';
-    if (!text) return res.json({ ignored: true });
-
-    const [allowed] = await pool.query(
-      `SELECT * FROM whatsapp_contacts WHERE family_id = ? AND is_active = 1`,
-      [webhookFamilyId]
-    ).catch(() => [[]]);
-    if (allowed.length === 0) {
-      return res.status(403).json({ error: 'Nenhum contato autorizado na whitelist do WhatsApp para esta família.' });
-    }
-    const matched = phone
-      ? allowed.find((c) => {
-          const d = String(c.phone).replace(/\D/g, '');
-          return d && (phone.endsWith(d.slice(-8)) || d.endsWith(phone.slice(-8)));
-        })
-      : null;
-    if (!matched) return res.status(403).json({ error: 'Número não autorizado.' });
-
-    const result = await processWhatsAppMessage({
-      pool,
-      familyId: webhookFamilyId,
-      text,
-      memberId: matched.member_id || null,
-      senderName: matched.label || 'WhatsApp',
-      phone: phone || 'webhook',
-      computeSplits,
-    });
-    res.json(result);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
 
 // ==============================================================================
 // 20. FASE 7 — DIÁRIO DE FEBRE & REMÉDIOS
@@ -6924,10 +7304,13 @@ app.get('/api/health/dashboard-pulse', authenticate, async (req, res) => {
     for (const f of recentFever) {
       if (seenPatients.has(f.patient_name)) continue;
       seenPatients.add(f.patient_name);
+      const tempNum = f.temperature !== null && f.temperature !== undefined ? Number(f.temperature) : null;
+      // Só considera "febre ativa" se a medição mais recente das últimas 24h for >= 37.8°C
+      if (tempNum === null || Number.isNaN(tempNum) || tempNum < 37.8) continue;
       activeFeverByPatient.push({
         id: f.id,
         patient_name: f.patient_name,
-        temperature: f.temperature !== null ? Number(f.temperature) : null,
+        temperature: tempNum,
         medication_name: f.medication_name,
         medication_dose: f.medication_dose,
         measured_at: f.measured_at,
@@ -7646,6 +8029,7 @@ app.get('/api/health/vitals', authenticate, async (req, res) => {
       vitals: rows.map((v) => ({
         ...v,
         weight_kg: v.weight_kg !== null ? Number(v.weight_kg) : null,
+        clinical_details: parseJsonSafe(v.clinical_details, null),
       })),
     });
   } catch (err) {
@@ -7656,8 +8040,8 @@ app.get('/api/health/vitals', authenticate, async (req, res) => {
 app.post('/api/health/vitals', authenticate, async (req, res) => {
   try {
     const {
-      profile_id, measured_at, systolic = null, diastolic = null, heart_rate = null,
-      glucose_mgdl = null, weight_kg = null, pain_or_symptom = null, notes = null,
+      profile_id, symptom_category = null, measured_at, systolic = null, diastolic = null, heart_rate = null,
+      spo2 = null, glucose_mgdl = null, weight_kg = null, pain_or_symptom = null, clinical_details = null, notes = null,
     } = req.body;
     if (!profile_id) return res.status(400).json({ error: 'Selecione o perfil.' });
     if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.status(404).json({ error: 'Perfil não encontrado.' });
@@ -7666,17 +8050,23 @@ app.post('/api/health/vitals', authenticate, async (req, res) => {
     const cleanAt = normAt.length === 16 ? `${normAt}:00` : normAt;
     const id = uuid();
     await pool.query(
-      `INSERT INTO health_vitals (id, profile_id, measured_at, systolic, diastolic, heart_rate, glucose_mgdl, weight_kg, pain_or_symptom, notes, recorded_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO health_vitals
+       (id, profile_id, symptom_category, measured_at, systolic, diastolic, heart_rate, spo2, glucose_mgdl, weight_kg, pain_or_symptom, clinical_details, notes, recorded_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        id, profile_id, cleanAt,
+        id,
+        profile_id,
+        symptom_category ? String(symptom_category).slice(0, 40) : null,
+        cleanAt,
         systolic ? parseInt(systolic, 10) : null,
         diastolic ? parseInt(diastolic, 10) : null,
         heart_rate ? parseInt(heart_rate, 10) : null,
+        spo2 ? parseInt(spo2, 10) : null,
         glucose_mgdl ? parseInt(glucose_mgdl, 10) : null,
         weight_kg !== '' && weight_kg !== null ? Number(String(weight_kg).replace(',', '.')) : null,
-        pain_or_symptom?.trim() || null,
-        notes?.trim() || null,
+        pain_or_symptom?.trim()?.slice(0, 160) || null,
+        clinical_details ? JSON.stringify(clinical_details) : null,
+        notes?.trim()?.slice(0, 255) || null,
         req.userId,
       ]
     );
@@ -8200,6 +8590,13 @@ app.get('/api/openfinance/overview', authenticate, requireSensitiveAccess, async
 
 app.post('/api/openfinance/credentials', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
+    const planCtx = await getFamilyPlanContext(req.familyId);
+    if (!planCtx.plan.allowOpenFinance) {
+      return res.status(403).json({
+        error: 'O Open Finance (Meu Pluggy) faz parte do Plano Casa Pro. Faça upgrade em Configurações → Plano.',
+        code: 'PLAN_UPGRADE_REQUIRED',
+      });
+    }
     const { member_id, label, client_id, client_secret } = req.body;
     const targetMemberId = member_id || req.userId;
     if (!client_id || !client_secret) {
@@ -8242,6 +8639,13 @@ app.delete('/api/openfinance/credentials/:memberId', authenticate, requireSensit
 
 app.post('/api/openfinance/connections', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
+    const planCtx = await getFamilyPlanContext(req.familyId);
+    if (!planCtx.plan.allowOpenFinance) {
+      return res.status(403).json({
+        error: 'O Open Finance (Meu Pluggy) faz parte do Plano Casa Pro.',
+        code: 'PLAN_UPGRADE_REQUIRED',
+      });
+    }
     const { member_id, item_id } = req.body;
     const targetMemberId = member_id || req.userId;
     const cleanItemId = String(item_id || '').trim();
@@ -8724,9 +9128,11 @@ app.post('/api/routines', authenticate, async (req, res) => {
       member_id = null,
       person_name,
       title,
+      kind = 'routine',
       scheduled_time = null,
       category = 'Rotina',
       days_of_week = '0,1,2,3,4,5,6',
+      weekly_goal = 7,
       color = '#0d9488',
       visibility = 'family',
     } = req.body;
@@ -8735,24 +9141,28 @@ app.post('/api/routines', authenticate, async (req, res) => {
       return res.status(400).json({ error: 'Informe a pessoa e o título da rotina.' });
     }
 
+    const cleanKind = kind === 'habit' ? 'habit' : 'routine';
     const cleanTime = scheduled_time && /^\d{2}:\d{2}$/.test(String(scheduled_time).trim())
       ? String(scheduled_time).trim()
       : null;
+    const cleanGoal = Math.min(7, Math.max(1, Number(weekly_goal || 7)));
     const safeVis = visibility === 'private' ? 'private' : 'family';
 
     const id = uuid();
     await pool.query(
-      `INSERT INTO member_routines (id, family_id, member_id, person_name, title, scheduled_time, category, days_of_week, color, visibility, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO member_routines (id, family_id, member_id, person_name, title, kind, scheduled_time, category, days_of_week, weekly_goal, color, visibility, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         req.familyId,
         member_id || null,
         String(person_name).trim().slice(0, 100),
         String(title).trim().slice(0, 160),
+        cleanKind,
         cleanTime,
         String(category || 'Rotina').trim().slice(0, 50),
         String(days_of_week || '0,1,2,3,4,5,6').trim().slice(0, 30),
+        cleanGoal,
         color || '#0d9488',
         safeVis,
         req.userId,
@@ -8766,10 +9176,11 @@ app.post('/api/routines', authenticate, async (req, res) => {
 
 app.put('/api/routines/:id', authenticate, async (req, res) => {
   try {
-    const { title, scheduled_time, category, days_of_week, color, visibility, person_name, member_id } = req.body;
+    const { title, kind, scheduled_time, category, days_of_week, weekly_goal, color, visibility, person_name, member_id } = req.body;
     const fields = [];
     const params = [];
     if (title !== undefined) { fields.push('title = ?'); params.push(String(title).trim().slice(0, 160)); }
+    if (kind !== undefined) { fields.push('kind = ?'); params.push(kind === 'habit' ? 'habit' : 'routine'); }
     if (scheduled_time !== undefined) {
       const cleanTime = scheduled_time && /^\d{2}:\d{2}$/.test(String(scheduled_time).trim()) ? String(scheduled_time).trim() : null;
       fields.push('scheduled_time = ?');
@@ -8777,6 +9188,7 @@ app.put('/api/routines/:id', authenticate, async (req, res) => {
     }
     if (category !== undefined) { fields.push('category = ?'); params.push(String(category).trim().slice(0, 50)); }
     if (days_of_week !== undefined) { fields.push('days_of_week = ?'); params.push(String(days_of_week).trim().slice(0, 30)); }
+    if (weekly_goal !== undefined) { fields.push('weekly_goal = ?'); params.push(Math.min(7, Math.max(1, Number(weekly_goal || 7)))); }
     if (color !== undefined) { fields.push('color = ?'); params.push(color); }
     if (visibility !== undefined) { fields.push('visibility = ?'); params.push(visibility === 'private' ? 'private' : 'family'); }
     if (person_name !== undefined) { fields.push('person_name = ?'); params.push(String(person_name).trim().slice(0, 100)); }
@@ -8830,6 +9242,1315 @@ app.post('/api/routines/:id/toggle', authenticate, async (req, res) => {
   }
 });
 
+// ==============================================================================
+// 26. AGENDAS EXTERNAS COMPARTILHADAS VIA .ICS (Google Calendar, Apple, Outlook)
+// ==============================================================================
+function normalizeAndValidateIcsUrl(rawUrl) {
+  let clean = String(rawUrl || '').trim();
+  if (!clean) throw new Error('Informe o link .ics da agenda.');
+  if (/^webcal:\/\//i.test(clean)) {
+    clean = clean.replace(/^webcal:\/\//i, 'https://');
+  }
+  let parsed;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    throw new Error('Link .ics inválido. Cole a URL completa começando com https://');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Apenas links https://, http:// ou webcal:// são permitidos.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+  ) {
+    throw new Error('Endereço interno/privado não permitido para importação de agenda.');
+  }
+  return parsed.toString();
+}
+
+function unescapeIcsText(val) {
+  return String(val || '')
+    .replace(/\\n/gi, '\n')
+    .replace(/\\,/g, ',')
+    .replace(/\\;/g, ';')
+    .replace(/\\\\/g, '\\')
+    .trim();
+}
+
+function formatSqlDateTime(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  const hh = String(dateObj.getHours()).padStart(2, '0');
+  const mm = String(dateObj.getMinutes()).padStart(2, '0');
+  const ss = String(dateObj.getSeconds()).padStart(2, '0');
+  return `${y}-${m}-${d} ${hh}:${mm}:${ss}`;
+}
+
+function parseIcsDateValue(rawValue, params = '') {
+  const v = String(rawValue || '').trim();
+  const isDateOnly = /VALUE=DATE/i.test(params) || /^\d{8}$/.test(v);
+  if (isDateOnly && /^\d{8}/.test(v)) {
+    const y = Number(v.slice(0, 4));
+    const m = Number(v.slice(4, 6));
+    const d = Number(v.slice(6, 8));
+    return { date: new Date(y, m - 1, d, 0, 0, 0), allDay: true };
+  }
+  const m = v.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z)?$/);
+  if (!m) return null;
+  const [, yr, mo, dy, hh, mm, ss, zFlag] = m;
+  if (zFlag === 'Z') {
+    return { date: new Date(Date.UTC(Number(yr), Number(mo) - 1, Number(dy), Number(hh), Number(mm), Number(ss))), allDay: false };
+  }
+  return { date: new Date(Number(yr), Number(mo) - 1, Number(dy), Number(hh), Number(mm), Number(ss)), allDay: false };
+}
+
+function parseRRuleMap(rrule) {
+  const map = {};
+  for (const part of String(rrule || '').split(';')) {
+    const [k, v] = part.split('=');
+    if (k && v) map[k.toUpperCase()] = v.toUpperCase();
+  }
+  return map;
+}
+
+const ICS_DAY_TO_JS = { SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6 };
+
+function parseIcsEvents(icsText, windowStart, windowEnd) {
+  const unfolded = String(icsText || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/\n[ \t]/g, '');
+
+  const lines = unfolded.split('\n');
+  const rawEvents = [];
+  let current = null;
+
+  for (const line of lines) {
+    if (line === 'BEGIN:VEVENT') {
+      current = {};
+      continue;
+    }
+    if (line === 'END:VEVENT') {
+      if (current) rawEvents.push(current);
+      current = null;
+      continue;
+    }
+    if (!current || !line) continue;
+    const colonIdx = line.indexOf(':');
+    if (colonIdx === -1) continue;
+    const head = line.slice(0, colonIdx);
+    const val = line.slice(colonIdx + 1);
+    const semiIdx = head.indexOf(';');
+    const prop = (semiIdx === -1 ? head : head.slice(0, semiIdx)).toUpperCase();
+    const params = semiIdx === -1 ? '' : head.slice(semiIdx + 1);
+    current[prop] = { value: val, params };
+  }
+
+  const parsed = [];
+  for (const ev of rawEvents) {
+    if (ev.STATUS?.value?.toUpperCase() === 'CANCELLED') continue;
+    if (!ev.DTSTART?.value) continue;
+    const startParsed = parseIcsDateValue(ev.DTSTART.value, ev.DTSTART.params);
+    if (!startParsed) continue;
+
+    const uid = String(ev.UID?.value || `${ev.SUMMARY?.value || 'evt'}-${ev.DTSTART.value}`).trim().slice(0, 220);
+    const title = unescapeIcsText(ev.SUMMARY?.value || 'Evento Google').slice(0, 180);
+    const description = unescapeIcsText(ev.DESCRIPTION?.value || '').slice(0, 2000) || null;
+    const location = unescapeIcsText(ev.LOCATION?.value || '').slice(0, 200) || null;
+
+    let durationMs = startParsed.allDay ? 86400000 - 60000 : 3600000;
+    if (ev.DTEND?.value) {
+      const endParsed = parseIcsDateValue(ev.DTEND.value, ev.DTEND.params);
+      if (endParsed && endParsed.date > startParsed.date) {
+        durationMs = endParsed.date.getTime() - startParsed.date.getTime();
+        // Eventos all-day RFC 5545 usam DTEND exclusivo (+1 dia)
+        if (startParsed.allDay && durationMs >= 86400000) {
+          durationMs -= 60000;
+        }
+      }
+    }
+
+    const pushOccurrence = (occStart, instanceUid) => {
+      const occEnd = new Date(occStart.getTime() + durationMs);
+      if (occEnd < windowStart || occStart > windowEnd) return;
+      parsed.push({
+        uid: instanceUid.slice(0, 255),
+        title,
+        description,
+        location,
+        start_at: formatSqlDateTime(occStart),
+        end_at: formatSqlDateTime(occEnd),
+        all_day: startParsed.allDay ? 1 : 0,
+      });
+    };
+
+    const rruleStr = ev.RRULE?.value;
+    if (!rruleStr) {
+      pushOccurrence(startParsed.date, uid);
+      continue;
+    }
+
+    const rule = parseRRuleMap(rruleStr);
+    const freq = rule.FREQ;
+    const interval = Math.max(1, Number(rule.INTERVAL || 1));
+    const untilDate = rule.UNTIL ? parseIcsDateValue(rule.UNTIL, '')?.date : null;
+    const maxCount = rule.COUNT ? Math.min(200, Math.max(1, Number(rule.COUNT))) : 200;
+    const effectiveEnd = untilDate && untilDate < windowEnd ? untilDate : windowEnd;
+
+    let emitted = 0;
+    const cursor = new Date(startParsed.date);
+    if (freq === 'YEARLY') {
+      while (cursor <= effectiveEnd && emitted < maxCount) {
+        if (cursor >= windowStart) {
+          const dayKey = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`;
+          pushOccurrence(new Date(cursor), `${uid}::${dayKey}`);
+          emitted++;
+        }
+        cursor.setFullYear(cursor.getFullYear() + interval);
+      }
+    } else if (freq === 'MONTHLY') {
+      while (cursor <= effectiveEnd && emitted < maxCount) {
+        if (cursor >= windowStart) {
+          const dayKey = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`;
+          pushOccurrence(new Date(cursor), `${uid}::${dayKey}`);
+          emitted++;
+        }
+        cursor.setMonth(cursor.getMonth() + interval);
+      }
+    } else if (freq === 'WEEKLY') {
+      const byDays = rule.BYDAY
+        ? rule.BYDAY.split(',').map((d) => ICS_DAY_TO_JS[d.slice(-2)]).filter((n) => n !== undefined)
+        : [startParsed.date.getDay()];
+      // Começa na semana de windowStart ou startParsed
+      const scan = new Date(startParsed.date);
+      let safety = 0;
+      while (scan <= effectiveEnd && emitted < maxCount && safety < 520) {
+        safety++;
+        for (const wd of byDays) {
+          const occ = new Date(scan);
+          occ.setDate(scan.getDate() + (wd - scan.getDay()));
+          if (occ < startParsed.date || occ > effectiveEnd || emitted >= maxCount) continue;
+          if (occ >= windowStart) {
+            const dayKey = `${occ.getFullYear()}-${String(occ.getMonth() + 1).padStart(2, '0')}-${String(occ.getDate()).padStart(2, '0')}`;
+            pushOccurrence(occ, `${uid}::${dayKey}`);
+            emitted++;
+          }
+        }
+        scan.setDate(scan.getDate() + 7 * interval);
+      }
+    } else {
+      pushOccurrence(startParsed.date, uid);
+    }
+  }
+  return parsed;
+}
+
+async function syncExternalCalendar(calRow, fallbackOwnerId) {
+  const safeUrl = normalizeAndValidateIcsUrl(calRow.ics_url);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  let text = '';
+  try {
+    const resp = await fetch(safeUrl, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'CasaPlan-Calendar-Sync/1.0' },
+    });
+    if (!resp.ok) {
+      throw new Error(`Servidor retornou HTTP ${resp.status}. Verifique se o link secreto .ics está correto.`);
+    }
+    text = await resp.text();
+    if (text.length > 5 * 1024 * 1024) {
+      throw new Error('Arquivo .ics excede o limite de 5 MB.');
+    }
+    if (!text.includes('BEGIN:VCALENDAR')) {
+      throw new Error('O link informado não retornou um arquivo iCalendar (.ics) válido.');
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  const now = new Date();
+  const windowStart = new Date(now.getTime() - 30 * 86400000);
+  const windowEnd = new Date(now.getTime() + 180 * 86400000);
+  const events = parseIcsEvents(text, windowStart, windowEnd);
+
+  const ownerId = calRow.owner_id || fallbackOwnerId;
+  let imported = 0;
+  let updated = 0;
+  const seenUids = new Set();
+
+  for (const ev of events) {
+    seenUids.add(ev.uid);
+    const [[existing]] = await pool.query(
+      `SELECT id FROM calendar_events WHERE family_id = ? AND external_calendar_id = ? AND external_uid = ?`,
+      [calRow.family_id, calRow.id, ev.uid]
+    );
+    if (existing) {
+      await pool.query(
+        `UPDATE calendar_events
+         SET title = ?, description = ?, location = ?, start_at = ?, end_at = ?, all_day = ?,
+             category = ?, color = ?, visibility = ?
+         WHERE id = ?`,
+        [
+          ev.title,
+          ev.description,
+          ev.location,
+          ev.start_at,
+          ev.end_at,
+          ev.all_day,
+          calRow.name.slice(0, 60),
+          calRow.color || '#2563eb',
+          calRow.visibility === 'private' ? 'private' : 'family',
+          existing.id,
+        ]
+      );
+      updated++;
+    } else {
+      await pool.query(
+        `INSERT INTO calendar_events
+         (id, family_id, title, description, location, start_at, end_at, all_day, category, color, owner_id, visibility, external_calendar_id, external_uid)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          uuid(),
+          calRow.family_id,
+          ev.title,
+          ev.description,
+          ev.location,
+          ev.start_at,
+          ev.end_at,
+          ev.all_day,
+          calRow.name.slice(0, 60),
+          calRow.color || '#2563eb',
+          ownerId,
+          calRow.visibility === 'private' ? 'private' : 'family',
+          calRow.id,
+          ev.uid,
+        ]
+      );
+      imported++;
+    }
+  }
+
+  // Remove eventos futuros desta agenda que não existem mais no feed
+  const [storedRows] = await pool.query(
+    `SELECT id, external_uid FROM calendar_events
+     WHERE family_id = ? AND external_calendar_id = ? AND DATE(start_at) >= ?`,
+    [calRow.family_id, calRow.id, formatLocalIsoDate(windowStart)]
+  );
+  let removed = 0;
+  for (const row of storedRows) {
+    if (!seenUids.has(row.external_uid)) {
+      await pool.query(`DELETE FROM calendar_events WHERE id = ?`, [row.id]);
+      removed++;
+    }
+  }
+
+  await pool.query(
+    `UPDATE external_calendars SET last_sync_at = NOW(), last_error = NULL WHERE id = ?`,
+    [calRow.id]
+  );
+
+  return { total: events.length, imported, updated, removed };
+}
+
+app.get('/api/calendar/external', authenticate, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT ec.*,
+              (SELECT COUNT(*) FROM calendar_events e WHERE e.external_calendar_id = ec.id AND e.family_id = ec.family_id) AS events_count
+       FROM external_calendars ec
+       WHERE ec.family_id = ?
+       ORDER BY ec.created_at ASC`,
+      [req.familyId]
+    );
+    const calendars = rows
+      .filter((c) => c.visibility !== 'private' || c.owner_id === req.userId)
+      .map((c) => ({ ...c, is_enabled: Boolean(c.is_enabled), events_count: Number(c.events_count || 0) }));
+    res.json({ calendars });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/calendar/external', authenticate, async (req, res) => {
+  try {
+    const name = String(req.body?.name || '').trim().slice(0, 120);
+    if (!name) return res.status(400).json({ error: 'Informe um nome para identificar a agenda.' });
+    const safeUrl = normalizeAndValidateIcsUrl(req.body?.ics_url);
+    const color = /^#[0-9a-fA-F]{6}$/.test(String(req.body?.color || '')) ? req.body.color : '#2563eb';
+    const visibility = req.body?.visibility === 'private' ? 'private' : 'family';
+
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO external_calendars (id, family_id, name, ics_url, color, visibility, owner_id, is_enabled)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+      [id, req.familyId, name, safeUrl, color, visibility, req.userId]
+    );
+
+    const [[calRow]] = await pool.query(`SELECT * FROM external_calendars WHERE id = ?`, [id]);
+    let syncResult = null;
+    let syncError = null;
+    try {
+      syncResult = await syncExternalCalendar(calRow, req.userId);
+    } catch (syncErr) {
+      syncError = syncErr.message || 'Falha ao sincronizar a agenda.';
+      await pool.query(`UPDATE external_calendars SET last_error = ? WHERE id = ?`, [syncError.slice(0, 500), id]);
+    }
+
+    const [[fresh]] = await pool.query(`SELECT * FROM external_calendars WHERE id = ?`, [id]);
+    res.status(201).json({
+      calendar: { ...fresh, is_enabled: Boolean(fresh.is_enabled) },
+      sync: syncResult,
+      syncError,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/calendar/external/:id', authenticate, async (req, res) => {
+  try {
+    const [[existing]] = await pool.query(
+      `SELECT * FROM external_calendars WHERE id = ? AND family_id = ?`,
+      [req.params.id, req.familyId]
+    );
+    if (!existing) return res.status(404).json({ error: 'Agenda não encontrada.' });
+
+    const name = req.body?.name !== undefined ? String(req.body.name).trim().slice(0, 120) : existing.name;
+    if (!name) return res.status(400).json({ error: 'O nome da agenda não pode ficar vazio.' });
+    const icsUrl = req.body?.ics_url !== undefined ? normalizeAndValidateIcsUrl(req.body.ics_url) : existing.ics_url;
+    const color =
+      req.body?.color !== undefined && /^#[0-9a-fA-F]{6}$/.test(String(req.body.color))
+        ? req.body.color
+        : existing.color;
+    const visibility =
+      req.body?.visibility !== undefined
+        ? req.body.visibility === 'private'
+          ? 'private'
+          : 'family'
+        : existing.visibility;
+    const isEnabled = req.body?.is_enabled !== undefined ? (req.body.is_enabled ? 1 : 0) : existing.is_enabled;
+
+    await pool.query(
+      `UPDATE external_calendars SET name = ?, ics_url = ?, color = ?, visibility = ?, is_enabled = ? WHERE id = ? AND family_id = ?`,
+      [name, icsUrl, color, visibility, isEnabled, req.params.id, req.familyId]
+    );
+
+    // Propaga mudança de nome/cor/visibilidade para eventos já importados
+    await pool.query(
+      `UPDATE calendar_events SET category = ?, color = ?, visibility = ? WHERE external_calendar_id = ? AND family_id = ?`,
+      [name.slice(0, 60), color, visibility, req.params.id, req.familyId]
+    );
+
+    const [[fresh]] = await pool.query(`SELECT * FROM external_calendars WHERE id = ?`, [req.params.id]);
+    res.json({ calendar: { ...fresh, is_enabled: Boolean(fresh.is_enabled) } });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/calendar/external/:id/sync', authenticate, async (req, res) => {
+  try {
+    const [[calRow]] = await pool.query(
+      `SELECT * FROM external_calendars WHERE id = ? AND family_id = ?`,
+      [req.params.id, req.familyId]
+    );
+    if (!calRow) return res.status(404).json({ error: 'Agenda não encontrada.' });
+    try {
+      const result = await syncExternalCalendar(calRow, req.userId);
+      res.json({ ok: true, ...result });
+    } catch (syncErr) {
+      const msg = syncErr.message || 'Falha ao sincronizar.';
+      await pool.query(`UPDATE external_calendars SET last_error = ? WHERE id = ?`, [msg.slice(0, 500), calRow.id]);
+      res.status(502).json({ error: msg });
+    }
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/calendar/external/sync-all', authenticate, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT * FROM external_calendars WHERE family_id = ? AND is_enabled = 1`,
+      [req.familyId]
+    );
+    let imported = 0;
+    let updated = 0;
+    let failed = 0;
+    for (const calRow of rows) {
+      try {
+        const resOne = await syncExternalCalendar(calRow, req.userId);
+        imported += resOne.imported;
+        updated += resOne.updated;
+      } catch (err) {
+        failed++;
+        await pool.query(`UPDATE external_calendars SET last_error = ? WHERE id = ?`, [
+          String(err.message || 'Falha ao sincronizar').slice(0, 500),
+          calRow.id,
+        ]);
+      }
+    }
+    res.json({ ok: true, synced: rows.length - failed, failed, imported, updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/calendar/external/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM calendar_events WHERE external_calendar_id = ? AND family_id = ?`, [req.params.id, req.familyId]);
+    await pool.query(`DELETE FROM external_calendars WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// 27. HUB MANUTENÇÃO (ORÇAMENTOS COMPARATIVOS, PEQUENOS REPAROS E INVENTÁRIO)
+// ==============================================================================
+app.get('/api/maintenance/quotes', authenticate, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT * FROM maintenance_quotes WHERE family_id = ? ORDER BY created_at DESC`,
+      [req.familyId]
+    );
+    res.json({
+      quotes: rows.map((q) => ({ ...q, amount: Number(q.amount || 0) })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/maintenance/quotes', authenticate, async (req, res) => {
+  try {
+    const serviceGroup = String(req.body?.service_group || '').trim().slice(0, 140);
+    const providerName = String(req.body?.provider_name || '').trim().slice(0, 120);
+    if (!serviceGroup || !providerName) {
+      return res.status(400).json({ error: 'Informe o serviço/item e o nome do prestador ou loja.' });
+    }
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO maintenance_quotes
+       (id, family_id, service_group, provider_name, provider_phone, description, amount, delivery_deadline, payment_terms, status, attachment_url, notes, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+      [
+        id,
+        req.familyId,
+        serviceGroup,
+        providerName,
+        req.body?.provider_phone ? String(req.body.provider_phone).slice(0, 40) : null,
+        req.body?.description ? String(req.body.description).slice(0, 255) : null,
+        Number(req.body?.amount || 0),
+        req.body?.delivery_deadline ? String(req.body.delivery_deadline).slice(0, 80) : null,
+        req.body?.payment_terms ? String(req.body.payment_terms).slice(0, 100) : null,
+        req.body?.attachment_url ? String(req.body.attachment_url).slice(0, 500) : null,
+        req.body?.notes || null,
+        req.userId,
+      ]
+    );
+    const [[quote]] = await pool.query(`SELECT * FROM maintenance_quotes WHERE id = ?`, [id]);
+    res.status(201).json({ quote: { ...quote, amount: Number(quote.amount || 0) } });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/maintenance/quotes/:id', authenticate, async (req, res) => {
+  try {
+    const [[existing]] = await pool.query(
+      `SELECT * FROM maintenance_quotes WHERE id = ? AND family_id = ?`,
+      [req.params.id, req.familyId]
+    );
+    if (!existing) return res.status(404).json({ error: 'Orçamento não encontrado.' });
+    const nextStatus = ['pending', 'approved', 'rejected'].includes(req.body?.status)
+      ? req.body.status
+      : existing.status;
+
+    await pool.query(
+      `UPDATE maintenance_quotes
+       SET service_group = ?, provider_name = ?, provider_phone = ?, description = ?, amount = ?,
+           delivery_deadline = ?, payment_terms = ?, status = ?, attachment_url = ?, notes = ?
+       WHERE id = ? AND family_id = ?`,
+      [
+        req.body?.service_group !== undefined ? String(req.body.service_group).trim().slice(0, 140) : existing.service_group,
+        req.body?.provider_name !== undefined ? String(req.body.provider_name).trim().slice(0, 120) : existing.provider_name,
+        req.body?.provider_phone !== undefined ? req.body.provider_phone || null : existing.provider_phone,
+        req.body?.description !== undefined ? req.body.description || null : existing.description,
+        req.body?.amount !== undefined ? Number(req.body.amount || 0) : existing.amount,
+        req.body?.delivery_deadline !== undefined ? req.body.delivery_deadline || null : existing.delivery_deadline,
+        req.body?.payment_terms !== undefined ? req.body.payment_terms || null : existing.payment_terms,
+        nextStatus,
+        req.body?.attachment_url !== undefined ? req.body.attachment_url || null : existing.attachment_url,
+        req.body?.notes !== undefined ? req.body.notes || null : existing.notes,
+        req.params.id,
+        req.familyId,
+      ]
+    );
+    const [[fresh]] = await pool.query(`SELECT * FROM maintenance_quotes WHERE id = ?`, [req.params.id]);
+    res.json({ quote: { ...fresh, amount: Number(fresh.amount || 0) } });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/maintenance/quotes/:id/approve', authenticate, async (req, res) => {
+  try {
+    const [[quote]] = await pool.query(
+      `SELECT * FROM maintenance_quotes WHERE id = ? AND family_id = ?`,
+      [req.params.id, req.familyId]
+    );
+    if (!quote) return res.status(404).json({ error: 'Orçamento não encontrado.' });
+
+    await pool.query(
+      `UPDATE maintenance_quotes SET status = 'rejected' WHERE family_id = ? AND service_group = ? AND id != ?`,
+      [req.familyId, quote.service_group, quote.id]
+    );
+    await pool.query(
+      `UPDATE maintenance_quotes SET status = 'approved' WHERE id = ? AND family_id = ?`,
+      [quote.id, req.familyId]
+    );
+
+    let transactionId = null;
+    if (req.body?.create_expense) {
+      transactionId = uuid();
+      const todayIso = formatLocalIsoDate(new Date());
+      await pool.query(
+        `INSERT INTO transactions
+         (id, family_id, title, description, type, amount, due_date, status, payment_method, owner_id, paid_by_id, visibility, split_type)
+         VALUES (?, ?, ?, ?, 'expense', ?, ?, 'pending', 'pix', ?, ?, 'family', 'proportional')`,
+        [
+          transactionId,
+          req.familyId,
+          `${quote.service_group} — ${quote.provider_name}`.slice(0, 180),
+          quote.description || `Orçamento aprovado (${quote.payment_terms || 'a combinar'})`,
+          Number(quote.amount || 0),
+          todayIso,
+          req.userId,
+          req.userId,
+        ]
+      );
+    }
+
+    res.json({ ok: true, transactionId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/maintenance/quotes/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM maintenance_quotes WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/maintenance/repairs', authenticate, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT * FROM home_repairs WHERE family_id = ? ORDER BY FIELD(status, 'open', 'waiting_parts', 'done'), FIELD(priority, 'high', 'medium', 'low'), created_at DESC`,
+      [req.familyId]
+    );
+    res.json({
+      repairs: rows.map((r) => ({
+        ...r,
+        estimated_cost: r.estimated_cost !== null ? Number(r.estimated_cost) : null,
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/maintenance/repairs', authenticate, async (req, res) => {
+  try {
+    const title = String(req.body?.title || '').trim().slice(0, 180);
+    if (!title) return res.status(400).json({ error: 'Descreva o reparo.' });
+    const id = uuid();
+    const priority = ['low', 'medium', 'high'].includes(req.body?.priority) ? req.body.priority : 'medium';
+    const status = ['open', 'waiting_parts', 'done'].includes(req.body?.status) ? req.body.status : 'open';
+
+    await pool.query(
+      `INSERT INTO home_repairs
+       (id, family_id, title, location_area, priority, status, assigned_provider, estimated_cost, notes, completed_at, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        req.familyId,
+        title,
+        String(req.body?.location_area || 'Casa').slice(0, 80),
+        priority,
+        status,
+        req.body?.assigned_provider ? String(req.body.assigned_provider).slice(0, 120) : null,
+        req.body?.estimated_cost ? Number(req.body.estimated_cost) : null,
+        req.body?.notes || null,
+        status === 'done' ? new Date() : null,
+        req.userId,
+      ]
+    );
+    const [[repair]] = await pool.query(`SELECT * FROM home_repairs WHERE id = ?`, [id]);
+    res.status(201).json({ repair });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/maintenance/repairs/:id', authenticate, async (req, res) => {
+  try {
+    const [[existing]] = await pool.query(
+      `SELECT * FROM home_repairs WHERE id = ? AND family_id = ?`,
+      [req.params.id, req.familyId]
+    );
+    if (!existing) return res.status(404).json({ error: 'Reparo não encontrado.' });
+
+    const nextStatus = ['open', 'waiting_parts', 'done'].includes(req.body?.status) ? req.body.status : existing.status;
+    const completedAt =
+      nextStatus === 'done' ? existing.completed_at || new Date() : null;
+
+    await pool.query(
+      `UPDATE home_repairs
+       SET title = ?, location_area = ?, priority = ?, status = ?, assigned_provider = ?, estimated_cost = ?, notes = ?, completed_at = ?
+       WHERE id = ? AND family_id = ?`,
+      [
+        req.body?.title !== undefined ? String(req.body.title).trim().slice(0, 180) : existing.title,
+        req.body?.location_area !== undefined ? String(req.body.location_area).slice(0, 80) : existing.location_area,
+        ['low', 'medium', 'high'].includes(req.body?.priority) ? req.body.priority : existing.priority,
+        nextStatus,
+        req.body?.assigned_provider !== undefined ? req.body.assigned_provider || null : existing.assigned_provider,
+        req.body?.estimated_cost !== undefined
+          ? req.body.estimated_cost !== null && req.body.estimated_cost !== ''
+            ? Number(req.body.estimated_cost)
+            : null
+          : existing.estimated_cost,
+        req.body?.notes !== undefined ? req.body.notes || null : existing.notes,
+        completedAt,
+        req.params.id,
+        req.familyId,
+      ]
+    );
+    const [[fresh]] = await pool.query(`SELECT * FROM home_repairs WHERE id = ?`, [req.params.id]);
+    res.json({ repair: fresh });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/maintenance/repairs/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM home_repairs WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/maintenance/assets', authenticate, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT * FROM home_assets WHERE family_id = ? ORDER BY name ASC`,
+      [req.familyId]
+    );
+    res.json({
+      assets: rows.map((a) => ({
+        ...a,
+        purchase_price: a.purchase_price !== null ? Number(a.purchase_price) : null,
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/maintenance/assets', authenticate, async (req, res) => {
+  try {
+    const name = String(req.body?.name || '').trim().slice(0, 140);
+    if (!name) return res.status(400).json({ error: 'Informe o nome do bem/aparelho.' });
+    const id = uuid();
+    const voltage = ['110V', '220V', 'Bivolt', 'N/A'].includes(req.body?.voltage) ? req.body.voltage : 'Bivolt';
+
+    await pool.query(
+      `INSERT INTO home_assets
+       (id, family_id, name, category, brand_model, voltage, serial_number, location_room, purchase_date, purchase_price, warranty_until, notes, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        req.familyId,
+        name,
+        String(req.body?.category || 'Eletrodoméstico').slice(0, 60),
+        req.body?.brand_model ? String(req.body.brand_model).slice(0, 140) : null,
+        voltage,
+        req.body?.serial_number ? String(req.body.serial_number).slice(0, 100) : null,
+        req.body?.location_room ? String(req.body.location_room).slice(0, 80) : null,
+        req.body?.purchase_date || null,
+        req.body?.purchase_price ? Number(req.body.purchase_price) : null,
+        req.body?.warranty_until || null,
+        req.body?.notes || null,
+        req.userId,
+      ]
+    );
+    const [[asset]] = await pool.query(`SELECT * FROM home_assets WHERE id = ?`, [id]);
+    res.status(201).json({ asset });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/maintenance/assets/:id', authenticate, async (req, res) => {
+  try {
+    const [[existing]] = await pool.query(
+      `SELECT * FROM home_assets WHERE id = ? AND family_id = ?`,
+      [req.params.id, req.familyId]
+    );
+    if (!existing) return res.status(404).json({ error: 'Bem não encontrado.' });
+    const voltage = ['110V', '220V', 'Bivolt', 'N/A'].includes(req.body?.voltage) ? req.body.voltage : existing.voltage;
+
+    await pool.query(
+      `UPDATE home_assets
+       SET name = ?, category = ?, brand_model = ?, voltage = ?, serial_number = ?, location_room = ?,
+           purchase_date = ?, purchase_price = ?, warranty_until = ?, notes = ?
+       WHERE id = ? AND family_id = ?`,
+      [
+        req.body?.name !== undefined ? String(req.body.name).trim().slice(0, 140) : existing.name,
+        req.body?.category !== undefined ? String(req.body.category).slice(0, 60) : existing.category,
+        req.body?.brand_model !== undefined ? req.body.brand_model || null : existing.brand_model,
+        voltage,
+        req.body?.serial_number !== undefined ? req.body.serial_number || null : existing.serial_number,
+        req.body?.location_room !== undefined ? req.body.location_room || null : existing.location_room,
+        req.body?.purchase_date !== undefined ? req.body.purchase_date || null : existing.purchase_date,
+        req.body?.purchase_price !== undefined
+          ? req.body.purchase_price !== null && req.body.purchase_price !== ''
+            ? Number(req.body.purchase_price)
+            : null
+          : existing.purchase_price,
+        req.body?.warranty_until !== undefined ? req.body.warranty_until || null : existing.warranty_until,
+        req.body?.notes !== undefined ? req.body.notes || null : existing.notes,
+        req.params.id,
+        req.familyId,
+      ]
+    );
+    const [[fresh]] = await pool.query(`SELECT * FROM home_assets WHERE id = ?`, [req.params.id]);
+    res.json({ asset: fresh });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/maintenance/assets/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM home_assets WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// FASE C — PLANOS, ASSINATURA MERCADOPAGO & SUPER-ADMIN
+// ==============================================================================
+app.get('/api/billing/status', authenticate, async (req, res) => {
+  try {
+    const ctx = await getFamilyPlanContext(req.familyId);
+    const usedBytes = await getFamilyStorageBytes(req.familyId);
+    const [[adultCount]] = await pool.query(
+      `SELECT COUNT(*) AS total FROM users WHERE family_id = ? AND role != 'tablet' AND is_active = 1`,
+      [req.familyId]
+    );
+    res.json({
+      plan_code: ctx.rawPlan,
+      effective_plan: ctx.effectiveCode,
+      subscription_status: ctx.status,
+      trial_expired: ctx.trialExpired,
+      trial_ends_at: ctx.trialEndsAt,
+      current_period_end: ctx.currentPeriodEnd,
+      storage_used_mb: Number((usedBytes / (1024 * 1024)).toFixed(2)),
+      storage_limit_mb: ctx.storageLimitMb,
+      adults_count: Number(adultCount.total),
+      mp_configured: Boolean((process.env.MP_ACCESS_TOKEN || '').trim()),
+      catalog: Object.values(PLAN_CATALOG),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/billing/mercadopago/checkout', authenticate, requireAdmin, async (req, res) => {
+  try {
+    const mpToken = (process.env.MP_ACCESS_TOKEN || '').trim();
+    if (!mpToken) {
+      return res.status(503).json({
+        error: 'Mercado Pago ainda não configurado no servidor (defina MP_ACCESS_TOKEN no .env de produção).',
+      });
+    }
+    const planCode = req.body?.plan_code === 'casa_pro' ? 'casa_pro' : 'casa';
+    const plan = PLAN_CATALOG[planCode];
+    const [[me]] = await pool.query(`SELECT email FROM users WHERE id = ? LIMIT 1`, [req.userId]);
+    const [[fam]] = await pool.query(`SELECT name FROM families WHERE id = ? LIMIT 1`, [req.familyId]);
+
+    const mpResp = await fetch('https://api.mercadopago.com/preapproval', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${mpToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        reason: `CasaPlan ${plan.name} — ${fam?.name || 'Família'}`,
+        external_reference: `${req.familyId}::${planCode}`,
+        payer_email: me?.email,
+        auto_recurring: {
+          frequency: 1,
+          frequency_type: 'months',
+          transaction_amount: plan.priceBrl,
+          currency_id: 'BRL',
+        },
+        back_url: `${FRONTEND_URL.replace(/\/$/, '')}/configuracoes?tab=plano&billing=return`,
+        status: 'pending',
+      }),
+    });
+    const mpData = await mpResp.json();
+    if (!mpResp.ok || !mpData?.init_point) {
+      return res.status(400).json({ error: mpData?.message || 'Erro ao criar assinatura no Mercado Pago.' });
+    }
+    await pool.query(`UPDATE families SET mp_preapproval_id = ? WHERE id = ?`, [mpData.id || null, req.familyId]);
+    res.json({ init_point: mpData.init_point, id: mpData.id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/billing/mercadopago/webhook', async (req, res) => {
+  try {
+    const mpToken = (process.env.MP_ACCESS_TOKEN || '').trim();
+    if (!mpToken) return res.status(200).json({ ignored: true });
+
+    const webhookSecret = (process.env.MP_WEBHOOK_SECRET || '').trim();
+    if (webhookSecret && req.query.secret && req.query.secret !== webhookSecret) {
+      return res.status(403).json({ error: 'Assinatura do webhook inválida.' });
+    }
+
+    const preapprovalId = req.body?.data?.id || req.query['data.id'];
+    const eventType = req.body?.type || req.query.type || '';
+    if (!preapprovalId || (!String(eventType).includes('preapproval') && !String(req.body?.action || '').includes('preapproval'))) {
+      return res.status(200).json({ ok: true });
+    }
+
+    const mpResp = await fetch(`https://api.mercadopago.com/preapproval/${encodeURIComponent(preapprovalId)}`, {
+      headers: { Authorization: `Bearer ${mpToken}` },
+    });
+    if (!mpResp.ok) return res.status(200).json({ ok: true });
+    const sub = await mpResp.json();
+
+    const [extFamilyId, extPlan] = String(sub.external_reference || '').split('::');
+    if (!extFamilyId) return res.status(200).json({ ok: true });
+
+    const planCode = PLAN_CATALOG[extPlan] ? extPlan : 'casa';
+    const mpStatus = String(sub.status || '').toLowerCase();
+    const mappedStatus =
+      mpStatus === 'authorized'
+        ? 'active'
+        : mpStatus === 'cancelled'
+        ? 'canceled'
+        : mpStatus === 'paused'
+        ? 'past_due'
+        : 'trialing';
+
+    const limitMb = PLAN_CATALOG[planCode].storageLimitMb;
+    await pool.query(
+      `UPDATE families
+       SET plan_code = ?, subscription_status = ?, storage_limit_mb = ?, mp_preapproval_id = ?, mp_payer_email = ?,
+           current_period_end = IF(? = 'active', DATE_ADD(NOW(), INTERVAL 32 DAY), current_period_end)
+       WHERE id = ?`,
+      [planCode, mappedStatus, limitMb, preapprovalId, sub.payer_email || null, mappedStatus, extFamilyId]
+    );
+    await pool.query(
+      `INSERT INTO subscription_events (id, family_id, source, event_type, plan_code, status, payload)
+       VALUES (?, ?, 'mercadopago', ?, ?, ?, ?)`,
+      [uuid(), extFamilyId, eventType || 'preapproval_update', planCode, mappedStatus, JSON.stringify({ mp_status: mpStatus, preapprovalId })]
+    );
+
+    res.status(200).json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/super-admin/families', authenticate, requireSuperAdmin, async (_req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT f.*,
+              COUNT(CASE WHEN u.role != 'tablet' AND u.is_active = 1 THEN 1 END) AS adults_count,
+              COUNT(CASE WHEN u.role = 'tablet' AND u.is_active = 1 THEN 1 END) AS tablets_count
+       FROM families f
+       LEFT JOIN users u ON u.family_id = f.id
+       GROUP BY f.id
+       ORDER BY f.created_at DESC`
+    );
+    const enriched = await Promise.all(
+      rows.map(async (f) => {
+        const bytes = await getFamilyStorageBytes(f.id);
+        return {
+          ...f,
+          adults_count: Number(f.adults_count || 0),
+          tablets_count: Number(f.tablets_count || 0),
+          storage_used_mb: Number((bytes / (1024 * 1024)).toFixed(2)),
+        };
+      })
+    );
+    res.json({ families: enriched });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/super-admin/families/:id/plan', authenticate, requireSuperAdmin, async (req, res) => {
+  try {
+    const { plan_code, subscription_status, storage_limit_mb, extra_trial_days } = req.body || {};
+    const validPlan = PLAN_CATALOG[plan_code] ? plan_code : 'casa_pro';
+    const validStatus = ['trialing', 'active', 'past_due', 'canceled', 'lifetime'].includes(subscription_status)
+      ? subscription_status
+      : 'active';
+    const limitMb = Math.max(50, Number(storage_limit_mb || PLAN_CATALOG[validPlan].storageLimitMb));
+
+    await pool.query(
+      `UPDATE families
+       SET plan_code = ?, subscription_status = ?, storage_limit_mb = ?,
+           trial_ends_at = IF(? > 0, DATE_ADD(NOW(), INTERVAL ? DAY), trial_ends_at)
+       WHERE id = ?`,
+      [validPlan, validStatus, limitMb, Number(extra_trial_days || 0), Number(extra_trial_days || 0), req.params.id]
+    );
+    await pool.query(
+      `INSERT INTO subscription_events (id, family_id, source, event_type, plan_code, status, payload)
+       VALUES (?, ?, 'super_admin', 'manual_plan_update', ?, ?, ?)`,
+      [uuid(), req.params.id, validPlan, validStatus, JSON.stringify({ by: req.userId, storage_limit_mb: limitMb })]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// WEB PUSH NATIVO (PWA) & AUTO-EXCLUSÃO LGPD
+// ==============================================================================
+let vapidPublicKeyCache = null;
+
+async function initWebPush() {
+  try {
+    let pub = (process.env.VAPID_PUBLIC_KEY || '').trim();
+    let priv = (process.env.VAPID_PRIVATE_KEY || '').trim();
+
+    if (!pub || !priv) {
+      const dataDir = path.join(__dirname, 'data');
+      const keyFile = path.join(dataDir, 'vapid-keys.json');
+      try {
+        const raw = await fs.readFile(keyFile, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (parsed?.publicKey && parsed?.privateKey) {
+          pub = parsed.publicKey;
+          priv = parsed.privateKey;
+        }
+      } catch {
+        const generated = webpush.generateVAPIDKeys();
+        pub = generated.publicKey;
+        priv = generated.privateKey;
+        await fs.mkdir(dataDir, { recursive: true });
+        await fs.writeFile(keyFile, JSON.stringify({ publicKey: pub, privateKey: priv }, null, 2), 'utf8');
+      }
+    }
+
+    const contact = process.env.VAPID_SUBJECT || 'mailto:suporte@casaplan.local';
+    webpush.setVapidDetails(contact, pub, priv);
+    vapidPublicKeyCache = pub;
+  } catch (err) {
+    console.warn('[WebPush] Falha ao inicializar chaves VAPID:', err.message);
+  }
+}
+
+async function sendFamilyPush(familyId, payload, targetUserId = null) {
+  if (!vapidPublicKeyCache) return { sent: 0 };
+  let sql = `SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE family_id = ?`;
+  const params = [familyId];
+  if (targetUserId) {
+    sql += ` AND user_id = ?`;
+    params.push(targetUserId);
+  }
+  const [subs] = await pool.query(sql, params).catch(() => [[]]);
+  let sent = 0;
+  const bodyStr = JSON.stringify({
+    title: payload.title || 'CasaPlan',
+    body: payload.body || '',
+    url: payload.url || '/',
+    tag: payload.tag || 'casaplan-alert',
+  });
+
+  for (const s of subs) {
+    try {
+      await webpush.sendNotification(
+        { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
+        bodyStr
+      );
+      sent += 1;
+    } catch (err) {
+      if (err?.statusCode === 404 || err?.statusCode === 410) {
+        await pool.query(`DELETE FROM push_subscriptions WHERE id = ?`, [s.id]).catch(() => {});
+      }
+    }
+  }
+  return { sent };
+}
+
+function startPushReminderLoop() {
+  setInterval(async () => {
+    if (!vapidPublicKeyCache) return;
+    try {
+      const [dueDoses] = await pool.query(
+        `SELECT id, family_id, patient_name, medication_name, next_dose_at
+         FROM fever_logs
+         WHERE next_dose_at IS NOT NULL
+           AND next_dose_at <= DATE_ADD(NOW(), INTERVAL 15 MINUTE)
+           AND next_dose_at >= DATE_SUB(NOW(), INTERVAL 2 HOUR)
+           AND COALESCE(whatsapp_notified, 0) = 0
+         LIMIT 20`
+      ).catch(() => [[]]);
+
+      for (const d of dueDoses) {
+        const hora = String(d.next_dose_at).slice(11, 16);
+        await sendFamilyPush(d.family_id, {
+          title: `⏰ Horário de medicação — ${d.patient_name}`,
+          body: `${d.medication_name || 'Remédio'} previsto para ${hora}.`,
+          url: '/saude?tab=sintomas',
+          tag: `dose-${d.id}`,
+        });
+        await pool.query(`UPDATE fever_logs SET whatsapp_notified = 1 WHERE id = ?`, [d.id]).catch(() => {});
+      }
+    } catch {
+      // ignora erro transitório no loop
+    }
+  }, 15 * 60 * 1000);
+}
+
+app.get('/api/push/vapid-public-key', authenticate, (_req, res) => {
+  if (!vapidPublicKeyCache) {
+    return res.status(503).json({ error: 'Web Push indisponível no momento.' });
+  }
+  res.json({ publicKey: vapidPublicKeyCache });
+});
+
+app.get('/api/push/status', authenticate, async (req, res) => {
+  try {
+    const [[row]] = await pool.query(
+      `SELECT COUNT(*) AS total FROM push_subscriptions WHERE family_id = ? AND user_id = ?`,
+      [req.familyId, req.userId]
+    ).catch(() => [{ total: 0 }]);
+    res.json({
+      vapidReady: Boolean(vapidPublicKeyCache),
+      subscriptionsCount: Number(row?.total || 0),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/push/subscribe', authenticate, async (req, res) => {
+  try {
+    const sub = req.body?.subscription || req.body;
+    const endpoint = String(sub?.endpoint || '').trim();
+    const p256dh = String(sub?.keys?.p256dh || '').trim();
+    const auth = String(sub?.keys?.auth || '').trim();
+    if (!endpoint || !p256dh || !auth) {
+      return res.status(400).json({ error: 'Assinatura Push inválida.' });
+    }
+    await pool.query(
+      `INSERT INTO push_subscriptions (id, family_id, user_id, endpoint, p256dh, auth, user_agent)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         family_id = VALUES(family_id),
+         user_id = VALUES(user_id),
+         p256dh = VALUES(p256dh),
+         auth = VALUES(auth),
+         user_agent = VALUES(user_agent)`,
+      [uuid(), req.familyId, req.userId, endpoint.slice(0, 512), p256dh.slice(0, 255), auth.slice(0, 255), String(req.headers['user-agent'] || '').slice(0, 255)]
+    );
+    res.status(201).json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/push/unsubscribe', authenticate, async (req, res) => {
+  try {
+    const endpoint = String(req.body?.endpoint || '').trim();
+    if (endpoint) {
+      await pool.query(`DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?`, [endpoint, req.userId]);
+    } else {
+      await pool.query(`DELETE FROM push_subscriptions WHERE user_id = ?`, [req.userId]);
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/push/test', authenticate, async (req, res) => {
+  try {
+    const result = await sendFamilyPush(
+      req.familyId,
+      {
+        title: '🏠 CasaPlan — Notificações Ativas!',
+        body: 'Este aparelho agora recebe alertas de medicação, contas e lembretes da casa.',
+        url: '/',
+        tag: 'casaplan-test',
+      },
+      req.userId
+    );
+    if (result.sent === 0) {
+      return res.status(400).json({ error: 'Nenhum aparelho inscrito para este usuário ainda.' });
+    }
+    res.json({ ok: true, sent: result.sent });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Auto-exclusão LGPD (conta individual ou encerramento completo da Casa)
+app.post('/api/auth/delete-account', authenticate, async (req, res) => {
+  try {
+    const { password, mode = 'member', confirmText } = req.body || {};
+    if (!password) {
+      return res.status(400).json({ error: 'Informe sua senha atual para confirmar.' });
+    }
+
+    const [[me]] = await pool.query(`SELECT * FROM users WHERE id = ? AND family_id = ? LIMIT 1`, [req.userId, req.familyId]);
+    if (!me) return res.status(404).json({ error: 'Usuário não encontrado.' });
+
+    const ok = await bcrypt.compare(String(password), me.password_hash);
+    if (!ok) {
+      return res.status(401).json({ error: 'Senha incorreta.' });
+    }
+
+    if (mode === 'family') {
+      if (!req.isAdmin) {
+        return res.status(403).json({ error: 'Apenas um Administrador pode encerrar toda a Casa.' });
+      }
+      if (String(confirmText || '').trim().toUpperCase() !== 'EXCLUIR CASA') {
+        return res.status(400).json({ error: 'Digite EXCLUIR CASA para confirmar.' });
+      }
+
+      // Remove arquivos em disco da família
+      const famUploadsDir = path.join(uploadsDir, sanitizeFamilySegment(req.familyId));
+      await fs.rm(famUploadsDir, { recursive: true, force: true }).catch(() => {});
+
+      const tablesWithFamilyId = [
+        'push_subscriptions',
+        'subscription_events',
+        'family_invites',
+        'password_reset_tokens',
+        'tablet_pairing_codes',
+        'member_routine_logs',
+        'member_routines',
+        'openfinance_accounts',
+        'openfinance_connections',
+        'openfinance_credentials',
+        'transaction_splits',
+        'transactions',
+        'credit_cards',
+        'category_budgets',
+        'categories',
+        'tasks',
+        'calendar_events',
+        'shopping_items',
+        'projects',
+        'meal_plans',
+        'family_notes',
+        'useful_contacts',
+        'savings_goals',
+        'vault_documents',
+        'maintenance_items',
+        'health_records',
+        'family_rewards',
+        'students',
+        'emergency_profiles',
+        'special_dates',
+        'wishlist_items',
+        'trips',
+        'bank_accounts',
+        'recipes',
+        'family_polls',
+        'fever_logs',
+        'laundry_cycles',
+        'child_growth_logs',
+        'medicine_cabinet',
+        'health_reimbursements',
+        'annual_provisions',
+        'pantry_staples',
+        'vaccine_profiles',
+        'home_repairs',
+        'home_assets',
+        'family_settings',
+        'users',
+      ];
+      for (const tbl of tablesWithFamilyId) {
+        await pool.query(`DELETE FROM \`${tbl}\` WHERE family_id = ?`, [req.familyId]).catch(() => {});
+      }
+      await pool.query(`DELETE FROM families WHERE id = ?`, [req.familyId]).catch(() => {});
+      clearSessionCookie(res);
+      return res.json({ ok: true, deleted: 'family' });
+    }
+
+    // Exclusão individual de conta
+    if (String(confirmText || '').trim().toUpperCase() !== 'EXCLUIR CONTA') {
+      return res.status(400).json({ error: 'Digite EXCLUIR CONTA para confirmar.' });
+    }
+
+    const [[otherUsers]] = await pool.query(
+      `SELECT COUNT(*) AS total FROM users WHERE family_id = ? AND id != ? AND role != 'tablet'`,
+      [req.familyId, req.userId]
+    );
+    if (Number(otherUsers?.total || 0) === 0) {
+      return res.status(400).json({
+        error: 'Você é o único usuário adulto da casa. Use a opção "Encerrar e Excluir toda a Casa".',
+      });
+    }
+    if (req.isAdmin) {
+      const [[otherAdmins]] = await pool.query(
+        `SELECT COUNT(*) AS total FROM users WHERE family_id = ? AND id != ? AND role = 'admin' AND is_active = 1`,
+        [req.familyId, req.userId]
+      );
+      if (Number(otherAdmins?.total || 0) === 0) {
+        return res.status(400).json({
+          error: 'Promova outro membro a Administrador em Membros antes de excluir sua conta.',
+        });
+      }
+    }
+
+    await pool.query(`DELETE FROM users WHERE id = ? AND family_id = ?`, [req.userId, req.familyId]);
+    clearSessionCookie(res);
+    return res.json({ ok: true, deleted: 'member' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Tratamento global de erros da API (evita vazamento de stack trace em produção)
+app.use('/api', (err, _req, res, _next) => {
+  console.error('[CasaPlan API Error]', err?.message || err);
+  if (res.headersSent) return;
+  res.status(err?.status || 500).json({ error: err?.message || 'Erro interno no servidor.' });
+});
+
 // Servir frontend buildado em produção
 const distPath = path.join(__dirname, 'dist');
 app.use(express.static(distPath));
@@ -8840,10 +10561,18 @@ app.get('*', (req, res, next) => {
   });
 });
 
+process.on('unhandledRejection', (reason) => {
+  console.error('[CasaPlan] Unhandled Rejection:', reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[CasaPlan] Uncaught Exception:', err);
+});
+
 // Inicialização
 initDb()
-  .then(() => {
-    whatsappBot.init({ pool, computeSplits });
+  .then(async () => {
+    await initWebPush();
+    startPushReminderLoop();
     app.listen(PORT, () => {
       console.log(`🏠 CasaPlan API rodando em http://localhost:${PORT} (Banco: ${process.env.MYSQL_DATABASE || 'gestao_familiar'})`);
     });

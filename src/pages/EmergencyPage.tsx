@@ -76,7 +76,7 @@ export default function EmergencyPage({ embedded = false }: { embedded?: boolean
           subtitle="Acesso rápido a fichas médicas, planos de saúde, alergias, endereço e ligações de emergência"
           actions={
             <div className="flex items-center gap-2">
-              <Link to="/saude?tab=febre">
+              <Link to="/saude?tab=sintomas">
                 <Button variant="outline" size="sm" className="gap-1.5 border-rose-500/40 text-rose-600 hover:bg-rose-500/10">
                   <Thermometer className="w-4 h-4" />
                   <span className="hidden sm:inline">Diário de Febre</span>

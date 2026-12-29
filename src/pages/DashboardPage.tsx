@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { OnboardingWizardModal } from '@/components/OnboardingWizardModal';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Wallet,
@@ -44,6 +45,9 @@ import {
   LayoutGrid,
   Columns2,
   SlidersHorizontal,
+  ChevronRight,
+  MapPin,
+  Pin,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { api, CalendarEvent, TaskItem } from '@/lib/api';
@@ -67,6 +71,9 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
+
+const CARD_ACTION_BTN =
+  'touch-compact inline-flex items-center gap-1 h-8 px-2.5 rounded-xl border border-slate-300/90 dark:border-slate-700 border-b-[3px] border-b-slate-400/75 dark:border-b-slate-950 bg-gradient-to-b from-white to-[#ebf0f7] dark:from-slate-800 dark:to-slate-900 hover:border-teal-600/60 text-xs font-extrabold text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.95)] active:translate-y-[1px] active:border-b-[2px] transition-all shrink-0';
 
 function WeatherIcon({ icon, className }: { icon?: string; className?: string }) {
   if (icon === 'sun') return <Sun className={className} />;
@@ -351,17 +358,53 @@ export default function DashboardPage() {
   });
 
   const allTasks = tasksData?.tasks || [];
-  const pendingTasks = allTasks.filter((t) => t.status !== 'done').slice(0, 6);
+  const pendingTasks = allTasks
+    .filter((t) => t.status !== 'done')
+    .sort((a, b) => {
+      const aOver = a.due_date && a.due_date < todayStr ? 0 : 1;
+      const bOver = b.due_date && b.due_date < todayStr ? 0 : 1;
+      if (aOver !== bOver) return aOver - bOver;
+      return (a.due_date || '9999-99-99').localeCompare(b.due_date || '9999-99-99');
+    })
+    .slice(0, 6);
   const totalPendingTasksCount = allTasks.filter((t) => t.status !== 'done').length;
+  const overdueTasksCount = allTasks.filter((t) => t.status !== 'done' && t.due_date && t.due_date < todayStr).length;
   const completedTasksCount = allTasks.filter((t) => t.status === 'done').length;
-  const upcomingEvents = (calendarData?.events || []).slice(0, 6);
+  const totalTasksAll = totalPendingTasksCount + completedTasksCount;
+  const taskProgressPct = totalTasksAll > 0 ? Math.round((completedTasksCount / totalTasksAll) * 100) : 0;
+
+  const tomorrowDate = new Date(now.getTime() + 86400000);
+  const tomorrowStr = getLocalTodayISO(tomorrowDate);
+  const tomorrowDow = tomorrowDate.getDay();
+
+  const upcomingEvents = (calendarData?.events || []).slice(0, 8);
+  const groupedEvents = (() => {
+    const todayEvs: CalendarEvent[] = [];
+    const tomorrowEvs: CalendarEvent[] = [];
+    const laterEvs: CalendarEvent[] = [];
+    for (const ev of upcomingEvents) {
+      const d = String(ev.start_at || '').slice(0, 10);
+      if (d <= todayStr) todayEvs.push(ev);
+      else if (d === tomorrowStr) tomorrowEvs.push(ev);
+      else laterEvs.push(ev);
+    }
+    return [
+      { key: 'today', label: 'Hoje', items: todayEvs },
+      { key: 'tomorrow', label: 'Amanhã', items: tomorrowEvs },
+      { key: 'later', label: 'Próximos dias', items: laterEvs },
+    ].filter((g) => g.items.length > 0);
+  })();
+
   const backpackItems = backpackData?.items || [];
   const tomorrowSchedule: any[] = peaceHubData?.tomorrow?.schedule || [];
   const tomorrowAssignments: any[] = peaceHubData?.tomorrow?.assignments || [];
+  const activeSchoolItems = schoolLens === 'tomorrow' && tomorrowSchedule.length > 0 ? tomorrowSchedule : backpackItems;
   const todayLunch = (mealsData?.meals || []).find((m) => m.day_of_week === todayDow && m.meal_type === 'lunch');
   const todayDinner = (mealsData?.meals || []).find((m) => m.day_of_week === todayDow && m.meal_type === 'dinner');
-  const pendingShopCount = (shopData?.items || []).filter((i) => !i.is_checked).length;
-  const notes = (notesData?.notes || []).slice(0, 3);
+  const tomorrowLunch = (mealsData?.meals || []).find((m) => m.day_of_week === tomorrowDow && m.meal_type === 'lunch');
+  const pendingShopItems = (shopData?.items || []).filter((i) => !i.is_checked);
+  const pendingShopCount = pendingShopItems.length;
+  const notes = (notesData?.notes || []).slice(0, 4);
   const upcomingDates = (datesData?.dates || [])
     .map((d) => ({ ...d, daysLeft: daysUntilNextOccurrence(d.event_date) }))
     .filter((d) => d.daysLeft <= 15)
@@ -511,7 +554,7 @@ export default function DashboardPage() {
                 <span className="hidden sm:inline text-xs font-bold">Trancar</span>
               </Button>
             )}
-            <Link to="/farmacinha-sos?tab=sos">
+            <Link to="/saude?sos=1">
               <Button size="sm" className="h-9 gap-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold">
                 <ShieldAlert className="w-4 h-4" />
                 <span className="hidden sm:inline">S.O.S.</span>
@@ -549,7 +592,7 @@ export default function DashboardPage() {
                 {speaking ? <VolumeX className="w-3.5 h-3.5 text-amber-600" /> : <Volume2 className="w-3.5 h-3.5 text-teal-600" />}
                 <span className="hidden md:inline">{speaking ? 'Parar Voz' : 'Ouvir Briefing'}</span>
               </Button>
-              <Link to="/farmacinha-sos?tab=sos">
+              <Link to="/saude?sos=1">
                 <Button size="sm" className="gap-1.5 h-8 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-2xs">
                   <ShieldAlert className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">S.O.S.</span>
@@ -577,7 +620,6 @@ export default function DashboardPage() {
                   <Link to="/configuracoes?tab=membros" className="px-2.5 py-1 rounded-full bg-background border hover:border-teal-500 transition-colors">1. Cadastrar Membros →</Link>
                   <Link to="/configuracoes" className="px-2.5 py-1 rounded-full bg-background border hover:border-teal-500 transition-colors">2. Cidade & Endereço →</Link>
                   <Link to="/financas" className="px-2.5 py-1 rounded-full bg-background border hover:border-teal-500 transition-colors">3. Salários & Contas →</Link>
-                  <Link to="/configuracoes?tab=whatsapp" className="px-2.5 py-1 rounded-full bg-background border hover:border-teal-500 transition-colors">4. Conectar Bot WhatsApp →</Link>
                 </div>
               </div>
               <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 self-end sm:self-center" onClick={dismissOnboarding} title="Dispensar guia">
@@ -668,7 +710,7 @@ export default function DashboardPage() {
                                 ) : (
                                   <div className="flex flex-wrap gap-2 text-xs">
                                     {healthPulse!.activeFever.map((f) => (
-                                      <Link key={f.id} to="/saude?tab=febre" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-600 text-white font-bold">
+                                      <Link key={f.id} to="/saude?tab=sintomas" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-600 text-white font-bold">
                                         <Thermometer className="w-3.5 h-3.5" />
                                         <span>{f.patient_name}{f.temperature !== null ? `: ${f.temperature.toFixed(1)}°C` : ''}</span>
                                       </Link>
@@ -680,7 +722,7 @@ export default function DashboardPage() {
                                       </Link>
                                     ))}
                                     {healthPulse!.cabinetAlerts.length > 0 && (
-                                      <Link to="/farmacinha-sos?tab=farmacinha" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-900 dark:text-amber-200 font-bold">
+                                      <Link to="/saude?tab=farmacinha" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-900 dark:text-amber-200 font-bold">
                                         <Pill className="w-3.5 h-3.5 text-amber-600" />
                                         <span>Farmacinha: {healthPulse!.cabinetAlerts.length} alerta(s)</span>
                                       </Link>
@@ -828,7 +870,7 @@ export default function DashboardPage() {
                                   </span>
                                   <span>Cardápio de Hoje</span>
                                 </CardTitle>
-                                <Link to="/casa" className="text-xs font-bold text-teal-600 hover:underline">Editar →</Link>
+                                <Link to="/alimentacao" className="text-xs font-bold text-teal-600 hover:underline">Editar →</Link>
                               </CardHeader>
                               <CardContent className="grid grid-cols-1 gap-2 text-xs sm:text-sm">
                                 <div className="p-2.5 rounded-xl border bg-amber-500/5 border-amber-500/20 flex items-center justify-between gap-2">
@@ -850,7 +892,7 @@ export default function DashboardPage() {
                                 <StickyNote className="w-4 h-4 text-amber-500" />
                                 Mural de Recados
                               </CardTitle>
-                              <Link to="/tarefas?tab=recados" className="text-xs font-bold text-teal-600 hover:underline">Ver mural →</Link>
+                              <Link to="/recados" className="text-xs font-bold text-teal-600 hover:underline">Ver mural →</Link>
                             </CardHeader>
                             <CardContent>
                               {notes.length === 0 ? (
@@ -975,7 +1017,7 @@ export default function DashboardPage() {
                           <span className="w-8 h-8 rounded-xl bg-orange-500/15 text-orange-600 flex items-center justify-center"><UtensilsCrossed className="w-4 h-4" /></span>
                           <span>Cardápio de Hoje</span>
                         </CardTitle>
-                        <Link to="/casa" className="text-xs font-bold text-teal-600 hover:underline">Editar →</Link>
+                        <Link to="/alimentacao" className="text-xs font-bold text-teal-600 hover:underline">Editar →</Link>
                       </CardHeader>
                       <CardContent className="space-y-2 text-sm">
                         <div className="p-2.5 rounded-xl border bg-amber-500/5 flex justify-between gap-2"><span className="font-bold">☀️ Almoço</span><span className="truncate">{todayLunch?.title || '—'}</span></div>
@@ -1000,7 +1042,9 @@ export default function DashboardPage() {
                             {(healthPulse?.cabinetAlerts?.length || 0) > 0 && <Badge className="bg-amber-600 text-white">💊 {healthPulse!.cabinetAlerts.length} farmacinha</Badge>}
                           </div>
                         ) : (
-                          <p className="text-emerald-700 dark:text-emerald-300 font-semibold text-center py-3">Saúde da família 100% em dia 💚</p>
+                          <p className="text-muted-foreground font-semibold text-center py-3">
+                    Sem alertas de saúde no momento.
+                  </p>
                         )}
                       </CardContent>
                     </Card>
@@ -1009,7 +1053,7 @@ export default function DashboardPage() {
                     <Card>
                       <CardHeader className="flex flex-row items-center justify-between pb-2.5">
                         <CardTitle className="text-base flex items-center gap-2"><StickyNote className="w-4 h-4 text-amber-500" /> Mural de Recados</CardTitle>
-                        <Link to="/tarefas?tab=recados" className="text-xs font-bold text-teal-600 hover:underline">Abrir →</Link>
+                        <Link to="/recados" className="text-xs font-bold text-teal-600 hover:underline">Abrir →</Link>
                       </CardHeader>
                       <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {notes.length === 0 ? (
@@ -1030,7 +1074,7 @@ export default function DashboardPage() {
           </div>
         ) : (
         <>
-        {/* PAINEL COCKPIT AUTOMOTIVO (Mostradores Circulares + Luzes-Espia + Console de Botões Físicos com LED) */}
+        {/* RESUMO & ATALHOS DA CASA (padrão visual CasaPlan adaptado a Light/Dark) */}
         <CockpitCluster
           familyName={familyName}
           greetingText={greetingText}
@@ -1078,7 +1122,7 @@ export default function DashboardPage() {
                     {healthPulse.activeFever.map((f) => (
                       <Link
                         key={f.id}
-                        to="/saude?tab=febre"
+                        to="/saude?tab=sintomas"
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-600 text-white font-bold shadow-2xs hover:bg-rose-700"
                       >
                         <Thermometer className="w-3.5 h-3.5" />
@@ -1108,7 +1152,7 @@ export default function DashboardPage() {
                       ))}
                     {healthPulse.cabinetAlerts.length > 0 && (
                       <Link
-                        to="/farmacinha-sos?tab=farmacinha"
+                        to="/saude?tab=farmacinha"
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-900 dark:text-amber-200 font-bold hover:bg-amber-500/25"
                       >
                         <Pill className="w-3.5 h-3.5 text-amber-600" />
@@ -1136,10 +1180,8 @@ export default function DashboardPage() {
                   </div>
                 </div>
               </div>
-              <Link to="/saude" className="shrink-0">
-                <Button size="sm" variant="outline" className="h-8 text-xs font-bold gap-1">
-                  Abrir Saúde <ArrowRight className="w-3.5 h-3.5" />
-                </Button>
+              <Link to="/saude" className={CARD_ACTION_BTN}>
+                Abrir Saúde <ChevronRight className="w-3.5 h-3.5 text-rose-600" />
               </Link>
             </CardContent>
           </Card>
@@ -1148,24 +1190,29 @@ export default function DashboardPage() {
         {/* Rotinas & Hábitos de Hoje (1 toque no Tablet e Celular) */}
         <TodayRoutinesCard />
 
-        {/* Grade Operacional Principal: Agenda, Tarefas, Escola/Mochila */}
+        {/* Grade Operacional Principal: Agenda, Tarefas, Escola/Mochila + Cardápio */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          {/* Agenda & Aniversários */}
-          <Card className="border-b-indigo-600/40">
+          {/* Agenda & Aniversários (agrupada em Hoje | Amanhã | Próximos dias) */}
+          <Card className="border-b-indigo-600/45">
             <CardHeader className="flex flex-row items-center justify-between pb-3">
               <CardTitle className="text-base flex items-center gap-2.5">
-                <span className="w-8 h-8 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                <span className="w-8 h-8 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
                   <CalendarDays className="w-4 h-4" />
                 </span>
-                <span>Agenda (7 dias)</span>
+                <span>Agenda (7d)</span>
+                {(upcomingEvents.length + upcomingDates.length) > 0 && (
+                  <Badge variant="secondary" className="text-[10px] font-black tabular-nums">
+                    {upcomingEvents.length + upcomingDates.length}
+                  </Badge>
+                )}
               </CardTitle>
-              <Link to="/calendario" className="text-xs font-bold text-teal-600 hover:underline flex items-center gap-1">
-                Abrir <ArrowRight className="w-3 h-3" />
+              <Link to="/calendario" className={CARD_ACTION_BTN}>
+                Abrir <ChevronRight className="w-3.5 h-3.5 text-indigo-600" />
               </Link>
             </CardHeader>
-            <CardContent className="space-y-2.5">
+            <CardContent className="space-y-3">
               {upcomingDates.map((d) => (
-                <div key={d.id} className="p-2.5 rounded-xl border bg-pink-500/10 border-pink-500/25 flex items-center justify-between gap-2">
+                <div key={d.id} className="p-2.5 rounded-xl border bg-pink-500/10 border-pink-500/30 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <Cake className="w-4 h-4 text-pink-600 shrink-0" />
                     <p className="text-xs font-bold truncate">{d.title} {d.person_name ? `(${d.person_name})` : ''}</p>
@@ -1176,19 +1223,51 @@ export default function DashboardPage() {
                 </div>
               ))}
 
-              {upcomingEvents.length === 0 && upcomingDates.length === 0 ? (
-                <div className="rounded-xl border border-dashed bg-muted/25 py-7 px-3 text-center">
+              {groupedEvents.length === 0 && upcomingDates.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-400/50 bg-[#e4ebf4]/60 dark:bg-slate-800/40 py-7 px-3 text-center space-y-2">
                   <p className="text-xs font-semibold text-muted-foreground">Agenda livre nos próximos dias ✨</p>
+                  <button
+                    type="button"
+                    onClick={() => openQuickAction()}
+                    className={CARD_ACTION_BTN}
+                  >
+                    <Plus className="w-3.5 h-3.5 text-teal-600" /> Agendar
+                  </button>
                 </div>
               ) : (
-                upcomingEvents.map((ev) => (
-                  <div key={ev.id} className="flex items-start gap-2.5 p-2.5 rounded-xl border bg-muted/25 hover:bg-muted/45 transition-colors">
-                    <span className="w-2.5 h-2.5 rounded-full mt-1.5 shrink-0 ring-2 ring-black/5" style={{ backgroundColor: ev.color }} />
-                    <div className="min-w-0">
-                      <p className="text-xs sm:text-sm font-bold truncate">{ev.title}</p>
-                      <p className="text-[11px] text-muted-foreground tabular-nums">
-                        {formatDateBR(ev.start_at)} {!ev.all_day ? `• ${ev.start_at.slice(11, 16)}` : ''}
-                      </p>
+                groupedEvents.map((grp) => (
+                  <div key={grp.key} className="space-y-1">
+                    <p className="text-[10px] font-extrabold uppercase tracking-wider text-muted-foreground px-1">
+                      {grp.label} ({grp.items.length})
+                    </p>
+                    <div className="divide-y divide-border/50 rounded-xl border border-slate-300/60 dark:border-slate-800 bg-white/55 dark:bg-slate-900/40 overflow-hidden">
+                      {grp.items.map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="flex items-start justify-between gap-2 px-3 py-2.5 hover:bg-white/80 dark:hover:bg-slate-800/60 transition-colors"
+                        >
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <span className="w-2.5 h-2.5 rounded-full mt-1.5 shrink-0 ring-2 ring-black/10" style={{ backgroundColor: ev.color }} />
+                            <div className="min-w-0">
+                              <p className="text-xs sm:text-sm font-bold truncate">{ev.title}</p>
+                              <p className="text-[11px] text-muted-foreground tabular-nums flex flex-wrap items-center gap-x-1.5">
+                                <span>{grp.key === 'later' ? formatDateBR(ev.start_at).slice(0, 5) : grp.label}</span>
+                                {!ev.all_day && <span>• {ev.start_at.slice(11, 16)}</span>}
+                                {ev.location && (
+                                  <span className="inline-flex items-center gap-0.5 truncate max-w-[140px]">
+                                    • <MapPin className="w-2.5 h-2.5 shrink-0" /> {ev.location}
+                                  </span>
+                                )}
+                              </p>
+                            </div>
+                          </div>
+                          {ev.category && (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-slate-200/70 dark:bg-slate-800 text-muted-foreground shrink-0">
+                              {ev.category.slice(0, 14)}
+                            </span>
+                          )}
+                        </div>
+                      ))}
                     </div>
                   </div>
                 ))
@@ -1196,76 +1275,183 @@ export default function DashboardPage() {
             </CardContent>
           </Card>
 
-          {/* Tarefas da Casa (Interativo) */}
-          <Card className="border-b-teal-600/40">
-            <CardHeader className="flex flex-row items-center justify-between pb-3">
+          {/* Tarefas da Casa (Interativo + Progresso + Criação Rápida) */}
+          <Card className="border-b-teal-600/45">
+            <CardHeader className="flex flex-row items-center justify-between pb-2.5">
               <CardTitle className="text-base flex items-center gap-2.5">
-                <span className="w-8 h-8 rounded-xl bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+                <span className="w-8 h-8 rounded-xl bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
                   <CheckSquare className="w-4 h-4" />
                 </span>
-                <span>Tarefas da Casa</span>
+                <span>Tarefas</span>
+                <Badge variant="secondary" className="text-[10px] font-black tabular-nums">
+                  {completedTasksCount}/{totalTasksAll}
+                </Badge>
+                {overdueTasksCount > 0 && (
+                  <Badge variant="destructive" className="text-[10px] font-black tabular-nums">
+                    {overdueTasksCount} atr.
+                  </Badge>
+                )}
               </CardTitle>
-              <Link to="/tarefas" className="text-xs font-bold text-teal-600 hover:underline flex items-center gap-1">
-                Ver todas <ArrowRight className="w-3 h-3" />
+              <Link to="/tarefas" className={CARD_ACTION_BTN}>
+                Ver todas <ChevronRight className="w-3.5 h-3.5 text-teal-600" />
               </Link>
             </CardHeader>
-            <CardContent className="space-y-2">
+            <CardContent className="space-y-2.5">
+              {totalTasksAll > 0 && (
+                <div className="space-y-1">
+                  <div className="h-1.5 w-full rounded-full bg-slate-300/75 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-teal-600 transition-all duration-500"
+                      style={{ width: `${taskProgressPct}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Criação rápida inline de tarefa */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!quickTaskTitle.trim()) return;
+                  quickAddTaskMutation.mutate();
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <Input
+                  value={quickTaskTitle}
+                  onChange={(e) => setQuickTaskTitle(e.target.value)}
+                  placeholder="+ Nova tarefa rápida..."
+                  className="h-9 text-xs"
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={!quickTaskTitle.trim() || quickAddTaskMutation.isPending}
+                  className="h-9 px-3 bg-teal-600 hover:bg-teal-700 text-white border-b-[2px] border-teal-800 font-bold text-xs shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                </Button>
+              </form>
+
               {pendingTasks.length === 0 ? (
-                <div className="rounded-xl border border-dashed bg-emerald-500/5 border-emerald-500/25 py-7 px-3 text-center">
+                <div className="rounded-xl border border-dashed bg-emerald-500/8 border-emerald-500/35 py-6 px-3 text-center">
                   <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">Tudo concluído em casa! 🎉</p>
                 </div>
               ) : (
-                pendingTasks.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => toggleTaskMutation.mutate(t)}
-                    className="w-full text-left flex items-center justify-between gap-2 p-2.5 rounded-xl border bg-muted/25 hover:bg-teal-500/10 hover:border-teal-500/30 transition-all cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {t.status === 'done' ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" /> : <Circle className="w-4 h-4 text-teal-600/70 shrink-0" />}
-                      <div className="min-w-0">
-                        <p className="text-xs sm:text-sm font-bold truncate">{t.title}</p>
-                        <p className="text-[11px] text-muted-foreground truncate">
-                          {t.assignee_name || 'Qualquer membro'} {t.due_date ? `• ${formatDateBR(t.due_date)}` : ''}
-                        </p>
-                      </div>
-                    </div>
-                    <Badge variant={t.priority === 'urgent' || t.priority === 'high' ? 'destructive' : 'secondary'} className="text-[10px] shrink-0">
-                      {t.priority === 'urgent' ? 'Urgente' : t.priority === 'high' ? 'Alta' : t.priority === 'medium' ? 'Média' : 'Baixa'}
-                    </Badge>
-                  </button>
-                ))
+                <div className="space-y-1.5">
+                  {pendingTasks.map((t) => {
+                    const isOverdue = Boolean(t.due_date && t.due_date < todayStr);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => toggleTaskMutation.mutate(t)}
+                        className={`w-full text-left flex items-center justify-between gap-2 p-2.5 rounded-xl border border-b-[3px] shadow-[0_1px_2px_rgba(15,23,42,0.07),inset_0_1px_0_rgba(255,255,255,0.75)] active:translate-y-[1px] active:border-b-[2px] transition-all cursor-pointer ${
+                          isOverdue
+                            ? 'bg-rose-500/[0.08] border-rose-500/40 border-b-rose-600/45 hover:bg-rose-500/[0.12]'
+                            : 'bg-gradient-to-b from-white to-[#e9eff6] dark:from-slate-800/90 dark:to-slate-900 border-slate-400/50 border-b-slate-500/40 dark:border-slate-700 hover:border-teal-600/55'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {t.status === 'done' ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          ) : (
+                            <Circle className={`w-4 h-4 shrink-0 ${isOverdue ? 'text-rose-600' : 'text-teal-600'}`} />
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-sm font-bold truncate">{t.title}</p>
+                            <p className="text-[11px] text-muted-foreground truncate">
+                              {t.assignee_name || 'Qualquer membro'}
+                              {t.due_date ? ` • ${formatDateBR(t.due_date).slice(0, 5)}` : ''}
+                              {isOverdue ? ' • Atrasada' : ''}
+                            </p>
+                          </div>
+                        </div>
+                        <Badge
+                          variant={isOverdue || t.priority === 'urgent' || t.priority === 'high' ? 'destructive' : 'secondary'}
+                          className="text-[10px] shrink-0"
+                        >
+                          {isOverdue
+                            ? 'Atrasada'
+                            : t.priority === 'urgent'
+                            ? 'Urgente'
+                            : t.priority === 'high'
+                            ? 'Alta'
+                            : t.priority === 'medium'
+                            ? 'Média'
+                            : 'Baixa'}
+                        </Badge>
+                      </button>
+                    );
+                  })}
+                </div>
               )}
             </CardContent>
           </Card>
 
-          {/* Mochila de Hoje + Cardápio */}
+          {/* Escola (Hoje | Amanhã + Provas) + Cardápio */}
           <div className="space-y-5">
-            <Card className="border-b-violet-600/40">
-              <CardHeader className="flex flex-row items-center justify-between pb-2.5">
-                <CardTitle className="text-base flex items-center gap-2.5">
-                  <span className="w-8 h-8 rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-400 flex items-center justify-center">
+            <Card className="border-b-violet-600/45">
+              <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2.5">
+                <CardTitle className="text-base flex items-center gap-2">
+                  <span className="w-8 h-8 rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
                     <Backpack className="w-4 h-4" />
                   </span>
-                  <span>Escola de Hoje</span>
+                  <span>Escola</span>
                 </CardTitle>
-                <Link to="/escola" className="text-xs font-bold text-teal-600 hover:underline">Abrir →</Link>
+                <div className="flex items-center gap-1.5">
+                  <div className="inline-flex rounded-lg bg-[#dbe3ee] dark:bg-slate-900 p-0.5 border border-slate-400/45 dark:border-slate-700 text-[10px] font-extrabold">
+                    <button
+                      type="button"
+                      onClick={() => setSchoolLens('today')}
+                      className={`touch-compact px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                        schoolLens === 'today' ? 'bg-violet-600 text-white shadow-2xs' : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Hoje
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSchoolLens('tomorrow')}
+                      className={`touch-compact px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                        schoolLens === 'tomorrow' ? 'bg-violet-600 text-white shadow-2xs' : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Amanhã
+                    </button>
+                  </div>
+                  <Link to="/escola" className={CARD_ACTION_BTN}>
+                    Abrir <ChevronRight className="w-3.5 h-3.5 text-violet-600" />
+                  </Link>
+                </div>
               </CardHeader>
               <CardContent className="space-y-2">
-                {backpackItems.length === 0 ? (
-                  <p className="text-xs text-muted-foreground py-3 text-center rounded-xl border border-dashed bg-muted/20">
-                    Nenhuma aula ou item extra para hoje.
+                {tomorrowAssignments.length > 0 && (
+                  <div className="p-2.5 rounded-xl border bg-amber-500/12 border-amber-500/35 space-y-1 text-xs">
+                    <p className="font-extrabold text-[10px] uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                      Próximas provas/trabalhos ({tomorrowAssignments.length})
+                    </p>
+                    {tomorrowAssignments.slice(0, 2).map((a: any) => (
+                      <p key={a.id} className="font-bold text-amber-950 dark:text-amber-100 truncate">
+                        • {a.title} ({a.subject})
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                {activeSchoolItems.length === 0 ? (
+                  <p className="text-xs text-muted-foreground py-3 text-center rounded-xl border border-dashed border-slate-400/50 bg-[#e4ebf4]/60 dark:bg-slate-800/40">
+                    Nenhuma aula ou item extra para {schoolLens === 'tomorrow' ? 'amanhã' : 'hoje'}.
                   </p>
                 ) : (
-                  backpackItems.map((it) => (
-                    <div key={it.id} className="p-2.5 rounded-xl border bg-violet-500/5 border-violet-500/20 space-y-1 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold">{it.student_name} — {it.subject}</span>
-                        <span className="text-muted-foreground tabular-nums">{it.start_time}</span>
+                  activeSchoolItems.map((it: any) => (
+                    <div key={it.id} className="p-2.5 rounded-xl border bg-violet-500/8 border-violet-500/25 space-y-1 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold truncate">{it.student_name} — {it.subject}</span>
+                        <span className="text-muted-foreground tabular-nums shrink-0">{it.start_time}</span>
                       </div>
                       {it.bring_items && (
-                        <p className="text-amber-700 dark:text-amber-300 font-semibold">🎒 Levar: {it.bring_items}</p>
+                        <p className="text-amber-800 dark:text-amber-300 font-semibold">🎒 Levar: {it.bring_items}</p>
                       )}
                     </div>
                   ))
@@ -1273,50 +1459,162 @@ export default function DashboardPage() {
               </CardContent>
             </Card>
 
-            <Card className="border-b-orange-600/40">
+            <Card className="border-b-orange-600/45">
               <CardHeader className="flex flex-row items-center justify-between pb-2.5">
                 <CardTitle className="text-base flex items-center gap-2.5">
-                  <span className="w-8 h-8 rounded-xl bg-orange-500/15 text-orange-600 dark:text-orange-400 flex items-center justify-center">
+                  <span className="w-8 h-8 rounded-xl bg-orange-500/15 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
                     <UtensilsCrossed className="w-4 h-4" />
                   </span>
-                  <span>Cardápio de Hoje</span>
+                  <span>Cardápio</span>
                 </CardTitle>
-                <Link to="/casa" className="text-xs font-bold text-teal-600 hover:underline">Editar →</Link>
+                <Link to="/alimentacao" className={CARD_ACTION_BTN}>
+                  Editar <ChevronRight className="w-3.5 h-3.5 text-orange-600" />
+                </Link>
               </CardHeader>
-              <CardContent className="grid grid-cols-1 gap-2 text-xs sm:text-sm">
-                <div className="p-2.5 rounded-xl border bg-amber-500/5 border-amber-500/20 flex items-center justify-between gap-2">
-                  <span className="font-bold text-amber-800 dark:text-amber-300">☀️ Almoço</span>
-                  <span className="font-semibold truncate">{todayLunch?.title || <span className="text-muted-foreground font-normal">Não definido</span>}</span>
+              <CardContent className="space-y-2 text-xs sm:text-sm">
+                <div className="p-2.5 rounded-xl border bg-amber-500/10 border-amber-500/30 flex items-center justify-between gap-2">
+                  <span className="font-bold text-amber-900 dark:text-amber-300 shrink-0">☀️ Almoço</span>
+                  {todayLunch?.title ? (
+                    <span className="font-semibold truncate">{todayLunch.title}</span>
+                  ) : (
+                    <Link to="/alimentacao?tab=meals" className="text-[11px] font-bold text-teal-700 dark:text-teal-300 hover:underline">
+                      Definir →
+                    </Link>
+                  )}
                 </div>
-                <div className="p-2.5 rounded-xl border bg-indigo-500/5 border-indigo-500/20 flex items-center justify-between gap-2">
-                  <span className="font-bold text-indigo-800 dark:text-indigo-300">🌙 Jantar</span>
-                  <span className="font-semibold truncate">{todayDinner?.title || <span className="text-muted-foreground font-normal">Não definido</span>}</span>
+                <div className="p-2.5 rounded-xl border bg-indigo-500/10 border-indigo-500/30 flex items-center justify-between gap-2">
+                  <span className="font-bold text-indigo-900 dark:text-indigo-300 shrink-0">🌙 Jantar</span>
+                  {todayDinner?.title ? (
+                    <span className="font-semibold truncate">{todayDinner.title}</span>
+                  ) : (
+                    <Link to="/alimentacao?tab=meals" className="text-[11px] font-bold text-teal-700 dark:text-teal-300 hover:underline">
+                      Definir / Salva-Janta →
+                    </Link>
+                  )}
                 </div>
+                {tomorrowLunch?.title && (
+                  <p className="text-[11px] text-muted-foreground px-1 pt-0.5 truncate">
+                    Amanhã (almoço): <strong className="text-foreground">{tomorrowLunch.title}</strong>
+                  </p>
+                )}
               </CardContent>
             </Card>
           </div>
         </div>
 
-        {/* Mural de Recados */}
-        {notes.length > 0 && (
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between pb-2.5">
-              <CardTitle className="text-base flex items-center gap-2">
-                <StickyNote className="w-4 h-4 text-amber-500" />
-                Mural de Recados da Família
+        {/* Linha Inferior: Mercado Rápido + Mural de Recados */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {/* Novo Card: Mercado Rápido */}
+          <Card className="border-b-orange-500/45">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2.5">
+              <CardTitle className="text-base flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-xl bg-orange-500/15 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
+                  <ShoppingCart className="w-4 h-4" />
+                </span>
+                <span>Mercado Rápido</span>
+                <Badge variant={pendingShopCount > 0 ? 'secondary' : 'outline'} className="text-[10px] font-black tabular-nums">
+                  {pendingShopCount} pendente(s)
+                </Badge>
               </CardTitle>
-              <Link to="/tarefas?tab=recados" className="text-xs font-bold text-teal-600 hover:underline">Ver mural →</Link>
+              <Link to="/alimentacao?tab=shopping&cart=1" className={CARD_ACTION_BTN}>
+                <ShoppingBag className="w-3.5 h-3.5 text-orange-600" /> Carrinho
+              </Link>
             </CardHeader>
-            <CardContent className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {notes.map((n) => (
-                <div key={n.id} className="p-3.5 rounded-xl border border-black/10 text-slate-900 text-sm" style={{ backgroundColor: n.color || '#fef08a' }}>
-                  <p className="font-medium">{n.content}</p>
-                  <p className="text-[11px] text-slate-700 mt-1.5 font-semibold">— {n.author_name}</p>
+            <CardContent className="space-y-2">
+              {pendingShopItems.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-emerald-500/35 bg-emerald-500/8 py-5 px-3 text-center space-y-2">
+                  <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">Despensa abastecida! Lista vazia 🎉</p>
+                  <button type="button" onClick={() => openQuickAction()} className={CARD_ACTION_BTN}>
+                    <Plus className="w-3.5 h-3.5 text-teal-600" /> Adicionar item
+                  </button>
                 </div>
-              ))}
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-1.5">
+                    {pendingShopItems.slice(0, 6).map((item: any) => (
+                      <span
+                        key={item.id}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-slate-400/50 dark:border-slate-700 bg-[#e6ecf4] dark:bg-slate-800/75 text-xs font-semibold"
+                      >
+                        <span>{item.name}</span>
+                        {item.quantity > 1 && (
+                          <span className="text-[10px] font-black text-orange-700 dark:text-orange-300 tabular-nums">
+                            ×{item.quantity}
+                          </span>
+                        )}
+                      </span>
+                    ))}
+                    {pendingShopCount > 6 && (
+                      <Link
+                        to="/alimentacao"
+                        className="inline-flex items-center px-2.5 py-1 rounded-xl bg-orange-500/12 border border-orange-500/30 text-orange-800 dark:text-orange-300 text-xs font-bold"
+                      >
+                        +{pendingShopCount - 6} mais
+                      </Link>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <Link to="/alimentacao?tab=shopping&cart=1" className={CARD_ACTION_BTN}>
+                      Abrir Modo Carrinho <ChevronRight className="w-3.5 h-3.5 text-orange-600" />
+                    </Link>
+                    <button type="button" onClick={() => openQuickAction()} className={CARD_ACTION_BTN}>
+                      <Plus className="w-3.5 h-3.5 text-teal-600" /> Item rápido
+                    </button>
+                  </div>
+                </>
+              )}
             </CardContent>
           </Card>
-        )}
+
+          {/* Mural de Recados (sempre visível com atalho + Recado) */}
+          <Card className="border-b-amber-500/45">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2.5">
+              <CardTitle className="text-base flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-xl bg-amber-500/18 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <StickyNote className="w-4 h-4" />
+                </span>
+                <span>Mural de Recados</span>
+                {notes.length > 0 && (
+                  <Badge variant="secondary" className="text-[10px] font-black tabular-nums">
+                    {notes.length}
+                  </Badge>
+                )}
+              </CardTitle>
+              <Link to="/recados" className={CARD_ACTION_BTN}>
+                Ver mural <ChevronRight className="w-3.5 h-3.5 text-amber-600" />
+              </Link>
+            </CardHeader>
+            <CardContent>
+              {notes.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-400/50 bg-[#e4ebf4]/60 dark:bg-slate-800/40 py-5 px-3 text-center space-y-2">
+                  <p className="text-xs font-semibold text-muted-foreground">Nenhum recado fixado no mural.</p>
+                  <Link to="/recados" className={CARD_ACTION_BTN}>
+                    <Plus className="w-3.5 h-3.5 text-amber-600" /> Deixar recado
+                  </Link>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {notes.map((n) => (
+                    <div
+                      key={n.id}
+                      className="p-3 rounded-xl border border-black/15 border-b-[3px] border-b-black/20 text-slate-900 text-xs sm:text-sm shadow-xs"
+                      style={{ backgroundColor: n.color || '#fef08a' }}
+                    >
+                      <div className="flex items-start justify-between gap-1.5">
+                        <p className="font-semibold leading-snug">{n.content}</p>
+                        {Boolean(n.is_pinned) && <Pin className="w-3.5 h-3.5 text-slate-800 shrink-0 mt-0.5" />}
+                      </div>
+                      <p className="text-[10px] text-slate-700 mt-1.5 font-bold">
+                        — {n.author_name}
+                        {n.created_at ? ` • ${formatDateBR(String(n.created_at)).slice(0, 5)}` : ''}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
         </>
         )}
       </div>
@@ -1328,6 +1626,7 @@ export default function DashboardPage() {
         prefs={tabletLayout}
         onChange={updateTabletLayout}
       />
+      <OnboardingWizardModal />
     </div>
   );
 }

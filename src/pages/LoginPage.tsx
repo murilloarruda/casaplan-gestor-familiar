@@ -1,18 +1,18 @@
 import { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Lock,
   Mail,
   User,
-  Users,
-  Wallet,
+  Home,
   Loader2,
   Sparkles,
   Tablet,
   KeyRound,
-  ShieldCheck,
   LogIn,
   UserPlus,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { CasaPlanIcon } from '@/components/CasaPlanLogo';
 import { api } from '@/lib/api';
@@ -23,12 +23,12 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 
-type AuthMode = 'login' | 'create' | 'tablet';
+type AuthMode = 'login' | 'create' | 'tablet' | 'forgot' | 'reset' | 'invite';
 
 export default function LoginPage() {
-  const { user, login, pairTablet, setupFamily } = useAuth();
+  const { user, login, pairTablet, setupFamily, acceptInvite } = useAuth();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [checkingStatus, setCheckingStatus] = useState(true);
   const [hasUsers, setHasUsers] = useState(true);
@@ -36,16 +36,38 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
 
   const pairParam = (searchParams.get('pair') || '').replace(/\D/g, '').slice(0, 6);
-  const [mode, setMode] = useState<AuthMode>(() => (pairParam ? 'tablet' : 'login'));
+  const resetParam = (searchParams.get('reset') || '').trim();
+  const inviteParam = (searchParams.get('invite') || '').trim();
+  const modeParam = searchParams.get('mode');
+  const [mode, setMode] = useState<AuthMode>(() =>
+    inviteParam
+      ? 'invite'
+      : resetParam
+      ? 'reset'
+      : pairParam || modeParam === 'tablet'
+      ? 'tablet'
+      : modeParam === 'create'
+      ? 'create'
+      : 'login'
+  );
 
-  // Campos Login / Criar Família
-  const [familyName, setFamilyName] = useState('Nossa Família');
+  // Campos Login / Criar Família / Recuperação / Convite
+  const [familyName, setFamilyName] = useState('');
   const [name, setName] = useState('');
-  const [relationship, setRelationship] = useState('Administrador');
-  const [monthlyIncome, setMonthlyIncome] = useState('');
-  const [parentalPin, setParentalPin] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [forgotSentMsg, setForgotSentMsg] = useState('');
+  const [acceptTerms, setAcceptTerms] = useState(false);
+  const [inviteInfo, setInviteInfo] = useState<{
+    name: string;
+    email?: string | null;
+    role: string;
+    relationship?: string | null;
+    familyName: string;
+  } | null>(null);
+  const [inviteError, setInviteError] = useState('');
 
   // Campos Conectar Tablet
   const [tabletMethod, setTabletMethod] = useState<'code' | 'credentials'>('code');
@@ -61,7 +83,7 @@ export default function LoginPage() {
       .then((res) => {
         setHasUsers(res.hasUsers);
         if (res.familyName) setFamilyNameDisplay(res.familyName);
-        if (!res.hasUsers && !pairParam) {
+        if (!res.hasUsers && !pairParam && !resetParam && !inviteParam && !modeParam) {
           setMode('create');
         }
       })
@@ -69,24 +91,89 @@ export default function LoginPage() {
         toast.error('Não foi possível conectar à API CasaPlan (porta 8086). Verifique se o servidor está rodando.');
       })
       .finally(() => setCheckingStatus(false));
-  }, [user, navigate, pairParam]);
+  }, [user, navigate, pairParam, resetParam, inviteParam, modeParam]);
+
+  useEffect(() => {
+    if (!inviteParam) return;
+    setInviteError('');
+    api
+      .get<{ invite: { name: string; email?: string | null; role: string; relationship?: string | null; familyName: string } }>(
+        `/api/auth/invite/${encodeURIComponent(inviteParam)}`
+      )
+      .then((res) => {
+        setInviteInfo(res.invite);
+        setName(res.invite.name || '');
+        if (res.invite.email) setEmail(res.invite.email);
+      })
+      .catch((err: any) => {
+        setInviteError(err.message || 'Convite inválido ou expirado.');
+      });
+  }, [inviteParam]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     try {
+      if (mode === 'forgot') {
+        const res = await api.post<{ ok: boolean; message: string }>('/api/auth/forgot-password', { email });
+        setForgotSentMsg(res.message || 'Se o e-mail estiver cadastrado, enviaremos as instruções.');
+        toast.success('Solicitação processada!');
+        return;
+      }
+
+      if (mode === 'reset') {
+        if (password.length < 6) {
+          toast.error('A nova senha deve ter pelo menos 6 caracteres.');
+          return;
+        }
+        if (password !== confirmPassword) {
+          toast.error('As senhas não coincidem.');
+          return;
+        }
+        const res = await api.post<{ ok: boolean; message: string }>('/api/auth/reset-password', {
+          token: resetParam,
+          password,
+        });
+        toast.success(res.message || 'Senha redefinida com sucesso!');
+        setPassword('');
+        setConfirmPassword('');
+        setSearchParams({}, { replace: true });
+        setMode('login');
+        return;
+      }
+
+      if (mode === 'invite') {
+        if (!acceptTerms) {
+          toast.error('Aceite os Termos de Uso e a Política de Privacidade para continuar.');
+          return;
+        }
+        await acceptInvite({
+          token: inviteParam,
+          name,
+          email,
+          password,
+          acceptTerms: true,
+        });
+        toast.success(`Bem-vindo(a) à família ${inviteInfo?.familyName || 'CasaPlan'}!`);
+        navigate('/', { replace: true });
+        return;
+      }
+
       if (mode === 'create') {
+        if (!acceptTerms) {
+          toast.error('Aceite os Termos de Uso e a Política de Privacidade para criar sua casa.');
+          return;
+        }
         await setupFamily({
           name,
           email,
           password,
-          familyName,
-          relationship,
-          monthly_income: Number(monthlyIncome || 0),
-          parental_pin: parentalPin.replace(/\D/g, '').slice(0, 4) || undefined,
+          familyName: familyName.trim() || 'Nossa Família',
+          relationship: 'Administrador',
+          acceptTerms: true,
         });
-        toast.success('Família criada com sucesso! Cadastre os outros membros em Configurações → Membros.');
-        navigate('/', { replace: true });
+        toast.success('Família criada com sucesso!');
+        navigate('/?welcome=1', { replace: true });
         return;
       }
 
@@ -128,13 +215,18 @@ export default function LoginPage() {
             <CasaPlanIcon className="w-16 h-16 rounded-2xl shadow-lg shadow-teal-900/30" />
           </div>
           <div className="inline-flex items-center gap-1.5 mx-auto px-2.5 py-0.5 rounded-full bg-teal-500/10 border border-teal-500/25 text-[11px] font-bold text-teal-700 dark:text-teal-300">
-            <Sparkles className="w-3 h-3" /> Painel Digital Familiar
+            <Sparkles className="w-3 h-3" />{' '}
+            {mode === 'create' ? '14 dias grátis no Casa Pro' : 'Painel Digital Familiar'}
           </div>
           <CardTitle className="text-2xl font-black tracking-tight">
-            {hasUsers ? familyNameDisplay : 'CasaPlan'}
+            {mode === 'create' ? 'Criar minha Casa' : hasUsers ? familyNameDisplay : 'CasaPlan'}
           </CardTitle>
           <CardDescription className="text-xs">
-            Escolha como deseja acessar: entrar com sua conta, criar uma nova família ou conectar o Tablet da Casa.
+            {mode === 'create'
+              ? 'Preencha apenas o essencial. Cidade, PIN do Tablet e membros você ajusta depois no guia inicial.'
+              : mode === 'tablet'
+              ? 'Conecte o Tablet da parede por código de 6 dígitos ou usuário dedicado.'
+              : 'Acesse sua casa ou alterne para criar uma nova família.'}
           </CardDescription>
         </CardHeader>
 
@@ -177,13 +269,13 @@ export default function LoginPage() {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-3.5">
-              {/* ==================== CRIAR FAMÍLIA (1º ACESSO) ==================== */}
+              {/* ==================== CRIAR FAMÍLIA (CADASTRO ENXUTO) ==================== */}
               {mode === 'create' && (
-                <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <Label htmlFor="familyName">Nome da Família</Label>
+                    <Label htmlFor="familyName">Nome da Casa</Label>
                     <div className="relative">
-                      <Users className="w-4 h-4 text-muted-foreground absolute left-3 top-3" />
+                      <Home className="w-4 h-4 text-muted-foreground absolute left-3 top-3" />
                       <Input
                         id="familyName"
                         value={familyName}
@@ -196,7 +288,7 @@ export default function LoginPage() {
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label htmlFor="name">Seu Nome (Administrador)</Label>
+                    <Label htmlFor="name">Seu Nome</Label>
                     <div className="relative">
                       <User className="w-4 h-4 text-muted-foreground absolute left-3 top-3" />
                       <Input
@@ -209,51 +301,7 @@ export default function LoginPage() {
                       />
                     </div>
                   </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="relationship">Papel</Label>
-                      <Input
-                        id="relationship"
-                        value={relationship}
-                        onChange={(e) => setRelationship(e.target.value)}
-                        placeholder="Pai, Mãe..."
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="income">Renda Mensal (R$)</Label>
-                      <div className="relative">
-                        <Wallet className="w-4 h-4 text-muted-foreground absolute left-3 top-3" />
-                        <Input
-                          id="income"
-                          type="number"
-                          step="0.01"
-                          value={monthlyIncome}
-                          onChange={(e) => setMonthlyIncome(e.target.value)}
-                          placeholder="0,00"
-                          className="pl-9"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="parentalPin">PIN de Proteção para o Tablet (4 dígitos — opcional)</Label>
-                    <div className="relative">
-                      <ShieldCheck className="w-4 h-4 text-muted-foreground absolute left-3 top-3" />
-                      <Input
-                        id="parentalPin"
-                        type="password"
-                        inputMode="numeric"
-                        maxLength={4}
-                        value={parentalPin}
-                        onChange={(e) => setParentalPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                        placeholder="Ex: 1234 (protege Bancos e Cofre no Tablet)"
-                        className="pl-9"
-                      />
-                    </div>
-                  </div>
-                </>
+                </div>
               )}
 
               {/* ==================== CONECTAR TABLET DA CASA ==================== */}
@@ -307,57 +355,183 @@ export default function LoginPage() {
                 </div>
               )}
 
-              {/* ==================== E-MAIL & SENHA (LOGIN, CRIAR OU TABLET VIA SENHA) ==================== */}
-              {(mode === 'login' || mode === 'create' || (mode === 'tablet' && tabletMethod === 'credentials')) && (
-                <>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="email">
-                      {mode === 'tablet' ? 'E-mail do Usuário Tablet' : 'E-mail'}
-                    </Label>
-                    <div className="relative">
-                      <Mail className="w-4 h-4 text-muted-foreground absolute left-3 top-3" />
-                      <Input
-                        id="email"
-                        type="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder={mode === 'tablet' ? 'tablet@casa.local' : 'voce@email.com'}
-                        className="pl-9"
-                        required
-                      />
+              {/* ==================== CONVITE DE FAMÍLIA ==================== */}
+              {mode === 'invite' && (
+                <div className="space-y-3">
+                  {inviteError ? (
+                    <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300">
+                      {inviteError}
                     </div>
-                  </div>
+                  ) : inviteInfo ? (
+                    <div className="rounded-xl border border-teal-500/30 bg-teal-500/10 p-3 text-xs text-teal-800 dark:text-teal-200 space-y-0.5">
+                      <p className="font-bold">Convite para entrar em: {inviteInfo.familyName}</p>
+                      <p className="opacity-85">Complete seu nome, e-mail e escolha sua senha pessoal.</p>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-muted-foreground">Validando convite...</div>
+                  )}
 
                   <div className="space-y-1.5">
-                    <Label htmlFor="password">Senha</Label>
+                    <Label htmlFor="inviteName">Seu Nome</Label>
                     <div className="relative">
-                      <Lock className="w-4 h-4 text-muted-foreground absolute left-3 top-3" />
+                      <User className="w-4 h-4 text-muted-foreground absolute left-3 top-3" />
                       <Input
-                        id="password"
-                        type="password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Mínimo 6 caracteres"
+                        id="inviteName"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        placeholder="Seu nome"
                         className="pl-9"
                         required
                       />
                     </div>
                   </div>
-                </>
+                </div>
+              )}
+
+              {/* ==================== E-MAIL & SENHA (LOGIN, CRIAR, CONVITE, ESQUECI OU TABLET VIA SENHA) ==================== */}
+              {(mode === 'login' || mode === 'create' || mode === 'invite' || mode === 'forgot' || (mode === 'tablet' && tabletMethod === 'credentials')) && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="email">
+                    {mode === 'tablet' ? 'E-mail do Usuário Tablet' : 'E-mail'}
+                  </Label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-muted-foreground absolute left-3 top-3" />
+                    <Input
+                      id="email"
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder={mode === 'tablet' ? 'tablet@casa.local' : 'voce@email.com'}
+                      className="pl-9"
+                      required
+                    />
+                  </div>
+                </div>
+              )}
+
+              {(mode === 'login' || mode === 'create' || mode === 'invite' || mode === 'reset' || (mode === 'tablet' && tabletMethod === 'credentials')) && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="password">{mode === 'reset' ? 'Nova senha' : 'Senha'}</Label>
+                    {mode === 'login' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setForgotSentMsg('');
+                          setMode('forgot');
+                        }}
+                        className="text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:underline"
+                      >
+                        Esqueci minha senha
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-muted-foreground absolute left-3 top-3" />
+                    <Input
+                      id="password"
+                      type={showPassword ? 'text' : 'password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Mínimo 6 caracteres"
+                      className="pl-9 pr-10"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground p-0.5"
+                      tabIndex={-1}
+                      aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {mode === 'reset' && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="confirmPassword">Confirmar nova senha</Label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-muted-foreground absolute left-3 top-3" />
+                    <Input
+                      id="confirmPassword"
+                      type="password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Repita a nova senha"
+                      className="pl-9"
+                      required
+                    />
+                  </div>
+                </div>
+              )}
+
+              {mode === 'forgot' && forgotSentMsg && (
+                <div className="rounded-xl border border-teal-500/30 bg-teal-500/10 p-3 text-xs text-teal-800 dark:text-teal-200 leading-relaxed">
+                  {forgotSentMsg}
+                </div>
+              )}
+
+              {(mode === 'create' || mode === 'invite') && (
+                <label className="flex items-start gap-2.5 text-xs text-muted-foreground leading-snug cursor-pointer select-none pt-1">
+                  <input
+                    type="checkbox"
+                    checked={acceptTerms}
+                    onChange={(e) => setAcceptTerms(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-400 text-teal-600 focus:ring-teal-500"
+                  />
+                  <span>
+                    Li e aceito os{' '}
+                    <Link to="/termos" target="_blank" className="text-teal-600 dark:text-teal-400 font-semibold hover:underline">
+                      Termos de Uso
+                    </Link>{' '}
+                    e a{' '}
+                    <Link to="/privacidade" target="_blank" className="text-teal-600 dark:text-teal-400 font-semibold hover:underline">
+                      Política de Privacidade (LGPD)
+                    </Link>.
+                  </span>
+                </label>
               )}
 
               <Button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || (mode === 'invite' && Boolean(inviteError))}
                 className="w-full h-11 bg-teal-600 hover:bg-teal-700 text-white font-bold gap-2"
               >
                 {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
                 {mode === 'create'
                   ? 'Criar Família e Começar'
+                  : mode === 'invite'
+                  ? 'Aceitar Convite e Entrar'
                   : mode === 'tablet'
                   ? 'Conectar Tablet da Casa'
+                  : mode === 'forgot'
+                  ? 'Enviar link de recuperação'
+                  : mode === 'reset'
+                  ? 'Salvar nova senha'
                   : 'Entrar no CasaPlan'}
               </Button>
+
+              {(mode === 'forgot' || mode === 'reset' || mode === 'invite') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (mode === 'reset' || mode === 'invite') setSearchParams({}, { replace: true });
+                    setMode('login');
+                  }}
+                  className="w-full text-center text-xs font-semibold text-muted-foreground hover:text-foreground py-1"
+                >
+                  ← Voltar para Entrar
+                </button>
+              )}
+
+              <div className="pt-2 border-t text-center">
+                <Link to="/apresentacao" className="text-[11px] text-muted-foreground hover:text-foreground">
+                  ← Conhecer o CasaPlan
+                </Link>
+              </div>
             </form>
         </CardContent>
       </Card>

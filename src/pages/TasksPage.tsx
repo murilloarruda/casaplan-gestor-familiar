@@ -304,8 +304,8 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
     <div className={embedded ? '' : 'min-h-screen'}>
       {!embedded && (
         <PageHeader
-          title="Tarefas da Casa & Família"
-          subtitle="Lançamento rápido, divisão justa entre membros e rotinas recorrentes"
+          title="Tarefas da Casa"
+          subtitle="Lançamento rápido, divisão justa entre membros e tarefas recorrentes"
           actions={
             <Button size="sm" onClick={openNew} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5 font-bold">
               <Plus className="w-4 h-4" /> Detalhada

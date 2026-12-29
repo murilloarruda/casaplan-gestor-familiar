@@ -26,6 +26,8 @@ import {
   Bot,
   Settings,
   Plus,
+  Clock,
+  StickyNote,
   LucideIcon,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -90,22 +92,40 @@ function getRouteVisualMeta(pathname: string): RouteVisualMeta {
       pillClass: 'bg-teal-500/10 text-teal-800 dark:text-teal-300 border-teal-500/25',
     };
   }
-  if (pathname.startsWith('/casa-veiculos') || pathname.startsWith('/patrimonio-casa')) {
+  if (pathname.startsWith('/manutencao') || pathname.startsWith('/casa-veiculos') || pathname.startsWith('/patrimonio-casa')) {
     return {
       icon: Car,
-      category: 'Casa & Manutenção',
+      category: 'Manutenção',
       iconBg: 'bg-amber-500/15',
       iconText: 'text-amber-700 dark:text-amber-300',
       pillClass: 'bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/25',
     };
   }
-  if (pathname === '/casa' || pathname.startsWith('/casa/')) {
+  if (pathname.startsWith('/alimentacao') || pathname === '/casa' || pathname.startsWith('/casa/')) {
     return {
       icon: ShoppingCart,
-      category: 'Casa & Manutenção',
+      category: 'Dia a Dia',
       iconBg: 'bg-orange-500/15',
       iconText: 'text-orange-700 dark:text-orange-300',
       pillClass: 'bg-orange-500/10 text-orange-800 dark:text-orange-300 border-orange-500/25',
+    };
+  }
+  if (pathname.startsWith('/rotinas')) {
+    return {
+      icon: Clock,
+      category: 'Dia a Dia',
+      iconBg: 'bg-teal-500/15',
+      iconText: 'text-teal-700 dark:text-teal-300',
+      pillClass: 'bg-teal-500/10 text-teal-800 dark:text-teal-300 border-teal-500/25',
+    };
+  }
+  if (pathname.startsWith('/recados')) {
+    return {
+      icon: StickyNote,
+      category: 'Dia a Dia',
+      iconBg: 'bg-amber-500/15',
+      iconText: 'text-amber-700 dark:text-amber-300',
+      pillClass: 'bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/25',
     };
   }
   if (pathname.startsWith('/tarefas')) {
@@ -242,11 +262,11 @@ export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
   const isDashboard = location.pathname === '/';
   const isEmergency =
     location.pathname.startsWith('/emergencia') ||
-    (location.pathname.startsWith('/farmacinha-sos') && location.search.includes('tab=sos'));
+    (location.pathname.startsWith('/saude') && location.search.includes('sos=1'));
 
   return (
     <>
-      <header className="sticky top-0 z-30 bg-card/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-border/85 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] print:hidden">
+      <header className="sticky top-0 z-30 bg-[#e2e9f2]/95 dark:bg-slate-950/92 backdrop-blur-md border-b border-slate-400/55 dark:border-slate-700/80 shadow-[0_4px_18px_-6px_rgba(15,23,42,0.16),inset_0_-1px_0_rgba(255,255,255,0.6)] print:hidden">
         <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2.5 sm:gap-4">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             {/* Botão Menu Tátil Mobile + Toggle Desktop quando recolhido (Estilo Enf+) */}
@@ -326,7 +346,7 @@ export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
 
             {!isEmergency && !isDashboard && (
               <Link
-                to="/farmacinha-sos?tab=sos"
+                to="/saude?sos=1"
                 title="Cartão S.O.S. de Emergência da Casa"
                 className="inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-2xs transition-all shrink-0 active:scale-95"
               >

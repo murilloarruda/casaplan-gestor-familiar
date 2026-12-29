@@ -289,7 +289,7 @@ export default function FinanceHubPage() {
         <Card className="overflow-hidden border-border/80 shadow-sm">
           <CardContent className="p-4 sm:p-5 space-y-4">
             {/* Linha superior do Hero: Seletor de Lente + Status de Acerto Pix */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-border/60">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-slate-200/90 dark:border-slate-800">
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                 <button
                   type="button"
@@ -297,8 +297,8 @@ export default function FinanceHubPage() {
                   className={cn(
                     'touch-compact flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer border',
                     lens === 'family'
-                      ? 'bg-teal-600 text-white border-teal-700 shadow-2xs'
-                      : 'bg-muted/40 hover:bg-muted border-transparent text-muted-foreground hover:text-foreground'
+                      ? 'bg-teal-600 text-white border-teal-700 shadow-xs'
+                      : 'bg-slate-100/90 hover:bg-slate-200/80 dark:bg-slate-800/70 dark:hover:bg-slate-800 border-slate-300/80 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-foreground'
                   )}
                 >
                   <Home className="w-3.5 h-3.5" />
@@ -311,15 +311,15 @@ export default function FinanceHubPage() {
                   className={cn(
                     'touch-compact flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer border',
                     lens === 'shared'
-                      ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
-                      : 'bg-muted/40 hover:bg-muted border-transparent text-muted-foreground hover:text-foreground'
+                      ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
+                      : 'bg-slate-100/90 hover:bg-slate-200/80 dark:bg-slate-800/70 dark:hover:bg-slate-800 border-slate-300/80 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-foreground'
                   )}
                 >
                   <Handshake className="w-3.5 h-3.5" />
                   <span>Só da Casa</span>
                 </button>
 
-                {memberBalances.length > 0 && <div className="h-5 w-px bg-border mx-0.5 shrink-0" />}
+                {memberBalances.length > 0 && <div className="h-5 w-px bg-slate-300 dark:bg-slate-700 mx-0.5 shrink-0" />}
 
                 {memberBalances.map((m) => {
                   const selected = lens === m.member_id;
@@ -331,8 +331,8 @@ export default function FinanceHubPage() {
                       className={cn(
                         'touch-compact flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-xl border text-xs font-bold transition-all shrink-0 cursor-pointer',
                         selected
-                          ? 'bg-card border-teal-500 text-foreground shadow-2xs ring-1 ring-teal-500/25'
-                          : 'bg-muted/30 hover:bg-muted border-transparent text-muted-foreground hover:text-foreground'
+                          ? 'bg-white dark:bg-slate-900 border-teal-500 text-foreground shadow-xs ring-1 ring-teal-500/30'
+                          : 'bg-slate-100/90 hover:bg-slate-200/80 dark:bg-slate-800/70 dark:hover:bg-slate-800 border-slate-300/80 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-foreground'
                       )}
                     >
                       <span
@@ -418,7 +418,7 @@ export default function FinanceHubPage() {
                     {heroData.metrics.map((m) => (
                       <div
                         key={m.label}
-                        className="p-3 rounded-2xl bg-muted/35 border border-border/60 space-y-0.5"
+                        className="p-3 rounded-2xl bg-[#e4ebf4] dark:bg-slate-800/80 border border-slate-400/50 dark:border-slate-700/85 shadow-[inset_0_1px_2px_rgba(15,23,42,0.06),0_1px_0_rgba(255,255,255,0.8)] dark:shadow-[inset_0_1px_3px_rgba(0,0,0,0.35)] space-y-0.5"
                       >
                         <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground truncate">
                           {m.label}
@@ -451,7 +451,7 @@ export default function FinanceHubPage() {
 
                 {/* Barra Segmentada Visual do Comprometimento do Mês */}
                 <div className="space-y-1.5">
-                  <div className="h-2.5 w-full rounded-full bg-muted overflow-hidden flex gap-0.5">
+                  <div className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden flex gap-0.5">
                     {heroData.segments
                       .filter((s) => s.pct > 0.5)
                       .map((seg) => (
@@ -485,7 +485,7 @@ export default function FinanceHubPage() {
           className="space-y-4"
         >
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
-            <TabsList className="flex overflow-x-auto no-scrollbar sm:inline-flex w-full md:w-auto h-auto gap-1 p-1 bg-muted/70">
+            <TabsList className="flex overflow-x-auto no-scrollbar sm:inline-flex w-full md:w-auto h-auto gap-1 p-1">
               <TabsTrigger value="contas" className="gap-1.5 py-2 px-3.5 text-xs sm:text-sm font-bold">
                 <Wallet className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Contas
               </TabsTrigger>

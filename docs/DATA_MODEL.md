@@ -14,7 +14,11 @@ Schema consolidado mantido em [supabase/schema.sql](../supabase/schema.sql).
 | `transactions` | Contas a pagar, salários/recebimentos e compras no cartão, com suporte a parcelas, recorrência, projeto vinculado e visibilidade. |
 | `transaction_splits` | Rateio por membro de uma despesa (`share_percentage`, `share_amount`, `is_settled`). |
 | `tasks` | Tarefas domésticas/familiares com responsável, prioridade, prazo, recorrência e vínculo opcional a projeto. |
-| `calendar_events` | Compromissos familiares com suporte a `google_event_id` e `google_html_link`. |
+| `calendar_events` | Compromissos familiares com suporte a `google_event_id`, `google_html_link`, `external_calendar_id` e `external_uid` (eventos sincronizados de agendas `.ics` externas). |
+| `external_calendars` | Agendas compartilhadas importadas via link secreto `.ics` (Google Calendar, Apple iCloud, Outlook), com `name`, `ics_url`, `color`, `visibility`, `is_enabled`, `last_sync_at` e `last_error`. |
+| `maintenance_quotes` | Orçamentos comparativos agrupados por `service_group` com prestador, valor, prazo, condições, anexo e aprovação integrada ao Financeiro. |
+| `home_repairs` | Fila de pequenos reparos da casa por local, prioridade, status (`open`/`waiting_parts`/`done`) e prestador. |
+| `home_assets` | Inventário de bens e eletrodomésticos com marca/modelo, voltagem, número de série, cômodo e validade da garantia. |
 | `family_settings` | Configurações globais da família (`family_name`, `default_split_mode`, `ics_feed_token`). |
 
 ## Tabelas Fase 2 — Family OS
@@ -107,7 +111,7 @@ Schema consolidado mantido em [supabase/schema.sql](../supabase/schema.sql).
 | `health_timeline_events` | Linha do Tempo da Saúde por membro: episódios de doença/infecção, consultas, pronto-socorro, internações, cirurgias, reações alérgicas/alimentares e marcos (`event_date`, `end_date`, `event_type`, `title`, `severity`, `doctor_name`, `location_name`, `diagnosis`, `treatment`, `notes`, `attachment_url`). |
 | `health_exams` | Central de Exames & Laudos (PDFs e fotos em `attachment_url`) com `exam_type`, `category`, `doctor_name`, `lab_name`, `result_summary`, `status` (`normal`/`attention`/`pending`) e extração opcional de marcador numérico (`marker_name`, `marker_value`, `marker_unit`, `reference_range`) para gráficos de evolução ao longo dos anos. |
 | `health_medications` | Tabela de Medicações por perfil em três modos (`usage_mode`): `pediatric_prn` (doses prescritas por peso com `prescribed_weight_kg` e alerta automático quando o peso muda ≥15%), `continuous` (uso contínuo com contagem de comprimidos/dias restantes e link para a Farmacinha) e `course` (tratamento temporário tipo antibiótico com progresso `completed_doses`/`total_doses` e horários). |
-| `health_vitals` | Diário de Sinais Vitais & Sintomas (`blood_pressure`, `heart_rate`, `glucose`, `weight`, `symptom`, `other`) com pressão sistólica/diastólica, FC, valor numérico e unidade para geração de gráfico de PA. |
+| `health_vitals` | Prontuário Clínico de Sinais Vitais & Sintomas (`symptom_category`, `systolic`, `diastolic`, `heart_rate`, `spo2`, `glucose_mgdl`, `weight_kg`, `pain_or_symptom`, `clinical_details` JSON) para geração de gráfico de PA e prontuário categorizado. |
 | `health_checkups` | Check-ups preventivos e rotina periódica (Puericultura, Dentista, Pediatra, Cardiologista, Ginecologia/Urologia, Oftalmologia, Exames de Sangue, Vacinas Vet) com intervalo em meses, cálculo automático de `next_due_date` e botão "Fiz hoje ✓". |
 | `health_body_goals` | Metas corporais e de treinos por perfil adulto (`height_cm`, `goal_type`: `lose`/`gain`/`maintain`, `start_weight_kg`, `target_weight_kg`, `target_date`, `weekly_workout_goal`, `weekly_minutes_goal`, `notes`). |
 | `health_workouts` | Diário de Atividade Física por perfil (`workout_date`, `activity_type`, `duration_minutes`, `intensity`, `distance_km`, `calories_kcal`, `notes`) com totalizadores semanais e mensais. |
@@ -163,3 +167,40 @@ Todas as tabelas de dados do domínio familiar agora possuem isolamento estrito 
 * **`openfinance_credentials.client_secret`**: ampliada para `TEXT NOT NULL` para armazenar segredos criptografados em repouso com **AES-256-GCM** (`enc:v1:...`).
 * **Proteção Server-Side no Tablet (`X-Pin-Token`)**: `POST /api/auth/verify-pin` emite um JWT de curta duração (10 min) validado pelo middleware `requireSensitiveAccess` em todas as rotas financeiras, patrimoniais, Open Finance e Cofre quando a sessão é `role = 'tablet'`.
 * **Backup & Restore Isolados**: `/api/admin/backup`, `/api/admin/auto-backups` (`backups/<family_id>/`) e `/api/admin/restore` operam estritamente dentro do `req.familyId` do administrador autenticado, com whitelist real via `SHOW COLUMNS` contra SQL Injection.
+
+---
+
+## Fase A — Blindagem SaaS Multi-Tenant & Segurança (Migração `20261229151500`)
+
+* **`password_reset_tokens`**: armazena tokens de redefinição de senha com hash SHA-256 (`token_hash`), expiração de 30 minutos (`expires_at`) e controle de uso único (`used_at`), integrados às rotas `/api/auth/forgot-password` e `/api/auth/reset-password` (com `nodemailer` via `SMTP_*` configurável no `.env`).
+* **Isolamento de Uploads (`/uploads/:familyId/:filename`)**: arquivos enviados via `POST /api/uploads` passam a ser gravados em `public/uploads/<family_id>/` e servidos exclusivamente por rota autenticada que valida o JWT (via `Authorization` ou cookie `HttpOnly` `casaplan_session`) e garante que `familyId` da URL pertença à família do usuário.
+* **Hardening de Rede & Ambiente**: cabeçalhos HTTP de segurança com `helmet`, rate limit global nas rotas `/api`, `CORS_ORIGINS` estrito em produção e fail-fast na inicialização se `JWT_SECRET` ou `ENCRYPTION_SECRET` estiverem ausentes em `NODE_ENV=production`.
+* **Bot de WhatsApp**: rotas e aba do bot removidas temporariamente até futura arquitetura multi-tenant dedicada.
+
+---
+
+## Fase B — Identidade de Produto, Onboarding & Convite por Link (Migração `20261229153000`)
+
+* **`family_invites`**: convites por link único com token SHA-256 (`token_hash`), validade de 7 dias (`expires_at`), uso único (`accepted_at`) e envio opcional via SMTP, permitindo que o familiar crie a própria senha em `/login?invite=...`.
+* **`users.terms_accepted_at`**: registro da data/hora de aceite dos Termos de Uso (`/termos`) e Política de Privacidade LGPD (`/privacidade`) na criação da família ou aceite de convite.
+* **Landing Page & Privacidade na Tela Inicial**: `/` exibe a Landing Page institucional ([LandingPage.tsx](file:///c:/Users/muril/_ARQUIVOS/_projetos/casaplan-gestor-familiar/src/pages/LandingPage.tsx)) para visitantes não autenticados; `/api/auth/status` não expõe mais o nome de famílias cadastradas antes do login.
+
+---
+
+## Fase C — Planos, Limites, MercadoPago & Super-Admin (Migração `20261229160000`)
+
+* **`families` (extensão de assinatura)**: `plan_code` (`free`/`casa`/`casa_pro`), `subscription_status` (`trialing`/`active`/`past_due`/`canceled`/`lifetime`), `trial_ends_at`, `current_period_end`, `storage_limit_mb`, `mp_preapproval_id`, `mp_payer_email`. Famílias novas iniciam com **14 dias de teste grátis** no `casa_pro`; `fam-default` é marcada como `lifetime`.
+* **`subscription_events`**: trilha de auditoria para webhooks do Mercado Pago e ajustes manuais do Super-Admin.
+* **Feature Gating no Backend**: validação de `maxAdults`, `allowTablet`, `allowOpenFinance` e cota de armazenamento em `/api/uploads` por `family_id`.
+* **Mercado Pago & Super-Admin**: `/api/billing/status`, `/api/billing/mercadopago/checkout`, `/api/billing/mercadopago/webhook` e `/api/super-admin/families` (protegido por `SUPER_ADMIN_EMAILS`).
+
+---
+
+## Fase D — Observabilidade, Resiliência & Testes SaaS
+
+* **Health Check com Banco (`GET /api/health`)**: verifica conectividade real com o MySQL (`SELECT 1`), retorna `uptime_seconds` e responde `503` se o banco estiver indisponível.
+* **Resiliência Global**: `ErrorBoundary` global no frontend ([ErrorBoundary.tsx](file:///c:/Users/muril/_ARQUIVOS/_projetos/casaplan-gestor-familiar/src/components/ErrorBoundary.tsx)) para recuperação limpa de erros de chunk/renderização e middleware global de erros `/api` + listeners de processo no [server.js](file:///c:/Users/muril/_ARQUIVOS/_projetos/casaplan-gestor-familiar/server.js).
+* **Testes Automatizados**: suíte [saas-plans.test.ts](file:///c:/Users/muril/_ARQUIVOS/_projetos/casaplan-gestor-familiar/src/lib/saas-plans.test.ts) cobrindo sanitização de `family_id`, expiração de trial, planos vitalícios/ativos e downgrade automático.
+* **Separação Rotina Diária × Hábitos (Migração `20261229163000`)**: `member_routines` passa a contar com `kind` (`'routine' | 'habit'`) e `weekly_goal` (`1..7`), separando cronogramas por horário de hábitos com meta semanal e streak. Além disso, `/api/health/dashboard-pulse` só sinaliza `activeFever` quando a medição mais recente das últimas 24h tem `temperature >= 37.8°C`.
+* **Web Push Nativo PWA (`push_subscriptions`, Migração `20261229170000`)**: armazena assinaturas Web Push por aparelho/usuário (`endpoint`, `p256dh`, `auth`) com disparo automático de lembretes de medicação e suporte a `/push-sw.js` no PWA.
+* **Auto-exclusão LGPD (`POST /api/auth/delete-account`)**: permite ao usuário excluir a própria conta ou ao Administrador encerrar toda a família (incluindo arquivos em `public/uploads/<family_id>/`) mediante confirmação de senha.

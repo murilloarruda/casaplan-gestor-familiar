@@ -1157,7 +1157,7 @@ export default function FinancePage({
                 {/* 3. PRÓXIMOS VENCIMENTOS (ou A RECEBER em Proventos) */}
                 {upcomingBills.length > 0 && (
                   <Card className="overflow-hidden">
-                    <div className="px-4 py-2.5 bg-muted/40 border-b flex items-center justify-between gap-2">
+                    <div className="px-4 py-2.5 bg-slate-100/90 dark:bg-slate-800/70 border-b border-slate-300/70 dark:border-slate-700/70 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                         <span className="text-xs font-extrabold uppercase tracking-wider text-foreground">
@@ -1287,8 +1287,8 @@ export default function FinancePage({
                               className={cn(
                                 'w-full text-left p-2.5 rounded-xl border transition-all cursor-pointer space-y-1.5',
                                 isSelected
-                                  ? 'border-teal-500 bg-teal-500/8 ring-1 ring-teal-500/40'
-                                  : 'border-border/60 hover:border-border hover:bg-muted/30'
+                                  ? 'border-teal-500 bg-teal-500/12 ring-1 ring-teal-500/40'
+                                  : 'bg-slate-100/75 dark:bg-slate-800/50 border-slate-300/75 dark:border-slate-700/75 hover:border-teal-500/40 hover:bg-slate-100 dark:hover:bg-slate-800'
                               )}
                             >
                               <div className="flex items-center justify-between gap-2 text-xs">
@@ -1303,7 +1303,7 @@ export default function FinancePage({
                                   {formatCurrency(cat.total)}
                                 </span>
                               </div>
-                              <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                              <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-950/70 overflow-hidden">
                                 <div
                                   className="h-full rounded-full transition-all duration-300"
                                   style={{ width: `${barWidth}%`, backgroundColor: barColor }}

@@ -12,7 +12,7 @@ const TabsList = React.forwardRef<
   <TabsPrimitive.List
     ref={ref}
     className={cn(
-      "inline-flex h-11 items-center justify-start sm:justify-center rounded-2xl bg-card/95 dark:bg-slate-900/90 border border-slate-200/95 dark:border-slate-800 border-b-[2px] border-b-slate-300/80 dark:border-b-slate-950 p-1 text-muted-foreground shadow-xs",
+      "inline-flex h-11 items-center justify-start sm:justify-center rounded-2xl bg-[#dbe3ee] dark:bg-slate-900 border border-slate-400/55 dark:border-slate-700/85 p-1 text-muted-foreground shadow-[inset_0_1px_3px_rgba(15,23,42,0.12),0_1px_0_rgba(255,255,255,0.65)] dark:shadow-[inset_0_2px_4px_rgba(0,0,0,0.5)]",
       className,
     )}
     {...props}
@@ -27,7 +27,7 @@ const TabsTrigger = React.forwardRef<
   <TabsPrimitive.Trigger
     ref={ref}
     className={cn(
-      "inline-flex items-center justify-center whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs sm:text-sm font-bold ring-offset-background transition-all hover:text-teal-700 dark:hover:text-teal-300 hover:bg-muted/70 data-[state=active]:bg-teal-600 data-[state=active]:text-white [&[data-state=active]_svg]:!text-white data-[state=active]:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 cursor-pointer shrink-0",
+      "inline-flex items-center justify-center whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs sm:text-sm font-bold ring-offset-background transition-all hover:text-teal-800 dark:hover:text-teal-300 hover:bg-white/60 dark:hover:bg-slate-800/70 data-[state=active]:bg-teal-600 data-[state=active]:text-white [&[data-state=active]_svg]:!text-white data-[state=active]:shadow-[0_2px_8px_rgba(13,148,136,0.35),inset_0_1px_0_rgba(255,255,255,0.28)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 cursor-pointer shrink-0",
       className,
     )}
     {...props}
