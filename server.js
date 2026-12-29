@@ -12,8 +12,11 @@ import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import nodemailer from 'nodemailer';
-import webpush from 'web-push';
+import { createRequire } from 'module';
 import { runMigrations } from './scripts/migrate.js';
+
+const require = createRequire(import.meta.url);
+const webpush = require('web-push');
 
 dotenv.config();
 
@@ -21,6 +24,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+// Confia no proxy reverso (Nginx) para rate-limit e cookies Secure em produção
+app.set('trust proxy', 1);
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const PORT = parseInt(process.env.PORT || '8086', 10);
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:8085';
