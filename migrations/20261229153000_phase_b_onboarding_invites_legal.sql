@@ -1,6 +1,6 @@
 -- Fase B (Produto SaaS): Termos LGPD e Convites por Link Único
 ALTER TABLE users
-  ADD COLUMN IF NOT EXISTS terms_accepted_at DATETIME NULL;
+  ADD COLUMN terms_accepted_at DATETIME NULL;
 
 CREATE TABLE IF NOT EXISTS family_invites (
   id CHAR(36) NOT NULL PRIMARY KEY,

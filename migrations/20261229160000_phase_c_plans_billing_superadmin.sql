@@ -1,12 +1,12 @@
 -- Fase C (Monetização SaaS): Planos, Trial, Limites, MercadoPago e Super-Admin
 ALTER TABLE families
-  ADD COLUMN IF NOT EXISTS plan_code ENUM('free', 'casa', 'casa_pro') NOT NULL DEFAULT 'casa_pro',
-  ADD COLUMN IF NOT EXISTS subscription_status ENUM('trialing', 'active', 'past_due', 'canceled', 'lifetime') NOT NULL DEFAULT 'trialing',
-  ADD COLUMN IF NOT EXISTS trial_ends_at DATETIME NULL,
-  ADD COLUMN IF NOT EXISTS current_period_end DATETIME NULL,
-  ADD COLUMN IF NOT EXISTS storage_limit_mb INT NOT NULL DEFAULT 2048,
-  ADD COLUMN IF NOT EXISTS mp_preapproval_id VARCHAR(120) NULL,
-  ADD COLUMN IF NOT EXISTS mp_payer_email VARCHAR(160) NULL;
+  ADD COLUMN plan_code ENUM('free', 'casa', 'casa_pro') NOT NULL DEFAULT 'casa_pro',
+  ADD COLUMN subscription_status ENUM('trialing', 'active', 'past_due', 'canceled', 'lifetime') NOT NULL DEFAULT 'trialing',
+  ADD COLUMN trial_ends_at DATETIME NULL,
+  ADD COLUMN current_period_end DATETIME NULL,
+  ADD COLUMN storage_limit_mb INT NOT NULL DEFAULT 2048,
+  ADD COLUMN mp_preapproval_id VARCHAR(120) NULL,
+  ADD COLUMN mp_payer_email VARCHAR(160) NULL;
 
 -- Garante que a família principal do proprietário tenha plano vitalício sem expiração
 UPDATE families
