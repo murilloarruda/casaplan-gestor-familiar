@@ -144,11 +144,12 @@ function getDoseOptions(entry: VaccineCatalogEntry, dose: VaccineCatalogDose): V
       base,
       {
         key: `pneumo_priv:${dose.label}`,
-        label: `Pneumocócica 13/15/20-valente (${dose.label} — Privada)`,
+        label: `Pneumocócica VPC15 / VPC20 (${dose.label} — Privada)`,
         network: 'private',
-        vaccineName: 'Pneumocócica 13/15/20-valente (VPC13/15/20)',
+        vaccineName: 'Pneumocócica 15 ou 20-valente (VPC15 / VPC20)',
         doseLabel: dose.label,
-        scheduleCode: dose.scheduleCode,
+        scheduleCode: null,
+        coverageSummary: 'Esquema da rede privada (VPC15/20); já cobre a Pneumo 10 (VPC10) do SUS.',
       },
     ];
   }
@@ -194,6 +195,30 @@ function getDoseOptions(entry: VaccineCatalogEntry, dose: VaccineCatalogDose): V
         vaccineName: 'Rotavírus Pentavalente (RV5)',
         doseLabel: dose.label,
         scheduleCode: dose.scheduleCode,
+      },
+    ];
+  }
+
+  if (entry.id === 'hepa_sus') {
+    return [
+      base,
+      {
+        key: 'hepa_priv_d1',
+        label: 'Hepatite A (1ª dose — Privada 2 doses)',
+        network: 'private',
+        vaccineName: 'Hepatite A (Inativada — Esquema 2 Doses)',
+        doseLabel: '1ª dose',
+        scheduleCode: null,
+        coverageSummary: 'Esquema de 2 doses da rede privada; já cobre a dose do SUS.',
+      },
+      {
+        key: 'hab_d1',
+        label: 'Hepatite A + B Combinada (Twinrix — Privada)',
+        network: 'private',
+        vaccineName: 'Hepatite A + B Combinada (Twinrix)',
+        doseLabel: '1ª dose',
+        scheduleCode: null,
+        coverageSummary: 'Protege contra Hepatite A e Hepatite B na mesma aplicação.',
       },
     ];
   }

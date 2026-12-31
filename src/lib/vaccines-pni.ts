@@ -257,7 +257,7 @@ export const VACCINE_CATALOG: VaccineCatalogEntry[] = [
     shortName: 'Pneumo 10',
     network: 'sus',
     schemeBadge: 'SUS (PNI)',
-    schemeSummary: 'SUS: 2 doses (2 e 4 meses) + reforço aos 12 meses.',
+    schemeSummary: 'SUS: 2 doses (2 e 4 meses) + reforço aos 12 meses (transição gradual para VPC20 conforme município; VPC13 nos CRIEs).',
     diseasesPrevented: 'Pneumonias, meningites, otites e sinusites por pneumococos (10 sorotipos)',
     route: 'Intramuscular',
     defaultSite: 'Coxa esquerda (vasto lateral)',
@@ -476,6 +476,23 @@ export const VACCINE_CATALOG: VaccineCatalogEntry[] = [
       { id: 'hepa_priv_d2', label: '2ª dose', milestoneHint: '18 meses', scheduleCode: null, targetMonths: 18 },
     ],
   },
+  {
+    id: 'hepa_hepb_priv',
+    name: 'Hepatite A + B Combinada (Twinrix)',
+    shortName: 'Hepatite A+B',
+    network: 'private',
+    schemeBadge: 'Rede Privada (SBIm)',
+    schemeSummary: 'Privada: vacina combinada contra Hepatites A e B em 2 ou 3 doses conforme idade.',
+    diseasesPrevented: 'Infecções pelos vírus das Hepatites A e B',
+    route: 'Intramuscular',
+    defaultSite: 'Braço ou coxa',
+    accent: '#0f766e',
+    doses: [
+      { id: 'hab_d1', label: '1ª dose', milestoneHint: '12 meses+', scheduleCode: null, satisfiesPniCodes: ['hepa_du'], nextDoseLabel: '2ª dose (A+B)', nextIntervalDays: 30, nextNote: '2ª dose prevista para +30 dias (ou +6 meses no esquema de 2 doses).' },
+      { id: 'hab_d2', label: '2ª dose', milestoneHint: '1 a 6 meses após D1', scheduleCode: null },
+      { id: 'hab_d3', label: '3ª dose', milestoneHint: '6 meses após D1 (se 3d)', scheduleCode: null },
+    ],
+  },
 
   // ---------- COVID-19 & INFLUENZA ----------
   {
@@ -598,6 +615,37 @@ export const VACCINE_CATALOG: VaccineCatalogEntry[] = [
       { id: 'vsr_du', label: 'Dose única sazonal', milestoneHint: '0 a 12 meses', scheduleCode: null, targetMonths: 0 },
     ],
   },
+  {
+    id: 'vsr_adulto_priv',
+    name: 'VSR Adulto / Gestante (Abrysvo / Arexvy)',
+    shortName: 'VSR (Gestante/60+)',
+    network: 'private',
+    schemeBadge: 'Rede Privada (SBIm)',
+    schemeSummary: 'Privada: dose única para gestantes (proteção do recém-nascido) e idosos 60+.',
+    diseasesPrevented: 'Bronquiolite e infecções respiratórias graves por VSR em bebês (via gestante) e idosos 60+',
+    route: 'Intramuscular',
+    defaultSite: 'Braço direito (deltoide)',
+    accent: '#0284c7',
+    doses: [
+      { id: 'vsr_ad_du', label: 'Dose única', milestoneHint: 'Gestante / 60+ anos', scheduleCode: null },
+    ],
+  },
+  {
+    id: 'herpes_zoster_priv',
+    name: 'Herpes Zóster Recombinante (Shingrix)',
+    shortName: 'Herpes Zóster',
+    network: 'private',
+    schemeBadge: 'Exclusiva Rede Privada',
+    schemeSummary: 'Privada (SBIm): 2 doses (0 e 2 meses) para adultos 50+ anos ou imunossuprimidos 18+.',
+    diseasesPrevented: 'Herpes Zóster (cobreiro) e neuralgia pós-herpética',
+    route: 'Intramuscular',
+    defaultSite: 'Braço direito (deltoide)',
+    accent: '#b45309',
+    doses: [
+      { id: 'hz_d1', label: '1ª dose', milestoneHint: '50+ anos / 18+ imunossuprimidos', scheduleCode: null, nextDoseLabel: '2ª dose (Shingrix)', nextIntervalDays: 60, nextNote: '2ª dose recomendada 2 meses (60 dias) após a 1ª dose.' },
+      { id: 'hz_d2', label: '2ª dose', milestoneHint: '2 meses após D1', scheduleCode: null },
+    ],
+  },
 ];
 
 // ==============================================================================
@@ -710,7 +758,7 @@ export const PNI_CHILD_SCHEDULE: PniScheduleItem[] = [
     diseasesPrevented: 'Pneumonias, meningites, otites e sinusites por pneumococos',
     route: 'Intramuscular',
     defaultSite: 'Coxa esquerda (vasto lateral)',
-    clinicalNote: 'SUS: VPC10 (2, 4 e 12m). Privada: VPC15 ou VPC20 em esquema 3+1 (2, 4, 6 e 12–15m).',
+    clinicalNote: 'SUS: VPC10 (2, 4 e 12m; transição gradual para VPC20 conforme estoque municipal e VPC13 nos CRIEs). Privada: VPC15 ou VPC20 em esquema 3+1 (2, 4, 6 e 12–15m).',
     accent: '#0891b2',
   },
   {
