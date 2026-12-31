@@ -30,6 +30,19 @@ const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const PORT = parseInt(process.env.PORT || '8086', 10);
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:8085';
 
+function getPublicBaseUrl(req) {
+  const configured = (process.env.FRONTEND_URL || '').trim().replace(/\/$/, '');
+  const isPlaceholder = !configured || configured.includes('seudominio.com.br') || configured.includes('localhost');
+  if (!isPlaceholder) return configured;
+
+  const host = req?.headers?.['x-forwarded-host'] || req?.get?.('host');
+  if (host && !String(host).includes('localhost') && !String(host).includes('127.0.0.1')) {
+    const proto = req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http');
+    return `${String(proto).split(',')[0].trim()}://${String(host).split(',')[0].trim()}`;
+  }
+  return configured || 'http://localhost:8085';
+}
+
 if (IS_PRODUCTION && (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 24)) {
   console.error('❌ ERRO FATAL DE SEGURANÇA: Defina JWT_SECRET (mínimo 24 caracteres) no .env de produção.');
   process.exit(1);
@@ -895,7 +908,7 @@ app.post('/api/auth/forgot-password', authLimiter, async (req, res) => {
       [uuid(), user.id, user.family_id || 'fam-default', tokenHash, expiresAt]
     );
 
-    const resetUrl = `${FRONTEND_URL.replace(/\/$/, '')}/login?reset=${rawToken}`;
+    const resetUrl = `${getPublicBaseUrl(req)}/login?reset=${rawToken}`;
     const transporter = createMailTransporter();
     if (transporter) {
       const from = process.env.SMTP_FROM || process.env.SMTP_USER || 'no-reply@casaplan.local';
@@ -999,7 +1012,7 @@ app.post('/api/invites', authenticate, requireAdmin, async (req, res) => {
       [id, req.familyId, tokenHash, String(name).trim(), cleanEmail, cleanRole, (relationship || 'Familiar').trim(), req.userId, expiresAt]
     );
 
-    const inviteUrl = `${FRONTEND_URL.replace(/\/$/, '')}/login?invite=${rawToken}`;
+    const inviteUrl = `${getPublicBaseUrl(req)}/login?invite=${rawToken}`;
 
     if (cleanEmail) {
       const transporter = createMailTransporter();
@@ -1298,6 +1311,33 @@ app.delete('/api/members/:id', authenticate, requireAdmin, async (req, res) => {
     }
     await pool.query(`DELETE FROM users WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Gerar link de acesso/redefinição de senha para um membro já cadastrado (Admin)
+app.post('/api/members/:id/access-link', authenticate, requireAdmin, async (req, res) => {
+  try {
+    const [[member]] = await pool.query(
+      `SELECT id, name, email, role FROM users WHERE id = ? AND family_id = ? AND is_active = 1 LIMIT 1`,
+      [req.params.id, req.familyId]
+    );
+    if (!member) {
+      return res.status(404).json({ error: 'Membro não encontrado nesta família.' });
+    }
+    const rawToken = crypto.randomBytes(24).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+
+    await pool.query(`DELETE FROM password_reset_tokens WHERE user_id = ? AND used_at IS NULL`, [member.id]);
+    await pool.query(
+      `INSERT INTO password_reset_tokens (id, user_id, family_id, token_hash, expires_at) VALUES (?, ?, ?, ?, ?)`,
+      [uuid(), member.id, req.familyId, tokenHash, expiresAt]
+    );
+
+    const accessUrl = `${getPublicBaseUrl(req)}/login?reset=${rawToken}`;
+    res.status(201).json({ accessUrl, expires_at: expiresAt });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -6349,8 +6389,7 @@ app.post('/api/vaccines/doses/batch', authenticate, async (req, res) => {
     } = req.body;
 
     if (!profile_id) return res.status(400).json({ error: 'Selecione o perfil.' });
-    const cleanApplied = normDateOnly(applied_date);
-    if (!cleanApplied) return res.status(400).json({ error: 'Informe a data da visita.' });
+    const cleanApplied = applied_date ? normDateOnly(applied_date) : null;
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ error: 'Selecione ao menos uma vacina para registrar.' });
     }
@@ -6367,6 +6406,9 @@ app.post('/api/vaccines/doses/batch', authenticate, async (req, res) => {
     let saved = 0;
     for (const item of items) {
       if (!item?.vaccine_name?.trim() || !item?.dose_label?.trim()) continue;
+      const itemApplied = normDateOnly(item.applied_date) || cleanApplied;
+      if (!itemApplied) continue;
+      const itemNetwork = item.network_type === 'private' ? 'private' : item.network_type === 'sus' ? 'sus' : cleanNetwork;
       const cleanCode = item.schedule_code?.trim() || null;
 
       if (cleanCode) {
@@ -6383,10 +6425,10 @@ app.post('/api/vaccines/doses/batch', authenticate, async (req, res) => {
             [
               item.vaccine_name.trim(),
               item.dose_label.trim(),
-              cleanApplied,
+              itemApplied,
               item.lot_number?.trim() || null,
               item.manufacturer?.trim() || null,
-              cleanNetwork,
+              itemNetwork,
               location_name?.trim() || null,
               professional_name?.trim() || null,
               item.application_site?.trim() || null,
@@ -6411,10 +6453,10 @@ app.post('/api/vaccines/doses/batch', authenticate, async (req, res) => {
           cleanCode,
           item.vaccine_name.trim(),
           item.dose_label.trim(),
-          cleanApplied,
+          itemApplied,
           item.lot_number?.trim() || null,
           item.manufacturer?.trim() || null,
-          cleanNetwork,
+          itemNetwork,
           location_name?.trim() || null,
           professional_name?.trim() || null,
           item.application_site?.trim() || null,
@@ -10121,7 +10163,7 @@ app.post('/api/billing/mercadopago/checkout', authenticate, requireAdmin, async 
           transaction_amount: plan.priceBrl,
           currency_id: 'BRL',
         },
-        back_url: `${FRONTEND_URL.replace(/\/$/, '')}/configuracoes?tab=plano&billing=return`,
+        back_url: `${getPublicBaseUrl(req)}/configuracoes?tab=plano&billing=return`,
         status: 'pending',
       }),
     });

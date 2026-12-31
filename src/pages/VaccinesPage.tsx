@@ -37,6 +37,7 @@ import { formatDateBR, getInitials, buildGoogleCalendarUrl } from '@/lib/format'
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
+import { VaccineBatchModal } from '@/components/health/VaccineBatchModal';
 import { useConfirm } from '@/components/ConfirmDialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -281,6 +282,7 @@ export default function VaccinesPage({
 
   // Modal Registrar / Editar Vacina
   const [doseOpen, setDoseOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
   const [doseForm, setDoseForm] = useState<DoseFormState>(EMPTY_DOSE_FORM);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
@@ -993,14 +995,25 @@ export default function VaccinesPage({
                 <span className="hidden sm:inline">Nova Criança</span>
               </Button>
               {activeProfile && (
-                <Button
-                  size="sm"
-                  onClick={openRegisterNewVaccine}
-                  className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5 text-xs font-bold h-8 shadow-xs"
-                >
-                  <Syringe className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Registrar Vacina</span>
-                </Button>
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setBatchOpen(true)}
+                    className="gap-1.5 text-xs font-bold h-8 border-teal-600/40 text-teal-700 dark:text-teal-300"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Preencher em Lote</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={openRegisterNewVaccine}
+                    className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5 text-xs font-bold h-8 shadow-xs"
+                  >
+                    <Syringe className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Registrar Vacina</span>
+                  </Button>
+                </>
               )}
             </div>
           }
@@ -1372,6 +1385,14 @@ export default function VaccinesPage({
                     <Button
                       size="sm"
                       variant="outline"
+                      onClick={() => setBatchOpen(true)}
+                      className="h-8 font-bold gap-1.5 text-xs border-teal-600/40 text-teal-700 dark:text-teal-300"
+                    >
+                      <Layers className="w-3.5 h-3.5" /> Preencher em Lote
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
                       onClick={copyWhatsAppSummary}
                       className="h-8 font-bold gap-1.5 text-xs"
                       title="Copiar resumo para WhatsApp ou pediatra"
@@ -1458,6 +1479,14 @@ export default function VaccinesPage({
                           className="bg-white text-teal-900 hover:bg-teal-50 font-extrabold gap-1.5 shadow-sm"
                         >
                           <Syringe className="w-4 h-4" /> Registrar Vacina
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => setBatchOpen(true)}
+                          className="bg-white/15 hover:bg-white/25 text-white border border-white/25 font-bold gap-1.5"
+                        >
+                          <Layers className="w-3.5 h-3.5" /> Preencher em Lote
                         </Button>
                         <Button
                           size="sm"
@@ -3295,6 +3324,19 @@ export default function VaccinesPage({
           )}
         </DialogContent>
       </Dialog>
+
+      {activeProfile && (
+        <VaccineBatchModal
+          open={batchOpen}
+          onOpenChange={setBatchOpen}
+          profile={activeProfile}
+          existingDoses={doses}
+          onSaved={() => {
+            queryClient.invalidateQueries({ queryKey: ['vaccine-doses'] });
+            queryClient.invalidateQueries({ queryKey: ['vaccine-profiles'] });
+          }}
+        />
+      )}
     </div>
   );
 }

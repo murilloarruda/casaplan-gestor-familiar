@@ -31,6 +31,8 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [inviteForm, setInviteForm] = useState({ name: '', email: '', relationship: 'Cônjuge / Familiar', role: 'member' as 'member' | 'admin' });
   const [generatedInviteUrl, setGeneratedInviteUrl] = useState('');
+  const [createMode, setCreateMode] = useState<'invite' | 'password'>('invite');
+  const [memberLinkUrl, setMemberLinkUrl] = useState('');
 
   const [form, setForm] = useState({
     name: '',
@@ -112,17 +114,40 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
           ...(form.password ? { password: form.password } : {}),
         });
       }
+      if (createMode === 'invite' && form.role !== 'tablet') {
+        return api.post<{ id: string; inviteUrl: string }>('/api/invites', {
+          name: form.name,
+          email: form.email || undefined,
+          role: form.role === 'admin' ? 'admin' : 'member',
+          relationship: form.relationship,
+        });
+      }
       return api.post('/api/members', {
         ...form,
         monthly_income: Number(form.monthly_income || 0),
       });
     },
-    onSuccess: () => {
+    onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ['members'] });
+      queryClient.invalidateQueries({ queryKey: ['family-invites'] });
+      if (!editing && createMode === 'invite' && res?.inviteUrl) {
+        setMemberLinkUrl(res.inviteUrl);
+        toast.success('Convite gerado! Copie o link abaixo e envie para a pessoa.');
+        return;
+      }
       toast.success(editing ? 'Membro atualizado!' : 'Membro adicionado à família!');
       setOpen(false);
     },
     onError: (err: any) => toast.error(err.message),
+  });
+
+  const accessLinkMutation = useMutation({
+    mutationFn: (memberId: string) => api.post<{ accessUrl: string }>(`/api/members/${memberId}/access-link`, {}),
+    onSuccess: (res) => {
+      setMemberLinkUrl(res.accessUrl);
+      toast.success('Link de acesso / nova senha gerado!');
+    },
+    onError: (err: any) => toast.error(err.message || 'Erro ao gerar link de acesso.'),
   });
 
   const deleteMutation = useMutation({
@@ -136,6 +161,8 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
 
   const openNew = () => {
     setEditing(null);
+    setCreateMode('invite');
+    setMemberLinkUrl('');
     setForm({
       name: '',
       email: '',
@@ -150,6 +177,7 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
 
   const openEdit = (m: Member) => {
     setEditing(m);
+    setMemberLinkUrl('');
     setForm({
       name: m.name,
       email: m.email,
@@ -386,25 +414,65 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
               </div>
             </div>
 
+            {!editing && form.role !== 'tablet' && (
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-muted/60 border text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateMode('invite');
+                    setMemberLinkUrl('');
+                  }}
+                  className={`py-1.5 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    createMode === 'invite' ? 'bg-teal-600 text-white shadow-xs' : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <Link2 className="w-3.5 h-3.5" /> Convite por Link
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateMode('password');
+                    setMemberLinkUrl('');
+                  }}
+                  className={`py-1.5 px-2 rounded-lg font-bold transition-all cursor-pointer ${
+                    createMode === 'password' ? 'bg-teal-600 text-white shadow-xs' : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  Definir Senha Agora
+                </button>
+              </div>
+            )}
+
             {!editing && (
               <div className="space-y-1.5">
-                <Label>E-mail de Acesso</Label>
-                <Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required />
+                <Label>
+                  {createMode === 'invite' && form.role !== 'tablet'
+                    ? 'E-mail (opcional — envia automático se SMTP ativo)'
+                    : 'E-mail de Acesso'}
+                </Label>
+                <Input
+                  type="email"
+                  value={form.email}
+                  onChange={(e) => setForm({ ...form, email: e.target.value })}
+                  required={createMode === 'password' || form.role === 'tablet'}
+                />
               </div>
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label>{editing ? 'Nova Senha (opcional)' : 'Senha Inicial (mín. 6)'}</Label>
-                <Input
-                  type="password"
-                  value={form.password}
-                  onChange={(e) => setForm({ ...form, password: e.target.value })}
-                  required={!editing}
-                  minLength={6}
-                />
-              </div>
-              <div className="space-y-1.5">
+              {(editing || createMode === 'password' || form.role === 'tablet') && (
+                <div className="space-y-1.5">
+                  <Label>{editing ? 'Nova Senha (opcional)' : 'Senha Inicial (mín. 6)'}</Label>
+                  <Input
+                    type="password"
+                    value={form.password}
+                    onChange={(e) => setForm({ ...form, password: e.target.value })}
+                    required={!editing && (createMode === 'password' || form.role === 'tablet')}
+                    minLength={6}
+                  />
+                </div>
+              )}
+              <div className={`space-y-1.5 ${!editing && createMode === 'invite' && form.role !== 'tablet' ? 'sm:col-span-2' : ''}`}>
                 <Label>Permissão</Label>
                 <Select value={form.role} onValueChange={(v: any) => setForm({ ...form, role: v })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
@@ -448,11 +516,60 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
               </div>
             </div>
 
+            {editing && editing.role !== 'tablet' && (
+              <div className="p-3 rounded-xl border bg-muted/25 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold">Convite / Link de Acesso</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Gere um link para {editing.name} definir a própria senha e entrar.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={accessLinkMutation.isPending}
+                    onClick={() => accessLinkMutation.mutate(editing.id)}
+                    className="gap-1.5 shrink-0 text-xs font-bold"
+                  >
+                    <Link2 className="w-3.5 h-3.5" /> Gerar Link
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {memberLinkUrl && (
+              <div className="p-3 rounded-xl border border-teal-500/35 bg-teal-500/10 space-y-2">
+                <p className="text-xs font-bold text-teal-800 dark:text-teal-200">
+                  Link pronto para enviar no WhatsApp:
+                </p>
+                <div className="flex gap-2">
+                  <Input readOnly value={memberLinkUrl} className="text-xs font-mono h-8" />
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-8 shrink-0 gap-1"
+                    onClick={() => {
+                      navigator.clipboard.writeText(memberLinkUrl);
+                      toast.success('Link copiado!');
+                    }}
+                  >
+                    <Copy className="w-3.5 h-3.5" /> Copiar
+                  </Button>
+                </div>
+              </div>
+            )}
+
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setOpen(false)}>Cancelar</Button>
-              <Button type="submit" className="bg-teal-600 hover:bg-teal-700 text-white" disabled={saveMutation.isPending}>
-                Salvar
+              <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+                {memberLinkUrl && !editing ? 'Fechar' : 'Cancelar'}
               </Button>
+              {!(memberLinkUrl && !editing) && (
+                <Button type="submit" className="bg-teal-600 hover:bg-teal-700 text-white" disabled={saveMutation.isPending}>
+                  {!editing && createMode === 'invite' && form.role !== 'tablet' ? 'Gerar Link de Convite' : 'Salvar'}
+                </Button>
+              )}
             </DialogFooter>
           </form>
         </DialogContent>
