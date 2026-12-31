@@ -1,12 +1,18 @@
 import { useState, useMemo, useEffect } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { Plus, Trash2, CheckCircle2, AlertTriangle, Clock, Layers, Loader2, Sparkles } from 'lucide-react';
+import {
+  CheckCircle2,
+  AlertTriangle,
+  Clock,
+  Layers,
+  Loader2,
+  CalendarDays,
+  ChevronDown,
+  ChevronRight,
+} from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDateBR } from '@/lib/format';
 import {
-  VACCINE_CATALOG,
-  VaccineCatalogDose,
-  VaccineCatalogEntry,
   VaccineDoseRecord,
   VaccineProfile,
   findCatalogEntryByNameAndDose,
@@ -16,33 +22,361 @@ import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
-interface VaccineDoseOption {
-  key: string;
-  label: string;
-  network: 'sus' | 'private';
-  vaccineName: string;
-  doseLabel: string;
-  scheduleCode: string | null;
-  coverageSummary?: string;
-}
-
-interface DoseDraft {
-  taken: boolean;
-  applied_date: string;
+interface BatchDosePayload {
+  schedule_code: string | null;
+  vaccine_name: string;
+  dose_label: string;
   network_type: 'sus' | 'private';
-  option_key: string;
-  lot_number: string;
 }
 
-interface BatchBlock {
-  uid: string;
-  catalogId: string;
-  doses: Record<string, DoseDraft>;
+interface MilestoneSlot {
+  id: string;
+  title: string;
+  subtitle?: string;
+  checkCodes: string[]; // códigos PNI ou nome+dose para saber se já foi registrada
+  susDoses?: BatchDosePayload[];
+  privDoses?: BatchDosePayload[];
+  susLabel?: string;
+  privLabel?: string;
 }
+
+interface MilestoneGroup {
+  id: string;
+  title: string;
+  months: number;
+  slots: MilestoneSlot[];
+}
+
+const MILESTONE_GROUPS: MilestoneGroup[] = [
+  {
+    id: 'm0',
+    title: 'Ao Nascer',
+    months: 0,
+    slots: [
+      {
+        id: 'm0_bcg',
+        title: 'BCG',
+        subtitle: 'Dose única',
+        checkCodes: ['bcg_du'],
+        susLabel: 'SUS',
+        privLabel: 'Privada',
+        susDoses: [{ schedule_code: 'bcg_du', vaccine_name: 'BCG (Bacilo Calmette-Guérin)', dose_label: 'Dose única', network_type: 'sus' }],
+        privDoses: [{ schedule_code: 'bcg_du', vaccine_name: 'BCG (Bacilo Calmette-Guérin)', dose_label: 'Dose única', network_type: 'private' }],
+      },
+      {
+        id: 'm0_hepb',
+        title: 'Hepatite B',
+        subtitle: 'Dose ao nascer',
+        checkCodes: ['hepb_d0'],
+        susLabel: 'SUS',
+        privLabel: 'Privada',
+        susDoses: [{ schedule_code: 'hepb_d0', vaccine_name: 'Hepatite B (Recombinante)', dose_label: 'Dose ao nascer', network_type: 'sus' }],
+        privDoses: [{ schedule_code: 'hepb_d0', vaccine_name: 'Hepatite B (Recombinante)', dose_label: 'Dose ao nascer', network_type: 'private' }],
+      },
+    ],
+  },
+  {
+    id: 'm2',
+    title: '2 Meses',
+    months: 2,
+    slots: [
+      {
+        id: 'm2_combo',
+        title: 'Penta + VIP (SUS) ou Hexavalente (Privada)',
+        subtitle: 'Difteria, Tétano, Coqueluche, Hib, Hepatite B e Pólio',
+        checkCodes: ['penta_d1', 'vip_d1'],
+        susLabel: 'SUS (Penta + VIP)',
+        privLabel: 'Privada (Hexavalente)',
+        susDoses: [
+          { schedule_code: 'penta_d1', vaccine_name: 'Penta (DTP + Hib + Hepatite B)', dose_label: '1ª dose', network_type: 'sus' },
+          { schedule_code: 'vip_d1', vaccine_name: 'VIP (Poliomielite Inativada)', dose_label: '1ª dose', network_type: 'sus' },
+        ],
+        privDoses: [
+          { schedule_code: null, vaccine_name: 'Hexavalente Acelular (DTPa + VIP + Hib + HB)', dose_label: '1ª dose', network_type: 'private' },
+        ],
+      },
+      {
+        id: 'm2_pneumo',
+        title: 'Pneumocócica (1ª dose)',
+        checkCodes: ['pneumo10_d1'],
+        susLabel: 'SUS (VPC10)',
+        privLabel: 'Privada (VPC15/20)',
+        susDoses: [{ schedule_code: 'pneumo10_d1', vaccine_name: 'Pneumocócica 10-valente (VPC10)', dose_label: '1ª dose', network_type: 'sus' }],
+        privDoses: [{ schedule_code: null, vaccine_name: 'Pneumocócica 15 ou 20-valente (VPC15 / VPC20)', dose_label: '1ª dose', network_type: 'private' }],
+      },
+      {
+        id: 'm2_rota',
+        title: 'Rotavírus (1ª dose oral)',
+        checkCodes: ['rotavirus_d1'],
+        susLabel: 'SUS (Mono)',
+        privLabel: 'Privada (RV5)',
+        susDoses: [{ schedule_code: 'rotavirus_d1', vaccine_name: 'Rotavírus Humano Monovalente (VRH)', dose_label: '1ª dose', network_type: 'sus' }],
+        privDoses: [{ schedule_code: null, vaccine_name: 'Rotavírus Pentavalente (RV5)', dose_label: '1ª dose', network_type: 'private' }],
+      },
+    ],
+  },
+  {
+    id: 'm3',
+    title: '3 Meses',
+    months: 3,
+    slots: [
+      {
+        id: 'm3_meningo',
+        title: 'Meningocócica (1ª dose)',
+        checkCodes: ['meningo_d1'],
+        susLabel: 'SUS (Meningo C)',
+        privLabel: 'Privada (ACWY)',
+        susDoses: [{ schedule_code: 'meningo_d1', vaccine_name: 'Meningocócica C (Conjugada)', dose_label: '1ª dose', network_type: 'sus' }],
+        privDoses: [{ schedule_code: null, vaccine_name: 'Meningocócica ACWY (Conjugada)', dose_label: '1ª dose', network_type: 'private' }],
+      },
+      {
+        id: 'm3_menb',
+        title: 'Meningocócica B (1ª dose)',
+        subtitle: 'Exclusiva rede privada',
+        checkCodes: ['menb_d1'],
+        privLabel: 'Privada (Bexsero)',
+        privDoses: [{ schedule_code: null, vaccine_name: 'Meningocócica B (Bexsero)', dose_label: '1ª dose', network_type: 'private' }],
+      },
+    ],
+  },
+  {
+    id: 'm4',
+    title: '4 Meses',
+    months: 4,
+    slots: [
+      {
+        id: 'm4_combo',
+        title: 'Penta + VIP (SUS) ou Hexavalente (Privada)',
+        subtitle: '2ª dose do esquema básico',
+        checkCodes: ['penta_d2', 'vip_d2'],
+        susLabel: 'SUS (Penta + VIP)',
+        privLabel: 'Privada (Hexavalente)',
+        susDoses: [
+          { schedule_code: 'penta_d2', vaccine_name: 'Penta (DTP + Hib + Hepatite B)', dose_label: '2ª dose', network_type: 'sus' },
+          { schedule_code: 'vip_d2', vaccine_name: 'VIP (Poliomielite Inativada)', dose_label: '2ª dose', network_type: 'sus' },
+        ],
+        privDoses: [
+          { schedule_code: null, vaccine_name: 'Hexavalente Acelular (DTPa + VIP + Hib + HB)', dose_label: '2ª dose', network_type: 'private' },
+        ],
+      },
+      {
+        id: 'm4_pneumo',
+        title: 'Pneumocócica (2ª dose)',
+        checkCodes: ['pneumo10_d2'],
+        susLabel: 'SUS (VPC10)',
+        privLabel: 'Privada (VPC15/20)',
+        susDoses: [{ schedule_code: 'pneumo10_d2', vaccine_name: 'Pneumocócica 10-valente (VPC10)', dose_label: '2ª dose', network_type: 'sus' }],
+        privDoses: [{ schedule_code: null, vaccine_name: 'Pneumocócica 15 ou 20-valente (VPC15 / VPC20)', dose_label: '2ª dose', network_type: 'private' }],
+      },
+      {
+        id: 'm4_rota',
+        title: 'Rotavírus (2ª dose oral)',
+        checkCodes: ['rotavirus_d2'],
+        susLabel: 'SUS (Mono)',
+        privLabel: 'Privada (RV5)',
+        susDoses: [{ schedule_code: 'rotavirus_d2', vaccine_name: 'Rotavírus Humano Monovalente (VRH)', dose_label: '2ª dose', network_type: 'sus' }],
+        privDoses: [{ schedule_code: null, vaccine_name: 'Rotavírus Pentavalente (RV5)', dose_label: '2ª dose', network_type: 'private' }],
+      },
+    ],
+  },
+  {
+    id: 'm5',
+    title: '5 Meses',
+    months: 5,
+    slots: [
+      {
+        id: 'm5_meningo',
+        title: 'Meningocócica (2ª dose)',
+        checkCodes: ['meningo_d2'],
+        susLabel: 'SUS (Meningo C)',
+        privLabel: 'Privada (ACWY)',
+        susDoses: [{ schedule_code: 'meningo_d2', vaccine_name: 'Meningocócica C (Conjugada)', dose_label: '2ª dose', network_type: 'sus' }],
+        privDoses: [{ schedule_code: null, vaccine_name: 'Meningocócica ACWY (Conjugada)', dose_label: '2ª dose', network_type: 'private' }],
+      },
+      {
+        id: 'm5_menb',
+        title: 'Meningocócica B (2ª dose)',
+        subtitle: 'Exclusiva rede privada',
+        checkCodes: ['menb_d2'],
+        privLabel: 'Privada (Bexsero)',
+        privDoses: [{ schedule_code: null, vaccine_name: 'Meningocócica B (Bexsero)', dose_label: '2ª dose', network_type: 'private' }],
+      },
+    ],
+  },
+  {
+    id: 'm6',
+    title: '6 Meses',
+    months: 6,
+    slots: [
+      {
+        id: 'm6_combo',
+        title: 'Penta + VIP (SUS) ou Hexavalente (Privada)',
+        subtitle: '3ª dose (completa Hepatite B e esquema básico)',
+        checkCodes: ['penta_d3', 'vip_d3'],
+        susLabel: 'SUS (Penta + VIP)',
+        privLabel: 'Privada (Hexavalente)',
+        susDoses: [
+          { schedule_code: 'penta_d3', vaccine_name: 'Penta (DTP + Hib + Hepatite B)', dose_label: '3ª dose', network_type: 'sus' },
+          { schedule_code: 'vip_d3', vaccine_name: 'VIP (Poliomielite Inativada)', dose_label: '3ª dose', network_type: 'sus' },
+        ],
+        privDoses: [
+          { schedule_code: null, vaccine_name: 'Hexavalente Acelular (DTPa + VIP + Hib + HB)', dose_label: '3ª dose', network_type: 'private' },
+        ],
+      },
+      {
+        id: 'm6_pneumo3',
+        title: 'Pneumocócica (3ª dose)',
+        subtitle: 'Esquema 3+1 da rede privada',
+        checkCodes: ['ppriv_d3'],
+        privLabel: 'Privada (VPC15/20)',
+        privDoses: [{ schedule_code: null, vaccine_name: 'Pneumocócica 15 ou 20-valente (VPC15 / VPC20)', dose_label: '3ª dose', network_type: 'private' }],
+      },
+      {
+        id: 'm6_rota3',
+        title: 'Rotavírus (3ª dose oral)',
+        subtitle: 'Esquema RV5 da rede privada',
+        checkCodes: ['rv5_d3'],
+        privLabel: 'Privada (RV5)',
+        privDoses: [{ schedule_code: null, vaccine_name: 'Rotavírus Pentavalente (RV5)', dose_label: '3ª dose', network_type: 'private' }],
+      },
+      {
+        id: 'm6_flu1',
+        title: 'Gripe / Influenza (1ª dose)',
+        checkCodes: ['influenza_d1'],
+        susLabel: 'SUS (3V)',
+        privLabel: 'Privada (4V)',
+        susDoses: [{ schedule_code: 'influenza_d1', vaccine_name: 'Influenza Trivalente (Gripe — SUS)', dose_label: '1ª dose', network_type: 'sus' }],
+        privDoses: [{ schedule_code: null, vaccine_name: 'Influenza Tetravalente (Gripe 4V — Privada)', dose_label: '1ª dose', network_type: 'private' }],
+      },
+    ],
+  },
+  {
+    id: 'm9',
+    title: '9 Meses',
+    months: 9,
+    slots: [
+      {
+        id: 'm9_fa',
+        title: 'Febre Amarela (1ª dose)',
+        checkCodes: ['febre_amarela_d1'],
+        susLabel: 'SUS',
+        privLabel: 'Privada',
+        susDoses: [{ schedule_code: 'febre_amarela_d1', vaccine_name: 'Febre Amarela (Atenuada)', dose_label: '1ª dose', network_type: 'sus' }],
+        privDoses: [{ schedule_code: 'febre_amarela_d1', vaccine_name: 'Febre Amarela (Atenuada)', dose_label: '1ª dose', network_type: 'private' }],
+      },
+    ],
+  },
+  {
+    id: 'm12',
+    title: '12 Meses (1 Ano)',
+    months: 12,
+    slots: [
+      {
+        id: 'm12_scr',
+        title: 'Tríplice Viral — SCR (1ª dose)',
+        checkCodes: ['triplice_viral_d1'],
+        susLabel: 'SUS',
+        privLabel: 'Privada',
+        susDoses: [{ schedule_code: 'triplice_viral_d1', vaccine_name: 'Tríplice Viral (SCR)', dose_label: '1ª dose', network_type: 'sus' }],
+        privDoses: [{ schedule_code: 'triplice_viral_d1', vaccine_name: 'Tríplice Viral (SCR)', dose_label: '1ª dose', network_type: 'private' }],
+      },
+      {
+        id: 'm12_pneumo_ref',
+        title: 'Pneumocócica (Reforço)',
+        checkCodes: ['pneumo10_ref'],
+        susLabel: 'SUS (VPC10)',
+        privLabel: 'Privada (VPC15/20)',
+        susDoses: [{ schedule_code: 'pneumo10_ref', vaccine_name: 'Pneumocócica 10-valente (VPC10)', dose_label: 'Reforço', network_type: 'sus' }],
+        privDoses: [{ schedule_code: null, vaccine_name: 'Pneumocócica 15 ou 20-valente (VPC15 / VPC20)', dose_label: 'Reforço', network_type: 'private' }],
+      },
+      {
+        id: 'm12_meningo_ref',
+        title: 'Meningocócica (Reforço 12 meses)',
+        checkCodes: ['meningo_ref'],
+        susLabel: 'SUS (C / ACWY)',
+        privLabel: 'Privada (ACWY)',
+        susDoses: [{ schedule_code: 'meningo_ref', vaccine_name: 'Meningocócica C (Conjugada)', dose_label: 'Reforço', network_type: 'sus' }],
+        privDoses: [{ schedule_code: 'meningo_ref', vaccine_name: 'Meningocócica ACWY (Conjugada)', dose_label: 'Reforço (12 meses)', network_type: 'private' }],
+      },
+      {
+        id: 'm12_hepa',
+        title: 'Hepatite A (1ª dose / SUS)',
+        checkCodes: ['hepa_du'],
+        susLabel: 'SUS (Dose única)',
+        privLabel: 'Privada (1ª de 2)',
+        susDoses: [{ schedule_code: 'hepa_du', vaccine_name: 'Hepatite A (Inativada — SUS)', dose_label: 'Dose única', network_type: 'sus' }],
+        privDoses: [{ schedule_code: null, vaccine_name: 'Hepatite A (Inativada — Esquema 2 Doses)', dose_label: '1ª dose', network_type: 'private' }],
+      },
+    ],
+  },
+  {
+    id: 'm15',
+    title: '15 Meses',
+    months: 15,
+    slots: [
+      {
+        id: 'm15_tetra',
+        title: 'Tetra Viral — SCRV (Sarampo, Caxumba, Rubéola e Varicela)',
+        checkCodes: ['tetra_viral_du'],
+        susLabel: 'SUS',
+        privLabel: 'Privada',
+        susDoses: [{ schedule_code: 'tetra_viral_du', vaccine_name: 'Tetra Viral (SCRV)', dose_label: 'Dose única', network_type: 'sus' }],
+        privDoses: [{ schedule_code: 'tetra_viral_du', vaccine_name: 'Tetra Viral (SCRV)', dose_label: 'Dose única', network_type: 'private' }],
+      },
+      {
+        id: 'm15_dtp_vip',
+        title: 'DTP + VIP (SUS) ou DTPa-VIP (Privada)',
+        subtitle: '1º reforço aos 15 meses',
+        checkCodes: ['dtp_ref1', 'vip_ref'],
+        susLabel: 'SUS (DTP + VIP)',
+        privLabel: 'Privada (DTPa-VIP)',
+        susDoses: [
+          { schedule_code: 'dtp_ref1', vaccine_name: 'DTP (Tríplice Bacteriana)', dose_label: '1º reforço', network_type: 'sus' },
+          { schedule_code: 'vip_ref', vaccine_name: 'VIP (Poliomielite Inativada)', dose_label: 'Reforço (15 meses)', network_type: 'sus' },
+        ],
+        privDoses: [
+          { schedule_code: null, vaccine_name: 'DTPa-VIP / dTpa-VIP (Tríplice Acelular + Pólio)', dose_label: '1º reforço', network_type: 'private' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'm48',
+    title: '4 Anos',
+    months: 48,
+    slots: [
+      {
+        id: 'm48_dtp',
+        title: 'DTP (2º reforço)',
+        checkCodes: ['dtp_ref2'],
+        susLabel: 'SUS (DTP)',
+        privLabel: 'Privada (DTPa-VIP)',
+        susDoses: [{ schedule_code: 'dtp_ref2', vaccine_name: 'DTP (Tríplice Bacteriana)', dose_label: '2º reforço', network_type: 'sus' }],
+        privDoses: [{ schedule_code: null, vaccine_name: 'DTPa-VIP / dTpa-VIP (Tríplice Acelular + Pólio)', dose_label: '2º reforço', network_type: 'private' }],
+      },
+      {
+        id: 'm48_fa',
+        title: 'Febre Amarela (Reforço 4 anos)',
+        checkCodes: ['febre_amarela_ref'],
+        susLabel: 'SUS',
+        privLabel: 'Privada',
+        susDoses: [{ schedule_code: 'febre_amarela_ref', vaccine_name: 'Febre Amarela (Atenuada)', dose_label: 'Reforço (4 anos)', network_type: 'sus' }],
+        privDoses: [{ schedule_code: 'febre_amarela_ref', vaccine_name: 'Febre Amarela (Atenuada)', dose_label: 'Reforço (4 anos)', network_type: 'private' }],
+      },
+      {
+        id: 'm48_varicela',
+        title: 'Varicela (2ª dose)',
+        checkCodes: ['varicela_d2'],
+        susLabel: 'SUS',
+        privLabel: 'Privada',
+        susDoses: [{ schedule_code: 'varicela_d2', vaccine_name: 'Varicela (Catapora — Monovalente)', dose_label: '2ª dose', network_type: 'sus' }],
+        privDoses: [{ schedule_code: 'varicela_d2', vaccine_name: 'Varicela (Catapora — Monovalente)', dose_label: '2ª dose', network_type: 'private' }],
+      },
+    ],
+  },
+];
 
 function addMonthsISO(birthDateStr: string, months: number): string {
   const [y, m, d] = birthDateStr.slice(0, 10).split('-').map(Number);
@@ -56,194 +390,7 @@ function getTodayISO(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function getDoseOptions(entry: VaccineCatalogEntry, dose: VaccineCatalogDose): VaccineDoseOption[] {
-  const base: VaccineDoseOption = {
-    key: `self:${dose.id}`,
-    label: `${entry.shortName} — ${dose.label}`,
-    network: entry.network === 'private' ? 'private' : 'sus',
-    vaccineName: entry.name,
-    doseLabel: dose.label,
-    scheduleCode: dose.scheduleCode,
-  };
-
-  if (entry.id === 'hepb') {
-    if (dose.id === 'hepb_2') {
-      return [
-        {
-          key: 'hexa_d1',
-          label: 'Hexavalente Acelular (1ª dose — Privada)',
-          network: 'private',
-          vaccineName: 'Hexavalente Acelular (DTPa + VIP + Hib + HB)',
-          doseLabel: '1ª dose',
-          scheduleCode: null,
-          coverageSummary: 'Cobre automaticamente: Difteria, Tétano, Coqueluche, Poliomielite (VIP), Hib e Hepatite B.',
-        },
-        {
-          key: 'penta_d1',
-          label: 'Penta (1ª dose — SUS)',
-          network: 'sus',
-          vaccineName: 'Penta (DTP + Hib + Hepatite B)',
-          doseLabel: '1ª dose',
-          scheduleCode: 'penta_d1',
-          coverageSummary: 'Cobre automaticamente: Difteria, Tétano, Coqueluche, Hib e Hepatite B.',
-        },
-        base,
-      ];
-    }
-    if (dose.id === 'hepb_3') {
-      return [
-        {
-          key: 'hexa_d3',
-          label: 'Hexavalente Acelular (3ª dose — Privada)',
-          network: 'private',
-          vaccineName: 'Hexavalente Acelular (DTPa + VIP + Hib + HB)',
-          doseLabel: '3ª dose',
-          scheduleCode: null,
-          coverageSummary: 'Cobre automaticamente: Difteria, Tétano, Coqueluche, Poliomielite (VIP), Hib e Hepatite B.',
-        },
-        {
-          key: 'penta_d3',
-          label: 'Penta (3ª dose — SUS)',
-          network: 'sus',
-          vaccineName: 'Penta (DTP + Hib + Hepatite B)',
-          doseLabel: '3ª dose',
-          scheduleCode: 'penta_d3',
-          coverageSummary: 'Cobre automaticamente: Difteria, Tétano, Coqueluche, Hib e Hepatite B.',
-        },
-        base,
-      ];
-    }
-  }
-
-  if ((entry.id === 'penta_sus' || entry.id === 'vip_sus') && (dose.label === '1ª dose' || dose.label === '2ª dose' || dose.label === '3ª dose')) {
-    return [
-      base,
-      {
-        key: `hexa:${dose.label}`,
-        label: `Hexavalente Acelular (${dose.label} — Privada)`,
-        network: 'private',
-        vaccineName: 'Hexavalente Acelular (DTPa + VIP + Hib + HB)',
-        doseLabel: dose.label,
-        scheduleCode: null,
-        coverageSummary: 'Cobre automaticamente: Difteria, Tétano, Coqueluche, Poliomielite (VIP), Hib e Hepatite B.',
-      },
-      {
-        key: `pacel:${dose.label}`,
-        label: `Pentavalente Acelular (${dose.label} — Privada)`,
-        network: 'private',
-        vaccineName: 'Pentavalente Acelular (DTPa + VIP + Hib)',
-        doseLabel: dose.label,
-        scheduleCode: null,
-        coverageSummary: 'Cobre automaticamente: Difteria, Tétano, Coqueluche, Poliomielite (VIP) e Hib.',
-      },
-    ];
-  }
-
-  if (entry.id === 'pneumo10_sus') {
-    return [
-      base,
-      {
-        key: `pneumo_priv:${dose.label}`,
-        label: `Pneumocócica VPC15 / VPC20 (${dose.label} — Privada)`,
-        network: 'private',
-        vaccineName: 'Pneumocócica 15 ou 20-valente (VPC15 / VPC20)',
-        doseLabel: dose.label,
-        scheduleCode: null,
-        coverageSummary: 'Esquema da rede privada (VPC15/20); já cobre a Pneumo 10 (VPC10) do SUS.',
-      },
-    ];
-  }
-
-  if (entry.id === 'meningo_c_sus') {
-    const isRef = dose.label === 'Reforço';
-    return [
-      base,
-      {
-        key: `acwy:${dose.label}`,
-        label: `Meningocócica ACWY (${isRef ? 'Reforço 12m' : dose.label} — Privada / SUS 12m)`,
-        network: 'private',
-        vaccineName: 'Meningocócica ACWY (Conjugada)',
-        doseLabel: isRef ? 'Reforço (12 meses)' : dose.label,
-        scheduleCode: isRef ? 'meningo_ref' : null,
-        coverageSummary: 'Protege contra os sorogrupos A, C, W e Y e já cobre a Meningo C do PNI.',
-      },
-    ];
-  }
-
-  if (entry.id === 'meningo_acwy_priv' && (dose.id === 'acwy_d1' || dose.id === 'acwy_d2')) {
-    return [
-      base,
-      {
-        key: `mengoc:${dose.label}`,
-        label: `Meningocócica C (${dose.label} — SUS)`,
-        network: 'sus',
-        vaccineName: 'Meningocócica C (Conjugada)',
-        doseLabel: dose.label,
-        scheduleCode: dose.id === 'acwy_d1' ? 'meningo_d1' : 'meningo_d2',
-        coverageSummary: 'Protege contra o sorogrupo C (esquema básico SUS).',
-      },
-    ];
-  }
-
-  if (entry.id === 'rotavirus_sus') {
-    return [
-      base,
-      {
-        key: `rv5:${dose.label}`,
-        label: `Rotavírus Pentavalente RV5 (${dose.label} — Privada)`,
-        network: 'private',
-        vaccineName: 'Rotavírus Pentavalente (RV5)',
-        doseLabel: dose.label,
-        scheduleCode: dose.scheduleCode,
-      },
-    ];
-  }
-
-  if (entry.id === 'hepa_sus') {
-    return [
-      base,
-      {
-        key: 'hepa_priv_d1',
-        label: 'Hepatite A (1ª dose — Privada 2 doses)',
-        network: 'private',
-        vaccineName: 'Hepatite A (Inativada — Esquema 2 Doses)',
-        doseLabel: '1ª dose',
-        scheduleCode: null,
-        coverageSummary: 'Esquema de 2 doses da rede privada; já cobre a dose do SUS.',
-      },
-      {
-        key: 'hab_d1',
-        label: 'Hepatite A + B Combinada (Twinrix — Privada)',
-        network: 'private',
-        vaccineName: 'Hepatite A + B Combinada (Twinrix)',
-        doseLabel: '1ª dose',
-        scheduleCode: null,
-        coverageSummary: 'Protege contra Hepatite A e Hepatite B na mesma aplicação.',
-      },
-    ];
-  }
-
-  return [base];
-}
-
-function buildDosesForEntry(entry: VaccineCatalogEntry, birthDate: string): Record<string, DoseDraft> {
-  const today = getTodayISO();
-  const out: Record<string, DoseDraft> = {};
-  for (const dose of entry.doses) {
-    const suggested = typeof dose.targetMonths === 'number' ? addMonthsISO(birthDate, dose.targetMonths) : today;
-    const defaultNetwork: 'sus' | 'private' = entry.network === 'private' ? 'private' : 'sus';
-    const opts = getDoseOptions(entry, dose);
-    const preferred = opts.find((o) => o.network === defaultNetwork) || opts[0];
-    out[dose.id] = {
-      taken: false,
-      applied_date: suggested <= today ? suggested : today,
-      network_type: preferred.network,
-      option_key: preferred.key,
-      lot_number: '',
-    };
-  }
-  return out;
-}
+type SlotChoice = 'none' | 'sus' | 'private';
 
 export function VaccineBatchModal({
   open,
@@ -259,231 +406,96 @@ export function VaccineBatchModal({
   onSaved: () => void;
 }) {
   const today = getTodayISO();
-  const [blocks, setBlocks] = useState<BatchBlock[]>([]);
+  const [visitDates, setVisitDates] = useState<Record<string, string>>({});
+  const [slotChoices, setSlotChoices] = useState<Record<string, SlotChoice>>({});
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
 
-  // Mapa de códigos PNI já cobertos (por doses salvas no banco + equivalências como Hexavalente -> Penta + VIP)
-  const coveredPniMap = useMemo(() => {
-    const map = new Map<string, { label: string; applied_date: string }>();
-
-    const registerCoverage = (code: string, label: string, applied_date: string) => {
-      if (!map.has(code)) map.set(code, { label, applied_date });
-    };
-
+  // Mapeia todos os códigos PNI e vacinas já salvas na caderneta
+  const savedMap = useMemo(() => {
+    const map = new Map<string, { label: string; date: string }>();
     for (const d of existingDoses) {
-      if (d.schedule_code) {
-        registerCoverage(d.schedule_code, d.vaccine_name, d.applied_date);
+      if (d.schedule_code && !map.has(d.schedule_code)) {
+        map.set(d.schedule_code, { label: d.vaccine_name, date: d.applied_date });
       }
       const match = findCatalogEntryByNameAndDose(d.vaccine_name, d.dose_label, d.network_type);
-      if (match?.dose?.scheduleCode) {
-        registerCoverage(match.dose.scheduleCode, match.entry.shortName, d.applied_date);
+      if (match?.dose?.id && !map.has(match.dose.id)) {
+        map.set(match.dose.id, { label: match.entry.shortName, date: d.applied_date });
+      }
+      if (match?.dose?.scheduleCode && !map.has(match.dose.scheduleCode)) {
+        map.set(match.dose.scheduleCode, { label: match.entry.shortName, date: d.applied_date });
       }
       if (match?.dose?.satisfiesPniCodes) {
-        for (const pniCode of match.dose.satisfiesPniCodes) {
-          registerCoverage(pniCode, match.entry.shortName, d.applied_date);
+        for (const c of match.dose.satisfiesPniCodes) {
+          if (!map.has(c)) map.set(c, { label: match.entry.shortName, date: d.applied_date });
         }
       }
     }
-
-    // Também considera doses marcadas como "Tomei" neste mesmo lote em aberto
-    for (const block of blocks) {
-      const entry = VACCINE_CATALOG.find((v) => v.id === block.catalogId);
-      if (!entry) continue;
-      for (const dose of entry.doses) {
-        const draft = block.doses[dose.id];
-        if (!draft?.taken) continue;
-        const dt = draft.applied_date || today;
-        const opts = getDoseOptions(entry, dose);
-        const chosen = opts.find((o) => o.key === draft.option_key) || opts[0];
-        if (chosen.scheduleCode) registerCoverage(chosen.scheduleCode, chosen.vaccineName, dt);
-        const match = findCatalogEntryByNameAndDose(chosen.vaccineName, chosen.doseLabel, draft.network_type);
-        if (match?.dose?.scheduleCode) registerCoverage(match.dose.scheduleCode, match.entry.shortName, dt);
-        if (match?.dose?.satisfiesPniCodes) {
-          for (const pniCode of match.dose.satisfiesPniCodes) {
-            registerCoverage(pniCode, match.entry.shortName, dt);
-          }
-        }
-      }
-    }
-
     return map;
-  }, [existingDoses, blocks, today]);
+  }, [existingDoses]);
 
-  const getDoseCoverage = (
-    entry: VaccineCatalogEntry,
-    dose: VaccineCatalogDose
-  ): { kind: 'saved' | 'equivalent'; label: string; date: string } | null => {
-    // 1. Correspondência direta no banco
-    const direct =
-      (dose.scheduleCode && existingDoses.find((d) => d.schedule_code === dose.scheduleCode)) ||
-      existingDoses.find(
-        (d) =>
-          (d.vaccine_name.toLowerCase().includes(entry.shortName.toLowerCase()) ||
-            d.vaccine_name.toLowerCase() === entry.name.toLowerCase()) &&
-          d.dose_label.toLowerCase() === dose.label.toLowerCase()
-      );
-    if (direct) {
-      return { kind: 'saved', label: direct.vaccine_name, date: direct.applied_date };
+  const getSlotSaved = (slot: MilestoneSlot) => {
+    for (const code of slot.checkCodes) {
+      const hit = savedMap.get(code);
+      if (hit) return hit;
     }
-
-    // 2. Cobertura por equivalência direta (ex: Hexavalente cobrindo Penta + VIP)
-    if (dose.scheduleCode && coveredPniMap.has(dose.scheduleCode)) {
-      const cov = coveredPniMap.get(dose.scheduleCode)!;
-      return { kind: 'equivalent', label: cov.label, date: cov.applied_date };
-    }
-
-    // 3. Se todos os códigos PNI que esta dose combinada satisfaz já estão cobertos (ex: Penta + VIP já tomados -> Hexa coberta)
-    if (dose.satisfiesPniCodes && dose.satisfiesPniCodes.length > 0) {
-      const hits = dose.satisfiesPniCodes.map((c) => coveredPniMap.get(c)).filter(Boolean) as Array<{
-        label: string;
-        applied_date: string;
-      }>;
-      if (hits.length === dose.satisfiesPniCodes.length) {
-        return { kind: 'equivalent', label: hits.map((h) => h.label).join(' + '), date: hits[0].applied_date };
-      }
-    }
-
-    // 4. Hepatite B isolada (2ª / 3ª dose) é coberta pela Penta / Hexavalente (2m e 6m)
-    if (dose.id === 'hepb_2' && coveredPniMap.has('penta_d1')) {
-      const cov = coveredPniMap.get('penta_d1')!;
-      return { kind: 'equivalent', label: cov.label, date: cov.applied_date };
-    }
-    if (dose.id === 'hepb_3' && coveredPniMap.has('penta_d3')) {
-      const cov = coveredPniMap.get('penta_d3')!;
-      return { kind: 'equivalent', label: cov.label, date: cov.applied_date };
-    }
-
     return null;
   };
 
   useEffect(() => {
     if (!open) return;
-    const firstPending =
-      VACCINE_CATALOG.find((v) =>
-        v.doses.some((d) => !getDoseCoverage(v, d))
-      ) || VACCINE_CATALOG[0];
-    setBlocks([
-      {
-        uid: `b-${Date.now()}`,
-        catalogId: firstPending.id,
-        doses: buildDosesForEntry(firstPending, profile.birth_date),
-      },
-    ]);
-  }, [open, profile.id]);
-
-  const addBlock = () => {
-    const usedIds = new Set(blocks.map((b) => b.catalogId));
-    const nextEntry =
-      VACCINE_CATALOG.find(
-        (v) =>
-          !usedIds.has(v.id) &&
-          v.doses.some((d) => !getDoseCoverage(v, d))
-      ) ||
-      VACCINE_CATALOG.find((v) => !usedIds.has(v.id)) ||
-      VACCINE_CATALOG[0];
-
-    setBlocks((prev) => [
-      ...prev,
-      {
-        uid: `b-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        catalogId: nextEntry.id,
-        doses: buildDosesForEntry(nextEntry, profile.birth_date),
-      },
-    ]);
-  };
-
-  const loadAllPendingPni = () => {
-    const pendingEntries = VACCINE_CATALOG.filter(
-      (v) =>
-        v.network !== 'private' &&
-        v.doses.some((d) => !getDoseCoverage(v, d))
-    );
-    if (pendingEntries.length === 0) {
-      toast.info('Todas as vacinas do calendário PNI já estão registradas!');
-      return;
+    const dates: Record<string, string> = {};
+    const exp: Record<string, boolean> = {};
+    for (const grp of MILESTONE_GROUPS) {
+      const suggested = addMonthsISO(profile.birth_date, grp.months);
+      dates[grp.id] = suggested <= today ? suggested : today;
+      // Expande automaticamente idades que já chegaram (ou têm pendência até hoje)
+      exp[grp.id] = suggested <= today;
     }
-    setBlocks(
-      pendingEntries.map((entry, idx) => ({
-        uid: `b-all-${idx}-${Date.now()}`,
-        catalogId: entry.id,
-        doses: buildDosesForEntry(entry, profile.birth_date),
-      }))
-    );
-    toast.success(`${pendingEntries.length} vacina(s) pendente(s) carregada(s). Marque as doses que já foram tomadas!`);
+    setVisitDates(dates);
+    setSlotChoices({});
+    setExpandedGroups(exp);
+  }, [open, profile.id, profile.birth_date, today]);
+
+  const markGroupAll = (grp: MilestoneGroup, net: 'sus' | 'private') => {
+    setSlotChoices((prev) => {
+      const next = { ...prev };
+      for (const s of grp.slots) {
+        if (getSlotSaved(s)) continue;
+        if (net === 'sus' && s.susDoses) next[s.id] = 'sus';
+        else if (net === 'private' && s.privDoses) next[s.id] = 'private';
+        else if (s.privDoses) next[s.id] = 'private';
+        else if (s.susDoses) next[s.id] = 'sus';
+      }
+      return next;
+    });
   };
 
-  const changeBlockVaccine = (uid: string, newCatalogId: string) => {
-    const entry = VACCINE_CATALOG.find((v) => v.id === newCatalogId);
-    if (!entry) return;
-    setBlocks((prev) =>
-      prev.map((b) =>
-        b.uid === uid
-          ? { ...b, catalogId: newCatalogId, doses: buildDosesForEntry(entry, profile.birth_date) }
-          : b
-      )
-    );
-  };
-
-  const updateDoseDraft = (uid: string, doseId: string, patch: Partial<DoseDraft>) => {
-    setBlocks((prev) =>
-      prev.map((b) =>
-        b.uid === uid
-          ? {
-              ...b,
-              doses: {
-                ...b.doses,
-                [doseId]: { ...b.doses[doseId], ...patch },
-              },
-            }
-          : b
-      )
-    );
-  };
-
-  const removeBlock = (uid: string) => {
-    setBlocks((prev) => prev.filter((b) => b.uid !== uid));
-  };
-
-  const selectedItems = useMemo(() => {
-    const items: Array<{
-      schedule_code: string | null;
-      vaccine_name: string;
-      dose_label: string;
-      applied_date: string;
-      network_type: 'sus' | 'private';
-      lot_number: string | null;
-    }> = [];
-
-    for (const block of blocks) {
-      const entry = VACCINE_CATALOG.find((v) => v.id === block.catalogId);
-      if (!entry) continue;
-      for (const dose of entry.doses) {
-        const draft = block.doses[dose.id];
-        if (!draft?.taken) continue;
-        const cov = getDoseCoverage(entry, dose);
-        if (cov?.kind === 'saved') continue;
-        const opts = getDoseOptions(entry, dose);
-        const chosen = opts.find((o) => o.key === draft.option_key) || opts[0];
-        items.push({
-          schedule_code: chosen.scheduleCode,
-          vaccine_name: chosen.vaccineName,
-          dose_label: chosen.doseLabel,
-          applied_date: draft.applied_date || today,
-          network_type: draft.network_type,
-          lot_number: draft.lot_number.trim() || null,
-        });
+  const itemsToSave = useMemo(() => {
+    const out: Array<BatchDosePayload & { applied_date: string }> = [];
+    for (const grp of MILESTONE_GROUPS) {
+      const dt = visitDates[grp.id] || today;
+      for (const s of grp.slots) {
+        if (getSlotSaved(s)) continue;
+        const choice = slotChoices[s.id] || 'none';
+        if (choice === 'none') continue;
+        const payloads = choice === 'sus' ? s.susDoses : s.privDoses;
+        if (!payloads) continue;
+        for (const p of payloads) {
+          out.push({ ...p, applied_date: dt });
+        }
       }
     }
-    return items;
-  }, [blocks, today]);
+    return out;
+  }, [visitDates, slotChoices, savedMap, today]);
 
   const saveBatchMutation = useMutation({
     mutationFn: () =>
       api.post('/api/vaccines/doses/batch', {
         profile_id: profile.id,
-        items: selectedItems,
+        items: itemsToSave,
       }),
     onSuccess: (res: any) => {
-      toast.success(`${res?.saved || selectedItems.length} dose(s) registrada(s) na caderneta!`);
+      toast.success(`${res?.saved || itemsToSave.length} vacina(s) registrada(s) na caderneta!`);
       onSaved();
       onOpenChange(false);
     },
@@ -494,289 +506,190 @@ export function VaccineBatchModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
-            <div>
-              <DialogTitle className="flex items-center gap-2">
-                <Layers className="w-5 h-5 text-teal-600" />
-                Preencher Caderneta em Lote — {profile.name}
-              </DialogTitle>
-              <DialogDescription className="text-xs mt-0.5">
-                Selecione as vacinas, marque as doses que já foram tomadas com a data e deixe o restante como pendente ou atrasada.
-              </DialogDescription>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={loadAllPendingPni}
-              className="gap-1.5 text-xs font-bold border-teal-600/40 text-teal-700 dark:text-teal-300"
-            >
-              <Sparkles className="w-3.5 h-3.5" /> Carregar PNI Pendentes
-            </Button>
-          </div>
+          <DialogTitle className="flex items-center gap-2">
+            <Layers className="w-5 h-5 text-teal-600" />
+            Preencher Caderneta por Idade — {profile.name}
+          </DialogTitle>
+          <DialogDescription className="text-xs">
+            Siga os marcos da caderneta de vacinação, informe a data da visita e clique em <strong>SUS</strong> ou <strong>Privada</strong> nas doses já tomadas. O que não for marcado continua como pendente/atrasado.
+          </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 py-1">
-          {blocks.map((block, bIdx) => {
-            const entry = VACCINE_CATALOG.find((v) => v.id === block.catalogId) || VACCINE_CATALOG[0];
-            return (
-              <div key={block.uid} className="rounded-2xl border bg-muted/20 p-3.5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 flex-1 min-w-[220px]">
-                    <Badge variant="outline" className="font-mono text-[11px] shrink-0">
-                      #{bIdx + 1}
-                    </Badge>
-                    <Select value={block.catalogId} onValueChange={(v) => changeBlockVaccine(block.uid, v)}>
-                      <SelectTrigger className="h-9 font-bold text-xs sm:text-sm bg-background">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {VACCINE_CATALOG.map((v) => (
-                          <SelectItem key={v.id} value={v.id}>
-                            {v.shortName} — {v.schemeBadge} ({v.doses.length} {v.doses.length === 1 ? 'dose' : 'doses'})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
+        <div className="space-y-3 py-1">
+          {MILESTONE_GROUPS.map((grp) => {
+            const expectedDate = addMonthsISO(profile.birth_date, grp.months);
+            const isPastDue = expectedDate < today;
+            const savedCount = grp.slots.filter((s) => Boolean(getSlotSaved(s))).length;
+            const pendingCount = grp.slots.length - savedCount;
+            const isExpanded = Boolean(expandedGroups[grp.id]);
 
-                  {blocks.length > 1 && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 text-rose-600 shrink-0"
-                      onClick={() => removeBlock(block.uid)}
-                      title="Remover vacina da lista"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </Button>
+            return (
+              <div key={grp.id} className="rounded-2xl border bg-muted/20 overflow-hidden">
+                {/* Cabeçalho da Idade */}
+                <div className="p-3 bg-card/80 flex flex-wrap items-center justify-between gap-2 border-b border-border/60">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedGroups((p) => ({ ...p, [grp.id]: !p[grp.id] }))}
+                    className="flex items-center gap-2 text-left cursor-pointer"
+                  >
+                    {isExpanded ? <ChevronDown className="w-4 h-4 text-muted-foreground" /> : <ChevronRight className="w-4 h-4 text-muted-foreground" />}
+                    <span className="font-extrabold text-sm">{grp.title}</span>
+                    <Badge variant={pendingCount === 0 ? 'default' : isPastDue ? 'destructive' : 'secondary'} className="text-[10px]">
+                      {pendingCount === 0
+                        ? 'Completa ✓'
+                        : `${pendingCount} pendente(s)`}
+                    </Badge>
+                  </button>
+
+                  {isExpanded && pendingCount > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex items-center gap-1">
+                        <CalendarDays className="w-3.5 h-3.5 text-muted-foreground" />
+                        <Input
+                          type="date"
+                          value={visitDates[grp.id] || today}
+                          onChange={(e) => setVisitDates((p) => ({ ...p, [grp.id]: e.target.value }))}
+                          className="h-7 text-xs w-36"
+                          title="Data em que tomou as vacinas desta idade"
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => markGroupAll(grp, 'sus')}
+                        className="h-7 px-2 text-[11px] font-bold border-teal-600/40 text-teal-700 dark:text-teal-300"
+                      >
+                        Todas SUS
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => markGroupAll(grp, 'private')}
+                        className="h-7 px-2 text-[11px] font-bold border-indigo-600/40 text-indigo-700 dark:text-indigo-300"
+                      >
+                        Todas Privada
+                      </Button>
+                    </div>
                   )}
                 </div>
 
-                {/* Doses da vacina selecionada */}
-                <div className="space-y-2">
-                  {entry.doses.map((dose) => {
-                    const draft = block.doses[dose.id];
-                    const coverage = draft?.taken ? null : getDoseCoverage(entry, dose);
-                    const dueDate =
-                      typeof dose.targetMonths === 'number'
-                        ? addMonthsISO(profile.birth_date, dose.targetMonths)
-                        : null;
-                    const isOverdue = Boolean(dueDate && dueDate < today);
+                {/* Vacinas daquela idade */}
+                {isExpanded && (
+                  <div className="p-3 space-y-2">
+                    {grp.slots.map((slot) => {
+                      const already = getSlotSaved(slot);
+                      const choice = slotChoices[slot.id] || 'none';
 
-                    if (coverage) {
+                      if (already) {
+                        return (
+                          <div
+                            key={slot.id}
+                            className="p-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                              <span className="font-bold truncate">{slot.title}</span>
+                            </div>
+                            <Badge variant="outline" className="bg-background text-emerald-700 dark:text-emerald-300 border-emerald-500/40 text-[10px]">
+                              {already.label} • {formatDateBR(already.date)}
+                            </Badge>
+                          </div>
+                        );
+                      }
+
                       return (
                         <div
-                          key={dose.id}
-                          className="p-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          key={slot.id}
+                          className={cn(
+                            'p-2.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-all',
+                            choice !== 'none'
+                              ? 'bg-teal-500/10 border-teal-500/45'
+                              : isPastDue
+                              ? 'bg-background border-rose-500/30'
+                              : 'bg-background border-border'
+                          )}
                         >
-                          <div className="flex items-center gap-2">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                            <span className="font-bold">{dose.label}</span>
-                            <span className="text-muted-foreground">({dose.milestoneHint})</span>
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-sm font-bold leading-snug">{slot.title}</p>
+                            {slot.subtitle && (
+                              <p className="text-[11px] text-muted-foreground">{slot.subtitle}</p>
+                            )}
                           </div>
-                          <Badge variant="outline" className="bg-background text-emerald-700 dark:text-emerald-300 border-emerald-500/40 text-[10px]">
-                            {coverage.kind === 'saved'
-                              ? `Já registrada em ${formatDateBR(coverage.date)}`
-                              : `Coberta por ${coverage.label} (${formatDateBR(coverage.date)})`}
-                          </Badge>
+
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {choice === 'none' && (
+                              isPastDue ? (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-600 mr-1">
+                                  <AlertTriangle className="w-3 h-3" /> Atrasada
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-muted-foreground mr-1">
+                                  <Clock className="w-3 h-3" /> Pendente
+                                </span>
+                              )
+                            )}
+
+                            {slot.susDoses && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={choice === 'sus' ? 'default' : 'outline'}
+                                onClick={() =>
+                                  setSlotChoices((p) => ({
+                                    ...p,
+                                    [slot.id]: choice === 'sus' ? 'none' : 'sus',
+                                  }))
+                                }
+                                className={cn(
+                                  'h-7 px-2.5 text-[11px] font-bold',
+                                  choice === 'sus'
+                                    ? 'bg-teal-600 hover:bg-teal-700 text-white'
+                                    : 'border-teal-600/40 text-teal-700 dark:text-teal-300'
+                                )}
+                              >
+                                {choice === 'sus' ? '✓ ' : ''}
+                                {slot.susLabel || 'SUS'}
+                              </Button>
+                            )}
+
+                            {slot.privDoses && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={choice === 'private' ? 'default' : 'outline'}
+                                onClick={() =>
+                                  setSlotChoices((p) => ({
+                                    ...p,
+                                    [slot.id]: choice === 'private' ? 'none' : 'private',
+                                  }))
+                                }
+                                className={cn(
+                                  'h-7 px-2.5 text-[11px] font-bold',
+                                  choice === 'private'
+                                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                                    : 'border-indigo-600/40 text-indigo-700 dark:text-indigo-300'
+                                )}
+                              >
+                                {choice === 'private' ? '✓ ' : ''}
+                                {slot.privLabel || 'Privada'}
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       );
-                    }
-
-                    return (
-                      <div
-                        key={dose.id}
-                        className={cn(
-                          'p-2.5 rounded-xl border transition-all space-y-2',
-                          draft?.taken
-                            ? 'bg-teal-500/10 border-teal-500/45'
-                            : isOverdue
-                            ? 'bg-rose-500/[0.06] border-rose-500/30'
-                            : 'bg-background border-border'
-                        )}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(draft?.taken)}
-                              onChange={(e) =>
-                                updateDoseDraft(block.uid, dose.id, { taken: e.target.checked })
-                              }
-                              className="w-4 h-4 rounded border-slate-400 text-teal-600 focus:ring-teal-500"
-                            />
-                            <div>
-                              <span className="text-xs sm:text-sm font-bold">
-                                {entry.id === 'hepb' && dose.id === 'hepb_2'
-                                  ? '2ª dose (via Hexa / Penta ou isolada)'
-                                  : entry.id === 'hepb' && dose.id === 'hepb_3'
-                                  ? '3ª dose (via Hexa / Penta ou isolada)'
-                                  : dose.label}
-                              </span>
-                              <span className="text-[11px] text-muted-foreground ml-1.5">({dose.milestoneHint})</span>
-                            </div>
-                          </label>
-
-                          {!draft?.taken && (() => {
-                            const opts = getDoseOptions(entry, dose);
-                            const susOpt = opts.find((o) => o.network === 'sus');
-                            const privOpt = opts.find((o) => o.network === 'private');
-                            return (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {isOverdue ? (
-                                  <Badge variant="destructive" className="text-[10px] gap-1">
-                                    <AlertTriangle className="w-3 h-3" /> Atrasada ({formatDateBR(dueDate!)})
-                                  </Badge>
-                                ) : (
-                                  <Badge variant="secondary" className="text-[10px] gap-1">
-                                    <Clock className="w-3 h-3" /> Pendente {dueDate ? `(${formatDateBR(dueDate)})` : ''}
-                                  </Badge>
-                                )}
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-6 px-2 text-[10.5px] font-bold border-teal-600/40 text-teal-700 dark:text-teal-300 hover:bg-teal-500/10"
-                                  onClick={() =>
-                                    updateDoseDraft(block.uid, dose.id, {
-                                      taken: true,
-                                      network_type: 'sus',
-                                      option_key: (susOpt || opts[0]).key,
-                                    })
-                                  }
-                                >
-                                  + SUS
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-6 px-2 text-[10.5px] font-bold border-indigo-600/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/10"
-                                  onClick={() =>
-                                    updateDoseDraft(block.uid, dose.id, {
-                                      taken: true,
-                                      network_type: 'private',
-                                      option_key: (privOpt || opts[0]).key,
-                                    })
-                                  }
-                                >
-                                  + Privada{privOpt?.key.startsWith('hexa') ? ' (Hexa)' : ''}
-                                </Button>
-                              </div>
-                            );
-                          })()}
-                        </div>
-
-                        {draft?.taken && (() => {
-                          const opts = getDoseOptions(entry, dose);
-                          const chosen = opts.find((o) => o.key === draft.option_key) || opts[0];
-                          return (
-                            <div className="space-y-2 pt-1 pl-6">
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                <div className="space-y-1">
-                                  <Label className="text-[11px]">Data da aplicação *</Label>
-                                  <Input
-                                    type="date"
-                                    value={draft.applied_date}
-                                    onChange={(e) =>
-                                      updateDoseDraft(block.uid, dose.id, { applied_date: e.target.value })
-                                    }
-                                    className="h-8 text-xs"
-                                    required
-                                  />
-                                </div>
-                                <div className="space-y-1">
-                                  <Label className="text-[11px]">Rede</Label>
-                                  <Select
-                                    value={draft.network_type}
-                                    onValueChange={(v) => {
-                                      const net = v as 'sus' | 'private';
-                                      const matchNet = opts.find((o) => o.network === net) || opts[0];
-                                      updateDoseDraft(block.uid, dose.id, {
-                                        network_type: net,
-                                        option_key: matchNet.key,
-                                      });
-                                    }}
-                                  >
-                                    <SelectTrigger className="h-8 text-xs">
-                                      <SelectValue />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      <SelectItem value="sus">SUS (Posto)</SelectItem>
-                                      <SelectItem value="private">Privada</SelectItem>
-                                    </SelectContent>
-                                  </Select>
-                                </div>
-                                <div className="space-y-1">
-                                  <Label className="text-[11px]">Lote (opcional)</Label>
-                                  <Input
-                                    value={draft.lot_number}
-                                    onChange={(e) =>
-                                      updateDoseDraft(block.uid, dose.id, { lot_number: e.target.value })
-                                    }
-                                    placeholder="Ex: AB123"
-                                    className="h-8 text-xs"
-                                  />
-                                </div>
-                              </div>
-
-                              {opts.length > 1 && (
-                                <div className="space-y-1">
-                                  <Label className="text-[11px]">Vacina aplicada nesta dose</Label>
-                                  <Select
-                                    value={chosen.key}
-                                    onValueChange={(k) => {
-                                      const picked = opts.find((o) => o.key === k) || opts[0];
-                                      updateDoseDraft(block.uid, dose.id, {
-                                        option_key: picked.key,
-                                        network_type: picked.network,
-                                      });
-                                    }}
-                                  >
-                                    <SelectTrigger className="h-8 text-xs bg-background">
-                                      <SelectValue />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      {opts.map((o) => (
-                                        <SelectItem key={o.key} value={o.key}>
-                                          {o.label}
-                                        </SelectItem>
-                                      ))}
-                                    </SelectContent>
-                                  </Select>
-                                  {chosen.coverageSummary && (
-                                    <p className="text-[10.5px] text-teal-700 dark:text-teal-300 font-medium">
-                                      ✓ {chosen.coverageSummary}
-                                    </p>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })()}
-                      </div>
-                    );
-                  })}
-                </div>
+                    })}
+                  </div>
+                )}
               </div>
             );
           })}
-
-          <Button
-            type="button"
-            variant="outline"
-            onClick={addBlock}
-            className="w-full border-dashed border-2 h-10 gap-1.5 font-bold text-xs text-teal-700 dark:text-teal-300 hover:bg-teal-500/10"
-          >
-            <Plus className="w-4 h-4" /> Adicionar outra vacina
-          </Button>
         </div>
 
-        <DialogFooter className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <DialogFooter className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-2">
           <span className="text-xs text-muted-foreground">
-            {selectedItems.length} {selectedItems.length === 1 ? 'dose marcada' : 'doses marcadas'} para salvar
+            {itemsToSave.length} {itemsToSave.length === 1 ? 'registro será salvo' : 'registros serão salvos'}
           </span>
           <div className="flex gap-2 justify-end">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
@@ -784,12 +697,12 @@ export function VaccineBatchModal({
             </Button>
             <Button
               type="button"
-              disabled={selectedItems.length === 0 || saveBatchMutation.isPending}
+              disabled={itemsToSave.length === 0 || saveBatchMutation.isPending}
               onClick={() => saveBatchMutation.mutate()}
               className="bg-teal-600 hover:bg-teal-700 text-white font-bold gap-1.5"
             >
               {saveBatchMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
-              Salvar {selectedItems.length} dose(s)
+              Salvar ({itemsToSave.length})
             </Button>
           </div>
         </DialogFooter>
