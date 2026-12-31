@@ -607,21 +607,66 @@ export function VaccineBatchModal({
                               }
                               className="w-4 h-4 rounded border-slate-400 text-teal-600 focus:ring-teal-500"
                             />
-                            <span className="text-xs sm:text-sm font-bold">{dose.label}</span>
-                            <span className="text-[11px] text-muted-foreground">({dose.milestoneHint})</span>
+                            <div>
+                              <span className="text-xs sm:text-sm font-bold">
+                                {entry.id === 'hepb' && dose.id === 'hepb_2'
+                                  ? '2ª dose (via Hexa / Penta ou isolada)'
+                                  : entry.id === 'hepb' && dose.id === 'hepb_3'
+                                  ? '3ª dose (via Hexa / Penta ou isolada)'
+                                  : dose.label}
+                              </span>
+                              <span className="text-[11px] text-muted-foreground ml-1.5">({dose.milestoneHint})</span>
+                            </div>
                           </label>
 
-                          {!draft?.taken && (
-                            isOverdue ? (
-                              <Badge variant="destructive" className="text-[10px] gap-1">
-                                <AlertTriangle className="w-3 h-3" /> Atrasada (prevista {formatDateBR(dueDate!)})
-                              </Badge>
-                            ) : (
-                              <Badge variant="secondary" className="text-[10px] gap-1">
-                                <Clock className="w-3 h-3" /> Pendente {dueDate ? `(prev. ${formatDateBR(dueDate)})` : ''}
-                              </Badge>
-                            )
-                          )}
+                          {!draft?.taken && (() => {
+                            const opts = getDoseOptions(entry, dose);
+                            const susOpt = opts.find((o) => o.network === 'sus');
+                            const privOpt = opts.find((o) => o.network === 'private');
+                            return (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {isOverdue ? (
+                                  <Badge variant="destructive" className="text-[10px] gap-1">
+                                    <AlertTriangle className="w-3 h-3" /> Atrasada ({formatDateBR(dueDate!)})
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="secondary" className="text-[10px] gap-1">
+                                    <Clock className="w-3 h-3" /> Pendente {dueDate ? `(${formatDateBR(dueDate)})` : ''}
+                                  </Badge>
+                                )}
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 px-2 text-[10.5px] font-bold border-teal-600/40 text-teal-700 dark:text-teal-300 hover:bg-teal-500/10"
+                                  onClick={() =>
+                                    updateDoseDraft(block.uid, dose.id, {
+                                      taken: true,
+                                      network_type: 'sus',
+                                      option_key: (susOpt || opts[0]).key,
+                                    })
+                                  }
+                                >
+                                  + SUS
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 px-2 text-[10.5px] font-bold border-indigo-600/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/10"
+                                  onClick={() =>
+                                    updateDoseDraft(block.uid, dose.id, {
+                                      taken: true,
+                                      network_type: 'private',
+                                      option_key: (privOpt || opts[0]).key,
+                                    })
+                                  }
+                                >
+                                  + Privada{privOpt?.key.startsWith('hexa') ? ' (Hexa)' : ''}
+                                </Button>
+                              </div>
+                            );
+                          })()}
                         </div>
 
                         {draft?.taken && (() => {
