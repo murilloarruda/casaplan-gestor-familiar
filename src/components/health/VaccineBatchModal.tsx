@@ -3,7 +3,14 @@ import { useMutation } from '@tanstack/react-query';
 import { Plus, Trash2, CheckCircle2, AlertTriangle, Clock, Layers, Loader2, Sparkles } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDateBR } from '@/lib/format';
-import { VACCINE_CATALOG, VaccineCatalogEntry, VaccineDoseRecord, VaccineProfile } from '@/lib/vaccines-pni';
+import {
+  VACCINE_CATALOG,
+  VaccineCatalogDose,
+  VaccineCatalogEntry,
+  VaccineDoseRecord,
+  VaccineProfile,
+  findCatalogEntryByNameAndDose,
+} from '@/lib/vaccines-pni';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
@@ -69,29 +76,101 @@ export function VaccineBatchModal({
   const today = getTodayISO();
   const [blocks, setBlocks] = useState<BatchBlock[]>([]);
 
-  const existingByCode = useMemo(() => {
-    const map = new Map<string, VaccineDoseRecord>();
-    for (const d of existingDoses) {
-      if (d.schedule_code) map.set(d.schedule_code, d);
-    }
-    return map;
-  }, [existingDoses]);
+  // Mapa de códigos PNI já cobertos (por doses salvas no banco + equivalências como Hexavalente -> Penta + VIP)
+  const coveredPniMap = useMemo(() => {
+    const map = new Map<string, { label: string; applied_date: string }>();
 
-  const isDoseAlreadySaved = (entry: VaccineCatalogEntry, doseId: string, scheduleCode: string | null, doseLabel: string) => {
-    if (scheduleCode && existingByCode.has(scheduleCode)) return existingByCode.get(scheduleCode)!;
-    return existingDoses.find(
-      (d) =>
-        (d.vaccine_name.toLowerCase().includes(entry.shortName.toLowerCase()) ||
-          d.vaccine_name.toLowerCase() === entry.name.toLowerCase()) &&
-        d.dose_label.toLowerCase() === doseLabel.toLowerCase()
-    );
+    const registerCoverage = (code: string, label: string, applied_date: string) => {
+      if (!map.has(code)) map.set(code, { label, applied_date });
+    };
+
+    for (const d of existingDoses) {
+      if (d.schedule_code) {
+        registerCoverage(d.schedule_code, d.vaccine_name, d.applied_date);
+      }
+      const match = findCatalogEntryByNameAndDose(d.vaccine_name, d.dose_label, d.network_type);
+      if (match?.dose?.scheduleCode) {
+        registerCoverage(match.dose.scheduleCode, match.entry.shortName, d.applied_date);
+      }
+      if (match?.dose?.satisfiesPniCodes) {
+        for (const pniCode of match.dose.satisfiesPniCodes) {
+          registerCoverage(pniCode, match.entry.shortName, d.applied_date);
+        }
+      }
+    }
+
+    // Também considera doses marcadas como "Tomei" neste mesmo lote em aberto
+    for (const block of blocks) {
+      const entry = VACCINE_CATALOG.find((v) => v.id === block.catalogId);
+      if (!entry) continue;
+      for (const dose of entry.doses) {
+        const draft = block.doses[dose.id];
+        if (!draft?.taken) continue;
+        const dt = draft.applied_date || today;
+        if (dose.scheduleCode) registerCoverage(dose.scheduleCode, entry.shortName, dt);
+        if (dose.satisfiesPniCodes) {
+          for (const pniCode of dose.satisfiesPniCodes) {
+            registerCoverage(pniCode, entry.shortName, dt);
+          }
+        }
+      }
+    }
+
+    return map;
+  }, [existingDoses, blocks, today]);
+
+  const getDoseCoverage = (
+    entry: VaccineCatalogEntry,
+    dose: VaccineCatalogDose
+  ): { kind: 'saved' | 'equivalent'; label: string; date: string } | null => {
+    // 1. Correspondência direta no banco
+    const direct =
+      (dose.scheduleCode && existingDoses.find((d) => d.schedule_code === dose.scheduleCode)) ||
+      existingDoses.find(
+        (d) =>
+          (d.vaccine_name.toLowerCase().includes(entry.shortName.toLowerCase()) ||
+            d.vaccine_name.toLowerCase() === entry.name.toLowerCase()) &&
+          d.dose_label.toLowerCase() === dose.label.toLowerCase()
+      );
+    if (direct) {
+      return { kind: 'saved', label: direct.vaccine_name, date: direct.applied_date };
+    }
+
+    // 2. Cobertura por equivalência direta (ex: Hexavalente cobrindo Penta + VIP)
+    if (dose.scheduleCode && coveredPniMap.has(dose.scheduleCode)) {
+      const cov = coveredPniMap.get(dose.scheduleCode)!;
+      return { kind: 'equivalent', label: cov.label, date: cov.applied_date };
+    }
+
+    // 3. Se todos os códigos PNI que esta dose combinada satisfaz já estão cobertos (ex: Penta + VIP já tomados -> Hexa coberta)
+    if (dose.satisfiesPniCodes && dose.satisfiesPniCodes.length > 0) {
+      const hits = dose.satisfiesPniCodes.map((c) => coveredPniMap.get(c)).filter(Boolean) as Array<{
+        label: string;
+        applied_date: string;
+      }>;
+      if (hits.length === dose.satisfiesPniCodes.length) {
+        return { kind: 'equivalent', label: hits.map((h) => h.label).join(' + '), date: hits[0].applied_date };
+      }
+    }
+
+    // 4. Hepatite B isolada (2ª / 3ª dose) é coberta pela Penta / Hexavalente (2m e 6m)
+    if (dose.id === 'hepb_2' && coveredPniMap.has('penta_d1')) {
+      const cov = coveredPniMap.get('penta_d1')!;
+      return { kind: 'equivalent', label: cov.label, date: cov.applied_date };
+    }
+    if (dose.id === 'hepb_3' && coveredPniMap.has('penta_d3')) {
+      const cov = coveredPniMap.get('penta_d3')!;
+      return { kind: 'equivalent', label: cov.label, date: cov.applied_date };
+    }
+
+    return null;
   };
 
   useEffect(() => {
     if (!open) return;
     const firstPending =
       VACCINE_CATALOG.find((v) =>
-        v.doses.some((d) => !isDoseAlreadySaved(v, d.id, d.scheduleCode, d.label))
+        v.doses.some((d) => !getDoseCoverage(v, d))
       ) || VACCINE_CATALOG[0];
     setBlocks([
       {
@@ -108,7 +187,7 @@ export function VaccineBatchModal({
       VACCINE_CATALOG.find(
         (v) =>
           !usedIds.has(v.id) &&
-          v.doses.some((d) => !isDoseAlreadySaved(v, d.id, d.scheduleCode, d.label))
+          v.doses.some((d) => !getDoseCoverage(v, d))
       ) ||
       VACCINE_CATALOG.find((v) => !usedIds.has(v.id)) ||
       VACCINE_CATALOG[0];
@@ -127,7 +206,7 @@ export function VaccineBatchModal({
     const pendingEntries = VACCINE_CATALOG.filter(
       (v) =>
         v.network !== 'private' &&
-        v.doses.some((d) => !isDoseAlreadySaved(v, d.id, d.scheduleCode, d.label))
+        v.doses.some((d) => !getDoseCoverage(v, d))
     );
     if (pendingEntries.length === 0) {
       toast.info('Todas as vacinas do calendário PNI já estão registradas!');
@@ -191,7 +270,8 @@ export function VaccineBatchModal({
       for (const dose of entry.doses) {
         const draft = block.doses[dose.id];
         if (!draft?.taken) continue;
-        if (isDoseAlreadySaved(entry, dose.id, dose.scheduleCode, dose.label)) continue;
+        const cov = getDoseCoverage(entry, dose);
+        if (cov?.kind === 'saved') continue;
         items.push({
           schedule_code: dose.scheduleCode,
           vaccine_name: entry.name,
@@ -286,15 +366,15 @@ export function VaccineBatchModal({
                 {/* Doses da vacina selecionada */}
                 <div className="space-y-2">
                   {entry.doses.map((dose) => {
-                    const already = isDoseAlreadySaved(entry, dose.id, dose.scheduleCode, dose.label);
                     const draft = block.doses[dose.id];
+                    const coverage = draft?.taken ? null : getDoseCoverage(entry, dose);
                     const dueDate =
                       typeof dose.targetMonths === 'number'
                         ? addMonthsISO(profile.birth_date, dose.targetMonths)
                         : null;
                     const isOverdue = Boolean(dueDate && dueDate < today);
 
-                    if (already) {
+                    if (coverage) {
                       return (
                         <div
                           key={dose.id}
@@ -306,7 +386,9 @@ export function VaccineBatchModal({
                             <span className="text-muted-foreground">({dose.milestoneHint})</span>
                           </div>
                           <Badge variant="outline" className="bg-background text-emerald-700 dark:text-emerald-300 border-emerald-500/40 text-[10px]">
-                            Já registrada em {formatDateBR(already.applied_date)}
+                            {coverage.kind === 'saved'
+                              ? `Já registrada em ${formatDateBR(coverage.date)}`
+                              : `Coberta por ${coverage.label} (${formatDateBR(coverage.date)})`}
                           </Badge>
                         </div>
                       );

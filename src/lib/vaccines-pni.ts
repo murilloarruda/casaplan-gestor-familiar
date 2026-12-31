@@ -1651,12 +1651,13 @@ export function findCatalogEntryByNameAndDose(
   networkType?: 'sus' | 'private'
 ): { entry: VaccineCatalogEntry; dose: VaccineCatalogDose | null } | null {
   const norm = vaccineName.trim().toLowerCase();
-  const candidates = VACCINE_CATALOG.filter(
-    (e) =>
-      e.name.toLowerCase() === norm ||
-      e.shortName.toLowerCase() === norm ||
-      norm.includes(e.shortName.toLowerCase())
+  const exactMatches = VACCINE_CATALOG.filter(
+    (e) => e.name.toLowerCase() === norm || e.shortName.toLowerCase() === norm
   );
+  const candidates =
+    exactMatches.length > 0
+      ? exactMatches
+      : VACCINE_CATALOG.filter((e) => norm.includes(e.shortName.toLowerCase()));
   if (candidates.length === 0) return null;
   const entry =
     (networkType && candidates.find((c) => c.network === networkType)) ||

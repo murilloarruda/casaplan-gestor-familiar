@@ -205,4 +205,34 @@ describe('Motor do Calendário de Vacinação (PNI / SUS + Rede Privada SBIm/SBP
     expect(menbSlot2.status).toBe('upcoming');
     expect(hepaSlot2.schedule.targetMonths).toBe(18);
   });
+
+  it('cobre automaticamente Penta e VIP do PNI quando toma Hepatite B (SUS) + Hexavalente (Privada)', () => {
+    const hepb0 = makeDose({
+      id: 'hb0',
+      schedule_code: 'hepb_d0',
+      vaccine_name: 'Hepatite B (Recombinante)',
+      dose_label: 'Dose ao nascer',
+      applied_date: '2026-01-01',
+      network_type: 'sus',
+    });
+    const hexa1 = makeDose({
+      id: 'hx1',
+      schedule_code: null,
+      vaccine_name: 'Hexavalente Acelular (DTPa + VIP + Hib + HB)',
+      dose_label: '1ª dose',
+      applied_date: '2026-03-01',
+      network_type: 'private',
+    });
+
+    const plan = computeVaccinationPlan('2026-01-01', [hepb0, hexa1], { today: '2026-03-10' });
+    const penta1 = plan.items.find((i) => i.schedule.code === 'penta_d1')!;
+    const vip1 = plan.items.find((i) => i.schedule.code === 'vip_d1')!;
+    const penta2 = plan.items.find((i) => i.schedule.code === 'penta_d2')!;
+
+    expect(penta1.status).toBe('applied');
+    expect(penta1.coveredByEquivalent).toBe(true);
+    expect(vip1.status).toBe('applied');
+    expect(vip1.coveredByEquivalent).toBe(true);
+    expect(penta2.status).toBe('upcoming');
+  });
 });
