@@ -100,14 +100,25 @@ const VaultRouteHandler = () => {
   );
 };
 
+const LegacyMaintenanceRedirect = () => {
+  const [searchParams] = useSearchParams();
+  const tab = searchParams.get('tab');
+  if (tab === 'reparos' || tab === 'projetos' || tab === 'orcamentos') {
+    return <Navigate to={`/manutencao/casa?tab=${tab}`} replace />;
+  }
+  if (tab === 'garagem') {
+    return <Navigate to="/manutencao/veiculos?tab=preventivas" replace />;
+  }
+  return <Navigate to="/manutencao/veiculos" replace />;
+};
+
 // Redirecionamento inteligente da antiga página combo /patrimonio-casa
 const LegacyHomeAssetsRedirect = () => {
   const [searchParams] = useSearchParams();
   const tab = searchParams.get('tab');
   if (tab === 'cofre') return <Navigate to="/cofre" replace />;
-  if (tab === 'projetos') return <Navigate to="/manutencao?tab=projetos" replace />;
-  if (tab === 'contatos') return <Navigate to="/manutencao?tab=contatos" replace />;
-  return <Navigate to="/manutencao?tab=garagem" replace />;
+  if (tab === 'projetos') return <Navigate to="/manutencao/casa?tab=projetos" replace />;
+  return <Navigate to="/manutencao/veiculos" replace />;
 };
 
 const PageLoader = () => (
@@ -147,8 +158,10 @@ export function App() {
                       {/* Casa & Manutenção */}
                       <Route path="/alimentacao" element={<ProtectedRoute><HomeRoutinePage /></ProtectedRoute>} />
                       <Route path="/casa" element={<Navigate to="/alimentacao" replace />} />
-                      <Route path="/manutencao" element={<ProtectedRoute><HomeAssetsHubPage /></ProtectedRoute>} />
-                      <Route path="/casa-veiculos" element={<Navigate to="/manutencao" replace />} />
+                      <Route path="/manutencao/veiculos" element={<ProtectedRoute><HomeAssetsHubPage section="vehicles" /></ProtectedRoute>} />
+                      <Route path="/manutencao/casa" element={<ProtectedRoute><HomeAssetsHubPage section="home" /></ProtectedRoute>} />
+                      <Route path="/manutencao" element={<LegacyMaintenanceRedirect />} />
+                      <Route path="/casa-veiculos" element={<Navigate to="/manutencao/veiculos" replace />} />
 
                       {/* Saúde (sem bloqueio de PIN para acesso rápido) */}
                       <Route path="/saude" element={<ProtectedRoute><HealthHubPage /></ProtectedRoute>} />
@@ -172,7 +185,7 @@ export function App() {
                       <Route path="/emergencia" element={<Navigate to="/saude?sos=1" replace />} />
                       <Route path="/cartoes" element={<Navigate to="/financas?tab=cartoes" replace />} />
                       <Route path="/rateio" element={<Navigate to="/financas?tab=rateio" replace />} />
-                      <Route path="/projetos" element={<Navigate to="/manutencao?tab=projetos" replace />} />
+                      <Route path="/projetos" element={<Navigate to="/manutencao/casa?tab=projetos" replace />} />
                       <Route path="/engajamento" element={<Navigate to="/viagens-datas?tab=familia" replace />} />
                       <Route path="/membros" element={<Navigate to="/configuracoes?tab=membros" replace />} />
                       <Route path="/whatsapp-bot" element={<Navigate to="/configuracoes" replace />} />

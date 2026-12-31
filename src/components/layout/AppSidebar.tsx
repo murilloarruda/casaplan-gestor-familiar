@@ -133,44 +133,20 @@ const NAV_SECTIONS: NavSection[] = [
     icon: Wrench,
     items: [
       {
-        id: 'manut-garagem',
-        title: 'Veículos & Preventivas',
-        path: '/manutencao?tab=garagem',
+        id: 'manut-veiculos',
+        title: 'Veículos',
+        path: '/manutencao/veiculos',
         icon: Car,
         iconColor: 'text-amber-600 dark:text-amber-400',
-        keywords: 'carro veiculo garagem manutencao oleo revisao preventiva ar condicionado caixa dagua',
+        keywords: 'carro veiculo garagem manutencao oleo revisao preventiva orcamento placa renavam seguro',
       },
       {
-        id: 'manut-reparos',
-        title: 'Pequenos Reparos',
-        path: '/manutencao?tab=reparos',
-        icon: Wrench,
+        id: 'manut-casa',
+        title: 'Casa',
+        path: '/manutencao/casa',
+        icon: Home,
         iconColor: 'text-orange-600 dark:text-orange-400',
-        keywords: 'reparos consertos casa torneira fechadura lampada eletrica hidraulica',
-      },
-      {
-        id: 'manut-orcamentos',
-        title: 'Orçamentos',
-        path: '/manutencao?tab=orcamentos',
-        icon: FileSpreadsheet,
-        iconColor: 'text-teal-600 dark:text-teal-400',
-        keywords: 'orcamentos cotacoes comparativo prestadores servicos',
-      },
-      {
-        id: 'manut-projetos',
-        title: 'Projetos & Obras',
-        path: '/manutencao?tab=projetos',
-        icon: FolderKanban,
-        iconColor: 'text-fuchsia-600 dark:text-fuchsia-400',
-        keywords: 'projetos reforma obra construcao etapas',
-      },
-      {
-        id: 'manut-inventario',
-        title: 'Inventário & Contatos',
-        path: '/manutencao?tab=inventario',
-        icon: Boxes,
-        iconColor: 'text-indigo-600 dark:text-indigo-400',
-        keywords: 'inventario bens eletrodomesticos voltagem serie contatos prestadores eletricista encanador',
+        keywords: 'casa reparos consertos projetos reforma obra orcamentos torneira fechadura eletrica hidraulica',
       },
     ],
   },
@@ -249,9 +225,9 @@ const SEARCH_SHORTCUTS: NavItem[] = [
   { id: 'sh-sos', title: 'Cartão S.O.S. Emergência', path: '/saude?sos=1', icon: ShieldAlert, iconColor: 'text-rose-600', keywords: 'sos emergencia alergia sangue samu bombeiros hospital', isEmergency: true },
   { id: 'sh-cartoes', title: 'Cartões & Faturas', path: '/financas?tab=cartoes', icon: CreditCard, iconColor: 'text-amber-600', keywords: 'cartoes credito fatura limite' },
   { id: 'sh-rateio', title: 'Equilíbrio & Rateio', path: '/financas?tab=rateio', icon: Scale, iconColor: 'text-indigo-600', keywords: 'rateio divisao acerto proporcional' },
-  { id: 'sh-garagem', title: 'Veículos & Preventivas', path: '/manutencao?tab=garagem', icon: Car, iconColor: 'text-amber-600', keywords: 'carro veiculo garagem revisao oleo km' },
-  { id: 'sh-projetos', title: 'Projetos & Obras', path: '/manutencao?tab=projetos', icon: FolderKanban, iconColor: 'text-fuchsia-600', keywords: 'projetos obra reforma' },
-  { id: 'sh-contatos', title: 'Contatos & Prestadores', path: '/manutencao?tab=contatos', icon: Phone, iconColor: 'text-teal-600', keywords: 'contatos prestadores eletricista encanador chaveiro oficina' },
+  { id: 'sh-garagem', title: 'Veículos & Preventivas', path: '/manutencao/veiculos?tab=preventivas', icon: Car, iconColor: 'text-amber-600', keywords: 'carro veiculo garagem revisao oleo km' },
+  { id: 'sh-projetos', title: 'Projetos & Obras', path: '/manutencao/casa?tab=projetos', icon: FolderKanban, iconColor: 'text-fuchsia-600', keywords: 'projetos obra reforma' },
+  { id: 'sh-reparos', title: 'Reparos da Casa', path: '/manutencao/casa?tab=reparos', icon: Wrench, iconColor: 'text-orange-600', keywords: 'reparos casa manutencao conserto' },
   { id: 'sh-engajamento', title: 'Pontos, Mesada & Enquetes', path: '/viagens-datas?tab=familia', icon: Trophy, iconColor: 'text-amber-500', keywords: 'pontos recompensas mesada enquetes votacao resumo' },
   { id: 'sh-membros', title: 'Membros da Família', path: '/configuracoes?tab=membros', icon: Users, iconColor: 'text-indigo-600', keywords: 'membros usuarios familia renda' },
   { id: 'sh-config', title: 'Configurações & Backup', path: '/configuracoes', icon: Settings, iconColor: 'text-slate-600', keywords: 'configuracoes backup pin categorias perfil google' },
@@ -332,7 +308,7 @@ export const AppSidebar = () => {
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(() => {
     const defaults: Record<string, boolean> = {
       'Meus Favoritos': true,
-      'Casa & Manutenção': true,
+      Manutenção: true,
       Saúde: true,
       'Família & Rotina': true,
       'Financeiro & Documentos': true,
@@ -400,7 +376,7 @@ export const AppSidebar = () => {
     if (!pathMatch) return false;
     if (queryStr) {
       const targetTab = new URLSearchParams(queryStr).get('tab');
-      const currentTab = new URLSearchParams(location.search).get('tab') || (basePath === '/manutencao' ? 'garagem' : '');
+      const currentTab = new URLSearchParams(location.search).get('tab') || '';
       return targetTab === currentTab;
     }
     return true;

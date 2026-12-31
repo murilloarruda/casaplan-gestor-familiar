@@ -380,7 +380,7 @@ interface MaintenanceQuote {
   notes: string | null;
 }
 
-export function QuotesPanel() {
+export function QuotesPanel({ scope = 'home' }: { scope?: 'home' | 'vehicle' } = {}) {
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
   const [modalOpen, setModalOpen] = useState(false);
@@ -399,8 +399,8 @@ export function QuotesPanel() {
   });
 
   const { data } = useQuery({
-    queryKey: ['maintenance-quotes'],
-    queryFn: () => api.get<{ quotes: MaintenanceQuote[] }>('/api/maintenance/quotes'),
+    queryKey: ['maintenance-quotes', scope],
+    queryFn: () => api.get<{ quotes: MaintenanceQuote[] }>(`/api/maintenance/quotes?scope=${scope}`),
   });
 
   const quotes = data?.quotes || [];
@@ -443,8 +443,8 @@ export function QuotesPanel() {
   const saveMutation = useMutation({
     mutationFn: () =>
       editing
-        ? api.put(`/api/maintenance/quotes/${editing.id}`, form)
-        : api.post('/api/maintenance/quotes', form),
+        ? api.put(`/api/maintenance/quotes/${editing.id}`, { ...form, scope })
+        : api.post('/api/maintenance/quotes', { ...form, scope }),
     onSuccess: () => {
       invalidate();
       setModalOpen(false);

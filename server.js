@@ -9769,10 +9769,12 @@ app.delete('/api/calendar/external/:id', authenticate, async (req, res) => {
 // ==============================================================================
 app.get('/api/maintenance/quotes', authenticate, async (req, res) => {
   try {
-    const [rows] = await pool.query(
-      `SELECT * FROM maintenance_quotes WHERE family_id = ? ORDER BY created_at DESC`,
-      [req.familyId]
-    );
+    const scope = req.query?.scope === 'vehicle' ? 'vehicle' : req.query?.scope === 'home' ? 'home' : null;
+    const sql = scope
+      ? `SELECT * FROM maintenance_quotes WHERE family_id = ? AND scope = ? ORDER BY created_at DESC`
+      : `SELECT * FROM maintenance_quotes WHERE family_id = ? ORDER BY created_at DESC`;
+    const params = scope ? [req.familyId, scope] : [req.familyId];
+    const [rows] = await pool.query(sql, params);
     res.json({
       quotes: rows.map((q) => ({ ...q, amount: Number(q.amount || 0) })),
     });
@@ -9788,14 +9790,16 @@ app.post('/api/maintenance/quotes', authenticate, async (req, res) => {
     if (!serviceGroup || !providerName) {
       return res.status(400).json({ error: 'Informe o serviço/item e o nome do prestador ou loja.' });
     }
+    const scope = req.body?.scope === 'vehicle' ? 'vehicle' : 'home';
     const id = uuid();
     await pool.query(
       `INSERT INTO maintenance_quotes
-       (id, family_id, service_group, provider_name, provider_phone, description, amount, delivery_deadline, payment_terms, status, attachment_url, notes, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+       (id, family_id, scope, service_group, provider_name, provider_phone, description, amount, delivery_deadline, payment_terms, status, attachment_url, notes, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
       [
         id,
         req.familyId,
+        scope,
         serviceGroup,
         providerName,
         req.body?.provider_phone ? String(req.body.provider_phone).slice(0, 40) : null,
@@ -9900,6 +9904,107 @@ app.post('/api/maintenance/quotes/:id/approve', authenticate, async (req, res) =
 app.delete('/api/maintenance/quotes/:id', authenticate, async (req, res) => {
   try {
     await pool.query(`DELETE FROM maintenance_quotes WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==============================================================================
+// CADASTRO DE VEÍCULOS DA FAMÍLIA
+// ==============================================================================
+app.get('/api/maintenance/vehicles', authenticate, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT * FROM vehicles WHERE family_id = ? ORDER BY name ASC`,
+      [req.familyId]
+    );
+    res.json({ vehicles: rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/maintenance/vehicles', authenticate, async (req, res) => {
+  try {
+    const name = String(req.body?.name || '').trim().slice(0, 120);
+    if (!name) return res.status(400).json({ error: 'Informe o nome ou apelido do veículo.' });
+    const id = uuid();
+    await pool.query(
+      `INSERT INTO vehicles (
+         id, family_id, name, brand_model, plate, year_model, color, fuel_type, current_km,
+         renavam, chassi, insurance_company, insurance_policy, insurance_expires_at, licensing_month, notes, created_by
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        req.familyId,
+        name,
+        req.body?.brand_model ? String(req.body.brand_model).trim().slice(0, 140) : null,
+        req.body?.plate ? String(req.body.plate).trim().toUpperCase().slice(0, 20) : null,
+        req.body?.year_model ? String(req.body.year_model).trim().slice(0, 20) : null,
+        req.body?.color ? String(req.body.color).trim().slice(0, 40) : null,
+        req.body?.fuel_type ? String(req.body.fuel_type).trim().slice(0, 40) : null,
+        req.body?.current_km ? Number(req.body.current_km) : null,
+        req.body?.renavam ? String(req.body.renavam).trim().slice(0, 40) : null,
+        req.body?.chassi ? String(req.body.chassi).trim().toUpperCase().slice(0, 40) : null,
+        req.body?.insurance_company ? String(req.body.insurance_company).trim().slice(0, 100) : null,
+        req.body?.insurance_policy ? String(req.body.insurance_policy).trim().slice(0, 80) : null,
+        req.body?.insurance_expires_at || null,
+        req.body?.licensing_month ? String(req.body.licensing_month).trim().slice(0, 30) : null,
+        req.body?.notes || null,
+        req.userId,
+      ]
+    );
+    const [[vehicle]] = await pool.query(`SELECT * FROM vehicles WHERE id = ?`, [id]);
+    res.status(201).json({ vehicle });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/maintenance/vehicles/:id', authenticate, async (req, res) => {
+  try {
+    const [[existing]] = await pool.query(
+      `SELECT * FROM vehicles WHERE id = ? AND family_id = ?`,
+      [req.params.id, req.familyId]
+    );
+    if (!existing) return res.status(404).json({ error: 'Veículo não encontrado.' });
+
+    await pool.query(
+      `UPDATE vehicles SET
+         name = ?, brand_model = ?, plate = ?, year_model = ?, color = ?, fuel_type = ?, current_km = ?,
+         renavam = ?, chassi = ?, insurance_company = ?, insurance_policy = ?, insurance_expires_at = ?,
+         licensing_month = ?, notes = ?
+       WHERE id = ? AND family_id = ?`,
+      [
+        req.body?.name !== undefined ? String(req.body.name).trim().slice(0, 120) : existing.name,
+        req.body?.brand_model !== undefined ? req.body.brand_model || null : existing.brand_model,
+        req.body?.plate !== undefined ? (req.body.plate ? String(req.body.plate).toUpperCase() : null) : existing.plate,
+        req.body?.year_model !== undefined ? req.body.year_model || null : existing.year_model,
+        req.body?.color !== undefined ? req.body.color || null : existing.color,
+        req.body?.fuel_type !== undefined ? req.body.fuel_type || null : existing.fuel_type,
+        req.body?.current_km !== undefined ? (req.body.current_km !== '' && req.body.current_km !== null ? Number(req.body.current_km) : null) : existing.current_km,
+        req.body?.renavam !== undefined ? req.body.renavam || null : existing.renavam,
+        req.body?.chassi !== undefined ? (req.body.chassi ? String(req.body.chassi).toUpperCase() : null) : existing.chassi,
+        req.body?.insurance_company !== undefined ? req.body.insurance_company || null : existing.insurance_company,
+        req.body?.insurance_policy !== undefined ? req.body.insurance_policy || null : existing.insurance_policy,
+        req.body?.insurance_expires_at !== undefined ? req.body.insurance_expires_at || null : existing.insurance_expires_at,
+        req.body?.licensing_month !== undefined ? req.body.licensing_month || null : existing.licensing_month,
+        req.body?.notes !== undefined ? req.body.notes || null : existing.notes,
+        req.params.id,
+        req.familyId,
+      ]
+    );
+    const [[fresh]] = await pool.query(`SELECT * FROM vehicles WHERE id = ?`, [req.params.id]);
+    res.json({ vehicle: fresh });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/maintenance/vehicles/:id', authenticate, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM vehicles WHERE id = ? AND family_id = ?`, [req.params.id, req.familyId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });

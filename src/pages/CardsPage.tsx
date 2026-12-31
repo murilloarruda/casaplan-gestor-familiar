@@ -35,11 +35,13 @@ const CARD_COLORS = ['#1e293b', '#4c1d95', '#0f766e', '#991b1b', '#1d4ed8', '#b4
 export default function CardsPage({
   embedded = false,
   controlledMonth,
+  onMonthChange,
   lens = 'family',
   defaultSplitMode = 'proportional',
 }: {
   embedded?: boolean;
   controlledMonth?: string;
+  onMonthChange?: (m: string) => void;
   lens?: FinanceLens;
   defaultSplitMode?: 'proportional' | 'equal';
 } = {}) {
@@ -48,6 +50,10 @@ export default function CardsPage({
   const confirmDialog = useConfirm();
   const [internalMonth, setInternalMonth] = useState(getCurrentMonth());
   const month = controlledMonth || internalMonth;
+  const setMonth = (next: string) => {
+    setInternalMonth(next);
+    onMonthChange?.(next);
+  };
 
   // Modal Novo Cartão
   const [createOpen, setCreateOpen] = useState(false);
@@ -360,9 +366,38 @@ export default function CardsPage({
                       </div>
                     </div>
 
-                    <div className="flex items-end justify-between">
+                    <div className="flex items-end justify-between gap-2">
                       <div>
-                        <p className="text-[11px] opacity-80">Fatura de {formatMonthLabel(month)}</p>
+                        <div
+                          className="inline-flex items-center gap-1 rounded-lg bg-black/25 px-1.5 py-0.5 mb-1"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setMonth(shiftMonth(month, -1));
+                            }}
+                            className="p-0.5 rounded hover:bg-white/20 transition-colors cursor-pointer"
+                            title="Mês anterior"
+                          >
+                            <ChevronLeft className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="text-[11px] font-semibold capitalize px-1 min-w-[92px] text-center">
+                            {formatMonthLabel(month)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setMonth(shiftMonth(month, 1));
+                            }}
+                            className="p-0.5 rounded hover:bg-white/20 transition-colors cursor-pointer"
+                            title="Próximo mês"
+                          >
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                         <p className="text-2xl font-bold">{formatCurrency(card.invoice_total)}</p>
                       </div>
                       <div className="text-right text-xs opacity-90">

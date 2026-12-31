@@ -565,6 +565,7 @@ export default function FinanceHubPage() {
               <CardsPage
                 embedded
                 controlledMonth={month}
+                onMonthChange={setMonth}
                 lens={lens}
                 defaultSplitMode={defaultSplitMode}
               />
