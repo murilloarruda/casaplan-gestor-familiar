@@ -91,9 +91,6 @@ export default function HealthHubPage() {
       setCabinetView(true);
       return;
     }
-    if (urlTab === 'sos' || searchParams.get('sos') === '1') {
-      setQuickCardOpen(true);
-    }
     if (urlTab === 'vacinas') { setCabinetView(false); setMemberTab('vacinas'); }
     else if (urlTab === 'corpo') { setCabinetView(false); setMemberTab('corpo'); }
     else if (urlTab === 'meds') { setCabinetView(false); setMemberTab('meds'); }
@@ -136,8 +133,42 @@ export default function HealthHubPage() {
     queryFn: () => api.get<{ members: Array<{ id: string; name: string; color?: string; role?: string }> }>('/api/members'),
   });
 
+  const { data: healthPulse } = useQuery({
+    queryKey: ['health-dashboard-pulse'],
+    queryFn: () =>
+      api.get<{
+        vaccines: Array<{ profile_id: string; name: string; overdue_count: number; due_soon_count: number }>;
+        activeFever: Array<{ id: string; patient_name: string }>;
+        cabinetAlerts: Array<{ id: string; name: string }>;
+        checkupAlerts?: Array<{ id: string; profile_id?: string; profile_name: string }>;
+        lowContinuousMeds?: Array<{ id: string; profile_id?: string; profile_name: string }>;
+      }>('/api/health/dashboard-pulse'),
+  });
+
   const profiles = profilesData?.profiles || [];
   const familyMembers = (membersData?.members || []).filter((m) => m.role !== 'tablet');
+
+  const pendingByProfile = useMemo(() => {
+    const map: Record<string, { vaccines: number; fever: number; meds: number; checkups: number; total: number }> = {};
+    for (const p of profiles) {
+      const pName = (p.name || '').trim().toLowerCase();
+      const vac = (healthPulse?.vaccines || []).find((v) => v.profile_id === p.id);
+      const vaccines = (vac?.overdue_count || 0) + (vac?.due_soon_count || 0);
+      const fever = (healthPulse?.activeFever || []).filter(
+        (f) => (f.patient_name || '').trim().toLowerCase() === pName
+      ).length;
+      const meds = (healthPulse?.lowContinuousMeds || []).filter(
+        (m) => (m.profile_id ? m.profile_id === p.id : (m.profile_name || '').trim().toLowerCase() === pName)
+      ).length;
+      const checkups = (healthPulse?.checkupAlerts || []).filter(
+        (c) => (c.profile_id ? c.profile_id === p.id : (c.profile_name || '').trim().toLowerCase() === pName)
+      ).length;
+      map[p.id] = { vaccines, fever, meds, checkups, total: vaccines + fever + meds + checkups };
+    }
+    return map;
+  }, [profiles, healthPulse]);
+
+  const cabinetAlertsCount = healthPulse?.cabinetAlerts?.length || 0;
 
   useEffect(() => {
     if (profiles.length === 0) {
@@ -331,17 +362,9 @@ export default function HealthHubPage() {
     <div className="min-h-screen print:min-h-0">
       <PageHeader
         title="Família"
-        subtitle="Prontuários individuais (adulto, criança e pet), farmacinha coletiva da casa e ficha S.O.S."
+        subtitle="Prontuários individuais (adulto, criança e pet) e farmacinha coletiva da casa"
         actions={
           <div className="flex items-center gap-1.5 print:hidden">
-            <Button
-              size="sm"
-              onClick={() => setQuickCardOpen(true)}
-              className="gap-1.5 h-8 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white"
-            >
-              <Stethoscope className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Ficha S.O.S.</span>
-            </Button>
             <Button
               size="sm"
               onClick={() => openCreateProfile()}
@@ -361,6 +384,7 @@ export default function HealthHubPage() {
             const isSelected = !cabinetView && p.id === activeProfile?.id;
             const meta = TYPE_META[p.profile_type || 'child'];
             const TypeIcon = meta.icon;
+            const memberPending = pendingByProfile[p.id]?.total || 0;
             return (
               <button
                 key={p.id}
@@ -371,7 +395,7 @@ export default function HealthHubPage() {
                   setSearchParams({ tab: memberTab }, { replace: true });
                 }}
                 className={cn(
-                  'flex items-center gap-2.5 pl-2 pr-3.5 py-2 rounded-2xl border transition-all shrink-0 cursor-pointer',
+                  'relative flex items-center gap-2.5 pl-2 pr-3.5 py-2 rounded-2xl border transition-all shrink-0 cursor-pointer',
                   isSelected
                     ? 'bg-card border-teal-500/70 border-b-[3px] shadow-sm ring-1 ring-teal-500/25'
                     : 'bg-card/70 hover:bg-card border-border/80 opacity-85 hover:opacity-100'
@@ -394,6 +418,14 @@ export default function HealthHubPage() {
                     {meta.label} • {formatChildAge(p.birth_date)}
                   </p>
                 </div>
+                {memberPending > 0 && (
+                  <span
+                    title={`${memberPending} pendência(s) de saúde`}
+                    className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white border border-red-700 text-[10px] font-black tabular-nums shadow-xs shrink-0"
+                  >
+                    {memberPending}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -418,6 +450,14 @@ export default function HealthHubPage() {
               <p className="text-xs font-extrabold leading-tight">Farmacinha</p>
               <p className="text-[10px] text-muted-foreground leading-tight">Estoque da casa</p>
             </div>
+            {cabinetAlertsCount > 0 && (
+              <span
+                title={`${cabinetAlertsCount} alerta(s) na farmacinha`}
+                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white border border-red-700 text-[10px] font-black tabular-nums shadow-xs shrink-0"
+              >
+                {cabinetAlertsCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -568,12 +608,27 @@ export default function HealthHubPage() {
                       </TabsTrigger>
                       <TabsTrigger value="vacinas" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Syringe className="w-4 h-4 text-cyan-600" /> Vacinas
+                        {(pendingByProfile[activeProfile.id]?.vaccines || 0) > 0 && (
+                          <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black tabular-nums">
+                            {pendingByProfile[activeProfile.id].vaccines}
+                          </span>
+                        )}
                       </TabsTrigger>
                       <TabsTrigger value="meds" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Pill className="w-4 h-4 text-indigo-600" /> Medicações
+                        {(pendingByProfile[activeProfile.id]?.meds || 0) > 0 && (
+                          <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black tabular-nums">
+                            {pendingByProfile[activeProfile.id].meds}
+                          </span>
+                        )}
                       </TabsTrigger>
                       <TabsTrigger value="sintomas" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Thermometer className="w-4 h-4 text-rose-600" /> Sintomas
+                        {(pendingByProfile[activeProfile.id]?.fever || 0) > 0 && (
+                          <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black tabular-nums">
+                            {pendingByProfile[activeProfile.id].fever}
+                          </span>
+                        )}
                       </TabsTrigger>
                       <TabsTrigger value="crescimento" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Ruler className="w-4 h-4 text-emerald-600" /> Crescimento OMS
@@ -595,12 +650,27 @@ export default function HealthHubPage() {
                       </TabsTrigger>
                       <TabsTrigger value="meds" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Pill className="w-4 h-4 text-indigo-600" /> Medicações
+                        {(pendingByProfile[activeProfile.id]?.meds || 0) > 0 && (
+                          <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black tabular-nums">
+                            {pendingByProfile[activeProfile.id].meds}
+                          </span>
+                        )}
                       </TabsTrigger>
                       <TabsTrigger value="sintomas" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Thermometer className="w-4 h-4 text-rose-600" /> Sintomas
+                        {(pendingByProfile[activeProfile.id]?.fever || 0) > 0 && (
+                          <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black tabular-nums">
+                            {pendingByProfile[activeProfile.id].fever}
+                          </span>
+                        )}
                       </TabsTrigger>
                       <TabsTrigger value="crescimento" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <CalendarCheck2 className="w-4 h-4 text-emerald-600" /> Check-ups &amp; Vacinas
+                        {((pendingByProfile[activeProfile.id]?.checkups || 0) + (pendingByProfile[activeProfile.id]?.vaccines || 0)) > 0 && (
+                          <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black tabular-nums">
+                            {(pendingByProfile[activeProfile.id]?.checkups || 0) + (pendingByProfile[activeProfile.id]?.vaccines || 0)}
+                          </span>
+                        )}
                       </TabsTrigger>
                     </TabsList>
                   ) : (
@@ -610,12 +680,27 @@ export default function HealthHubPage() {
                       </TabsTrigger>
                       <TabsTrigger value="meds" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Pill className="w-4 h-4 text-indigo-600" /> Medicações
+                        {(pendingByProfile[activeProfile.id]?.meds || 0) > 0 && (
+                          <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black tabular-nums">
+                            {pendingByProfile[activeProfile.id].meds}
+                          </span>
+                        )}
                       </TabsTrigger>
                       <TabsTrigger value="sintomas" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Thermometer className="w-4 h-4 text-rose-600" /> Sintomas
+                        {(pendingByProfile[activeProfile.id]?.fever || 0) > 0 && (
+                          <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black tabular-nums">
+                            {pendingByProfile[activeProfile.id].fever}
+                          </span>
+                        )}
                       </TabsTrigger>
                       <TabsTrigger value="crescimento" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <CalendarCheck2 className="w-4 h-4 text-emerald-600" /> Peso, Vacinas &amp; Vet
+                        {((pendingByProfile[activeProfile.id]?.checkups || 0) + (pendingByProfile[activeProfile.id]?.vaccines || 0)) > 0 && (
+                          <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black tabular-nums">
+                            {(pendingByProfile[activeProfile.id]?.checkups || 0) + (pendingByProfile[activeProfile.id]?.vaccines || 0)}
+                          </span>
+                        )}
                       </TabsTrigger>
                       <TabsTrigger value="exames" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <FileText className="w-4 h-4 text-sky-600" /> Exames &amp; Laudos

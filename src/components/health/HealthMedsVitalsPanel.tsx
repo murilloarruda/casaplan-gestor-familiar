@@ -77,6 +77,9 @@ export function HealthMedsVitalsPanel({
     start_date: new Date().toISOString().slice(0, 10),
     notes: '',
   });
+  const [launchFinance, setLaunchFinance] = useState(false);
+  const [financeCost, setFinanceCost] = useState('');
+  const [financeDeductible, setFinanceDeductible] = useState(true);
 
   // Modal Sinais Vitais (Adulto)
   const [vitalOpen, setVitalOpen] = useState(false);
@@ -119,15 +122,43 @@ export function HealthMedsVitalsPanel({
     }));
 
   const saveMedMutation = useMutation({
-    mutationFn: () =>
-      editingMedId
-        ? api.put(`/api/health/medications/${editingMedId}`, medForm)
-        : api.post('/api/health/medications', { ...medForm, profile_id: profile.id }),
+    mutationFn: async () => {
+      const saved = editingMedId
+        ? await api.put(`/api/health/medications/${editingMedId}`, medForm)
+        : await api.post('/api/health/medications', { ...medForm, profile_id: profile.id });
+
+      if (!editingMedId && launchFinance && Number(financeCost.replace(',', '.')) > 0) {
+        await api.post('/api/transactions', {
+          title: `Farmácia: ${medForm.name.trim()} (${profile.name})`,
+          type: 'expense',
+          amount: Number(financeCost.replace(',', '.')),
+          due_date: new Date().toISOString().slice(0, 10),
+          status: 'paid',
+          payment_method: 'pix',
+          split_type: 'proportional',
+          is_deductible: financeDeductible,
+        });
+      }
+      return saved;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['health-medications', profile.id] });
-      toast.success(editingMedId ? 'Medicação atualizada!' : 'Medicação registrada!');
+      queryClient.invalidateQueries({ queryKey: ['health-dashboard-pulse'] });
+      if (launchFinance) {
+        queryClient.invalidateQueries({ queryKey: ['transactions'] });
+        queryClient.invalidateQueries({ queryKey: ['finance-summary'] });
+      }
+      toast.success(
+        editingMedId
+          ? 'Medicação atualizada!'
+          : launchFinance && Number(financeCost.replace(',', '.')) > 0
+            ? 'Medicação registrada e gasto lançado em Finanças!'
+            : 'Medicação registrada!'
+      );
       setMedOpen(false);
       setEditingMedId(null);
+      setLaunchFinance(false);
+      setFinanceCost('');
       setMedForm((p) => ({
         ...p,
         name: '',
@@ -154,12 +185,18 @@ export function HealthMedsVitalsPanel({
   const patchMedMutation = useMutation({
     mutationFn: ({ id, payload }: { id: string; payload: any }) =>
       api.patch(`/api/health/medications/${id}`, payload),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['health-medications', profile.id] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['health-medications', profile.id] });
+      queryClient.invalidateQueries({ queryKey: ['health-dashboard-pulse'] });
+    },
   });
 
   const deleteMedMutation = useMutation({
     mutationFn: (id: string) => api.delete(`/api/health/medications/${id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['health-medications', profile.id] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['health-medications', profile.id] });
+      queryClient.invalidateQueries({ queryKey: ['health-dashboard-pulse'] });
+    },
   });
 
   const addVitalMutation = useMutation({
@@ -587,6 +624,41 @@ export function HealthMedsVitalsPanel({
                   <Label>Início</Label>
                   <Input type="date" value={medForm.start_date} onChange={(e) => setMedForm((p) => ({ ...p, start_date: e.target.value }))} />
                 </div>
+              </div>
+            )}
+
+            {!editingMedId && (
+              <div className="p-3 rounded-xl border bg-emerald-500/[0.05] border-emerald-500/25 space-y-2">
+                <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={launchFinance}
+                    onChange={(e) => setLaunchFinance(e.target.checked)}
+                    className="rounded border-input"
+                  />
+                  <span>Lançar gasto desta medicação em Finanças</span>
+                </label>
+                {launchFinance && (
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <Input
+                      type="number"
+                      step="0.01"
+                      placeholder="Valor R$ (ex: 48,90)"
+                      value={financeCost}
+                      onChange={(e) => setFinanceCost(e.target.value)}
+                      className="h-8 text-xs"
+                    />
+                    <label className="flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={financeDeductible}
+                        onChange={(e) => setFinanceDeductible(e.target.checked)}
+                        className="rounded border-input"
+                      />
+                      <span>Dedutível IRPF</span>
+                    </label>
+                  </div>
+                )}
               </div>
             )}
           </div>

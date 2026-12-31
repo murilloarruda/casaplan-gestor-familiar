@@ -60,12 +60,18 @@ import { PageHeader } from '@/components/PageHeader';
 import { GuidedPeaceBar } from '@/components/GuidedPeaceBar';
 import { CockpitCluster } from '@/components/dashboard/CockpitCluster';
 import { TodayRoutinesCard } from '@/components/dashboard/TodayRoutinesCard';
+import { HourlyWeatherCard, ForecastResponse } from '@/components/weather/HourlyWeatherCard';
 import {
   TabletDisplaySettingsDialog,
   TabletLayoutPreferences,
   TabletWidgetId,
   loadTabletLayoutPreferences,
   saveTabletLayoutPreferences,
+  DesktopDisplaySettingsDialog,
+  DesktopWidgetConfig,
+  DesktopWidgetId,
+  loadDesktopWidgets,
+  saveDesktopWidgets,
 } from '@/components/dashboard/TabletDisplaySettingsDialog';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -112,11 +118,21 @@ export default function DashboardPage() {
   const [pinUnlocked, setPinUnlocked] = useState(() => isPinCurrentlyUnlocked());
   const [tabletLayout, setTabletLayout] = useState<TabletLayoutPreferences>(() => loadTabletLayoutPreferences());
   const [tabletSettingsOpen, setTabletSettingsOpen] = useState(false);
+  const [desktopWidgets, setDesktopWidgets] = useState<DesktopWidgetConfig[]>(() => loadDesktopWidgets());
+  const [desktopSettingsOpen, setDesktopSettingsOpen] = useState(false);
 
   const updateTabletLayout = (next: TabletLayoutPreferences) => {
     setTabletLayout(next);
     saveTabletLayoutPreferences(next);
   };
+
+  const updateDesktopWidgets = (next: DesktopWidgetConfig[]) => {
+    setDesktopWidgets(next);
+    saveDesktopWidgets(next);
+  };
+
+  const showWidget = (id: DesktopWidgetId) =>
+    desktopWidgets.find((w) => w.id === id)?.enabled ?? true;
 
   useEffect(() => {
     const sync = () => setPinUnlocked(isPinCurrentlyUnlocked());
@@ -208,7 +224,14 @@ export default function DashboardPage() {
   const { data: weather, isFetching } = useQuery({
     queryKey: ['weather'],
     queryFn: () => api.get<any>('/api/weather'),
-    staleTime: 10 * 60_000,
+    staleTime: (query) => (query.state.data?.temperature == null ? 0 : 10 * 60_000),
+    refetchInterval: (query) => (query.state.data?.temperature == null ? 30_000 : 15 * 60_000),
+  });
+
+  const { data: forecastData, isLoading: isForecastLoading } = useQuery({
+    queryKey: ['weather-forecast'],
+    queryFn: () => api.get<ForecastResponse>('/api/weather/forecast'),
+    staleTime: 15 * 60_000,
     refetchInterval: 15 * 60_000,
   });
 
@@ -250,6 +273,40 @@ export default function DashboardPage() {
   });
 
   const [speaking, setSpeaking] = useState(false);
+
+  const handleRestockBasics = async () => {
+    const allShop = shopData?.items || [];
+    const pendingNames = new Set(allShop.filter((i: any) => !i.is_checked).map((i: any) => String(i.name).toLowerCase()));
+    const checkedHistory = allShop
+      .filter((i: any) => i.is_checked && !pendingNames.has(String(i.name).toLowerCase()))
+      .slice(0, 5);
+
+    const toAdd =
+      checkedHistory.length > 0
+        ? checkedHistory.map((i: any) => ({ name: i.name, quantity: i.quantity || '1 un', category: i.category || 'Mercado' }))
+        : [
+            { name: 'Leite', quantity: '2 L', category: 'Mercado' },
+            { name: 'Pão', quantity: '1 un', category: 'Padaria' },
+            { name: 'Ovos', quantity: '12 un', category: 'Mercado' },
+            { name: 'Café', quantity: '1 pct', category: 'Mercado' },
+            { name: 'Arroz', quantity: '1 pct', category: 'Mercado' },
+          ].filter((s) => !pendingNames.has(s.name.toLowerCase()));
+
+    if (toAdd.length === 0) {
+      toast.info('Os itens básicos já estão na lista!');
+      return;
+    }
+
+    try {
+      for (const item of toAdd) {
+        await api.post('/api/shopping', item);
+      }
+      queryClient.invalidateQueries({ queryKey: ['shopping'] });
+      toast.success(`🛒 ${toAdd.length} item(ns) básicos adicionados à lista!`);
+    } catch (err: any) {
+      toast.error(err.message || 'Erro ao reabastecer lista.');
+    }
+  };
 
   const toggleSpeakBriefing = () => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -413,10 +470,16 @@ export default function DashboardPage() {
 
   const pendingBillsCount = digest?.bills?.length || 0;
   const maintAlertsCount = digest?.alerts?.maintenance?.length || 0;
-  const healthAlertsCount = digest?.alerts?.health?.length || 0;
   const warrantyAlertsCount = digest?.alerts?.warranties?.length || 0;
   const activeFeverCount = healthPulse?.activeFever?.length || 0;
   const overdueVaccinesCount = (healthPulse?.vaccines || []).reduce((acc, v) => acc + (v.overdue_count || 0), 0);
+  const dueSoonVaccinesCount = (healthPulse?.vaccines || []).reduce((acc, v) => acc + (v.due_soon_count || 0), 0);
+  const cabinetAlertsCount = healthPulse?.cabinetAlerts?.length || 0;
+  const checkupAlertsCount = healthPulse?.checkupAlerts?.length || 0;
+  const lowContinuousMedsCount = healthPulse?.lowContinuousMeds?.length || 0;
+  const healthAlertsCount = healthPulse
+    ? activeFeverCount + overdueVaccinesCount + dueSoonVaccinesCount + cabinetAlertsCount + checkupAlertsCount + lowContinuousMedsCount
+    : (digest?.alerts?.health?.length || 0);
 
   const timeFormatted = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
   const dateLabel = now.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -554,12 +617,6 @@ export default function DashboardPage() {
                 <span className="hidden sm:inline text-xs font-bold">Trancar</span>
               </Button>
             )}
-            <Link to="/saude?sos=1">
-              <Button size="sm" className="h-9 gap-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold">
-                <ShieldAlert className="w-4 h-4" />
-                <span className="hidden sm:inline">S.O.S.</span>
-              </Button>
-            </Link>
             <Button size="sm" variant="outline" onClick={toggleTabletFullscreen} className="h-9 bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 font-bold gap-1.5">
               <Minimize2 className="w-4 h-4" />
               <span className="hidden md:inline">Sair Tablet</span>
@@ -592,12 +649,16 @@ export default function DashboardPage() {
                 {speaking ? <VolumeX className="w-3.5 h-3.5 text-amber-600" /> : <Volume2 className="w-3.5 h-3.5 text-teal-600" />}
                 <span className="hidden md:inline">{speaking ? 'Parar Voz' : 'Ouvir Briefing'}</span>
               </Button>
-              <Link to="/saude?sos=1">
-                <Button size="sm" className="gap-1.5 h-8 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-2xs">
-                  <ShieldAlert className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">S.O.S.</span>
-                </Button>
-              </Link>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setDesktopSettingsOpen(true)}
+                title="Personalizar cards visíveis no Painel da Casa"
+                className="inline-flex gap-1.5 h-8 text-xs font-bold"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-teal-600" />
+                <span className="hidden md:inline">Personalizar</span>
+              </Button>
               <Button size="sm" onClick={toggleTabletFullscreen} className="hidden sm:inline-flex gap-1.5 h-8 text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-2xs">
                 <MonitorSmartphone className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Modo Tablet</span>
@@ -678,61 +739,17 @@ export default function DashboardPage() {
                     .map((widget) => {
                       const renderCard = (id: TabletWidgetId) => {
                         if (id === 'routines') return <TodayRoutinesCard />;
-                        if (id === 'peace') return <GuidedPeaceBar />;
-                        if (id === 'health') {
-                          const hasHealthAlerts = Boolean(
-                            healthPulse && (
-                              healthPulse.activeFever.length > 0 ||
-                              healthPulse.vaccines.some((v) => v.overdue_count > 0 || v.due_soon_count > 0) ||
-                              healthPulse.cabinetAlerts.length > 0 ||
-                              (healthPulse.checkupAlerts?.length || 0) > 0 ||
-                              (healthPulse.lowContinuousMeds?.length || 0) > 0
-                            )
-                          );
+                        if (id === 'weather') {
                           return (
-                            <Card className="border-rose-500/30 bg-gradient-to-r from-rose-500/[0.06] via-card to-cyan-500/[0.05] border-b-[3px]">
-                              <CardHeader className="flex flex-row items-center justify-between pb-2.5">
-                                <CardTitle className="text-base flex items-center gap-2.5">
-                                  <span className="w-8 h-8 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center">
-                                    <HeartPulse className="w-4 h-4" />
-                                  </span>
-                                  <span>Pulso de Saúde</span>
-                                </CardTitle>
-                                <Link to="/saude" className="text-xs font-bold text-teal-600 hover:underline flex items-center gap-1">
-                                  Abrir <ArrowRight className="w-3 h-3" />
-                                </Link>
-                              </CardHeader>
-                              <CardContent>
-                                {!hasHealthAlerts ? (
-                                  <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-3 text-center">
-                                    Tudo em dia na saúde da família! 💚
-                                  </p>
-                                ) : (
-                                  <div className="flex flex-wrap gap-2 text-xs">
-                                    {healthPulse!.activeFever.map((f) => (
-                                      <Link key={f.id} to="/saude?tab=sintomas" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-600 text-white font-bold">
-                                        <Thermometer className="w-3.5 h-3.5" />
-                                        <span>{f.patient_name}{f.temperature !== null ? `: ${f.temperature.toFixed(1)}°C` : ''}</span>
-                                      </Link>
-                                    ))}
-                                    {healthPulse!.vaccines.filter((v) => v.overdue_count > 0 || v.due_soon_count > 0).map((v) => (
-                                      <Link key={v.profile_id} to="/saude?tab=vacinas" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-cyan-600/15 border border-cyan-600/30 text-cyan-900 dark:text-cyan-200 font-bold">
-                                        <Syringe className="w-3.5 h-3.5 text-cyan-600" />
-                                        <span>{v.name}: {v.overdue_count > 0 ? `${v.overdue_count} atraso` : `${v.due_soon_count} próx.`}</span>
-                                      </Link>
-                                    ))}
-                                    {healthPulse!.cabinetAlerts.length > 0 && (
-                                      <Link to="/saude?tab=farmacinha" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-900 dark:text-amber-200 font-bold">
-                                        <Pill className="w-3.5 h-3.5 text-amber-600" />
-                                        <span>Farmacinha: {healthPulse!.cabinetAlerts.length} alerta(s)</span>
-                                      </Link>
-                                    )}
-                                  </div>
-                                )}
-                              </CardContent>
-                            </Card>
+                            <HourlyWeatherCard
+                              data={forecastData}
+                              isLoading={isForecastLoading}
+                              compact
+                              showLinkToFull
+                            />
                           );
                         }
+                        if (id === 'peace') return <GuidedPeaceBar />;
                         if (id === 'agenda') {
                           return (
                             <Card className="border-b-indigo-600/40">
@@ -932,6 +949,14 @@ export default function DashboardPage() {
               .map((widget) => (
                 <div key={widget.id} className={widget.wide ? 'md:col-span-2 xl:col-span-2' : ''}>
                   {widget.id === 'routines' && <TodayRoutinesCard />}
+                  {widget.id === 'weather' && (
+                    <HourlyWeatherCard
+                      data={forecastData}
+                      isLoading={isForecastLoading}
+                      compact
+                      showLinkToFull
+                    />
+                  )}
                   {widget.id === 'peace' && <GuidedPeaceBar />}
                   {widget.id === 'agenda' && (
                     <Card className="border-b-indigo-600/40">
@@ -1025,30 +1050,6 @@ export default function DashboardPage() {
                       </CardContent>
                     </Card>
                   )}
-                  {widget.id === 'health' && (
-                    <Card className="border-rose-500/30">
-                      <CardHeader className="flex flex-row items-center justify-between pb-2.5">
-                        <CardTitle className="text-base flex items-center gap-2.5">
-                          <span className="w-8 h-8 rounded-xl bg-rose-500/15 text-rose-600 flex items-center justify-center"><HeartPulse className="w-4 h-4" /></span>
-                          <span>Pulso de Saúde</span>
-                        </CardTitle>
-                        <Link to="/saude" className="text-xs font-bold text-teal-600 hover:underline">Abrir →</Link>
-                      </CardHeader>
-                      <CardContent className="text-xs">
-                        {activeFeverCount > 0 || overdueVaccinesCount > 0 || (healthPulse?.cabinetAlerts?.length || 0) > 0 ? (
-                          <div className="flex flex-wrap gap-2">
-                            {activeFeverCount > 0 && <Badge variant="destructive">🌡️ {activeFeverCount} febre ativa</Badge>}
-                            {overdueVaccinesCount > 0 && <Badge className="bg-cyan-600 text-white">💉 {overdueVaccinesCount} vacina(s)</Badge>}
-                            {(healthPulse?.cabinetAlerts?.length || 0) > 0 && <Badge className="bg-amber-600 text-white">💊 {healthPulse!.cabinetAlerts.length} farmacinha</Badge>}
-                          </div>
-                        ) : (
-                          <p className="text-muted-foreground font-semibold text-center py-3">
-                    Sem alertas de saúde no momento.
-                  </p>
-                        )}
-                      </CardContent>
-                    </Card>
-                  )}
                   {widget.id === 'notes' && (
                     <Card>
                       <CardHeader className="flex flex-row items-center justify-between pb-2.5">
@@ -1098,101 +1099,26 @@ export default function DashboardPage() {
         />
 
         {/* Rotina Guiada & Paz em Casa (1 Cômodo por Vez, Máquina, Salva-Janta, Foto Médica, Semáforo Semanal & Preparar Amanhã) */}
-        <GuidedPeaceBar />
-
-        {/* Pulso Vivo de Saúde (Febre ativa 24h, Vacinas pendentes e Farmacinha) */}
-        {healthPulse && (
-          healthPulse.activeFever.length > 0 ||
-          healthPulse.vaccines.some((v) => v.overdue_count > 0 || v.due_soon_count > 0) ||
-          healthPulse.cabinetAlerts.length > 0 ||
-          (healthPulse.checkupAlerts?.length || 0) > 0 ||
-          (healthPulse.lowContinuousMeds?.length || 0) > 0
-        ) && (
-          <Card className="border-rose-500/30 bg-gradient-to-r from-rose-500/[0.06] via-card to-cyan-500/[0.05] border-b-[3px]">
-            <CardContent className="p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
-                  <HeartPulse className="w-5 h-5" />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-xs font-extrabold uppercase tracking-wider text-rose-700 dark:text-rose-300">
-                    Pulso de Saúde da Família
-                  </p>
-                  <div className="flex flex-wrap gap-2 text-xs">
-                    {healthPulse.activeFever.map((f) => (
-                      <Link
-                        key={f.id}
-                        to="/saude?tab=sintomas"
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-600 text-white font-bold shadow-2xs hover:bg-rose-700"
-                      >
-                        <Thermometer className="w-3.5 h-3.5" />
-                        <span>
-                          {f.patient_name}
-                          {f.temperature !== null ? `: ${f.temperature.toFixed(1)}°C` : ''}
-                          {f.next_dose_at ? ` • Próx. ${f.medication_name || 'dose'} às ${String(f.next_dose_at).slice(11, 16)}` : ''}
-                        </span>
-                      </Link>
-                    ))}
-                    {healthPulse.vaccines
-                      .filter((v) => v.overdue_count > 0 || v.due_soon_count > 0)
-                      .map((v) => (
-                        <Link
-                          key={v.profile_id}
-                          to="/saude?tab=vacinas"
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-cyan-600/15 border border-cyan-600/30 text-cyan-900 dark:text-cyan-200 font-bold hover:bg-cyan-600/25"
-                        >
-                          <Syringe className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
-                          <span>
-                            {v.name}:{' '}
-                            {v.overdue_count > 0
-                              ? `${v.overdue_count} vacina(s) em atraso`
-                              : `${v.due_soon_count} vacina(s) próx. 30d`}
-                          </span>
-                        </Link>
-                      ))}
-                    {healthPulse.cabinetAlerts.length > 0 && (
-                      <Link
-                        to="/saude?tab=farmacinha"
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-900 dark:text-amber-200 font-bold hover:bg-amber-500/25"
-                      >
-                        <Pill className="w-3.5 h-3.5 text-amber-600" />
-                        <span>Farmacinha: {healthPulse.cabinetAlerts.length} alerta(s) de validade/estoque</span>
-                      </Link>
-                    )}
-                    {(healthPulse.lowContinuousMeds?.length || 0) > 0 && (
-                      <Link
-                        to="/saude?tab=meds"
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-indigo-500/15 border border-indigo-500/35 text-indigo-900 dark:text-indigo-200 font-bold hover:bg-indigo-500/25"
-                      >
-                        <Pill className="w-3.5 h-3.5 text-indigo-600" />
-                        <span>Uso contínuo acabando ({healthPulse.lowContinuousMeds!.length})</span>
-                      </Link>
-                    )}
-                    {(healthPulse.checkupAlerts?.length || 0) > 0 && (
-                      <Link
-                        to="/saude?tab=checkups"
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-teal-500/15 border border-teal-500/35 text-teal-900 dark:text-teal-200 font-bold hover:bg-teal-500/25"
-                      >
-                        <HeartPulse className="w-3.5 h-3.5 text-teal-600" />
-                        <span>{healthPulse.checkupAlerts!.length} check-up(s) pendente(s)</span>
-                      </Link>
-                    )}
-                  </div>
-                </div>
-              </div>
-              <Link to="/saude" className={CARD_ACTION_BTN}>
-                Abrir Saúde <ChevronRight className="w-3.5 h-3.5 text-rose-600" />
-              </Link>
-            </CardContent>
-          </Card>
-        )}
+        {showWidget('peace') && <GuidedPeaceBar />}
 
         {/* Rotinas & Hábitos de Hoje (1 toque no Tablet e Celular) */}
-        <TodayRoutinesCard />
+        {showWidget('routines') && <TodayRoutinesCard />}
+
+        {/* Card de Previsão Hora a Hora (Temperatura + Chuva em linha azul) */}
+        {showWidget('weather') && (
+          <HourlyWeatherCard
+            data={forecastData}
+            isLoading={isForecastLoading}
+            compact
+            showLinkToFull
+          />
+        )}
 
         {/* Grade Operacional Principal: Agenda, Tarefas, Escola/Mochila + Cardápio */}
+        {(showWidget('agenda') || showWidget('tasks') || showWidget('school') || showWidget('meals')) && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           {/* Agenda & Aniversários (agrupada em Hoje | Amanhã | Próximos dias) */}
+          {showWidget('agenda') && (
           <Card className="border-b-indigo-600/45">
             <CardHeader className="flex flex-row items-center justify-between pb-3">
               <CardTitle className="text-base flex items-center gap-2.5">
@@ -1274,8 +1200,10 @@ export default function DashboardPage() {
               )}
             </CardContent>
           </Card>
+          )}
 
           {/* Tarefas da Casa (Interativo + Progresso + Criação Rápida) */}
+          {showWidget('tasks') && (
           <Card className="border-b-teal-600/45">
             <CardHeader className="flex flex-row items-center justify-between pb-2.5">
               <CardTitle className="text-base flex items-center gap-2.5">
@@ -1388,9 +1316,12 @@ export default function DashboardPage() {
               )}
             </CardContent>
           </Card>
+          )}
 
           {/* Escola (Hoje | Amanhã + Provas) + Cardápio */}
+          {(showWidget('school') || showWidget('meals')) && (
           <div className="space-y-5">
+            {showWidget('school') && (
             <Card className="border-b-violet-600/45">
               <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2.5">
                 <CardTitle className="text-base flex items-center gap-2">
@@ -1426,6 +1357,12 @@ export default function DashboardPage() {
                 </div>
               </CardHeader>
               <CardContent className="space-y-2">
+                {(weather?.rainAlert || (weather?.rainProbability ?? 0) >= 60) && (
+                  <div className="p-2.5 rounded-xl border bg-sky-500/10 border-sky-500/35 text-xs font-bold text-sky-900 dark:text-sky-200 flex items-center gap-2">
+                    <Umbrella className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                    <span>Chuva prevista ({weather?.rainProbability ?? 0}%) — colocar capa/guarda-chuva na mochila!</span>
+                  </div>
+                )}
                 {tomorrowAssignments.length > 0 && (
                   <div className="p-2.5 rounded-xl border bg-amber-500/12 border-amber-500/35 space-y-1 text-xs">
                     <p className="font-extrabold text-[10px] uppercase tracking-wider text-amber-800 dark:text-amber-300">
@@ -1458,7 +1395,9 @@ export default function DashboardPage() {
                 )}
               </CardContent>
             </Card>
+            )}
 
+            {showWidget('meals') && (
             <Card className="border-b-orange-600/45">
               <CardHeader className="flex flex-row items-center justify-between pb-2.5">
                 <CardTitle className="text-base flex items-center gap-2.5">
@@ -1499,12 +1438,17 @@ export default function DashboardPage() {
                 )}
               </CardContent>
             </Card>
+            )}
           </div>
+          )}
         </div>
+        )}
 
         {/* Linha Inferior: Mercado Rápido + Mural de Recados */}
+        {(showWidget('market') || showWidget('notes')) && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {/* Novo Card: Mercado Rápido */}
+          {showWidget('market') && (
           <Card className="border-b-orange-500/45">
             <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2.5">
               <CardTitle className="text-base flex items-center gap-2.5">
@@ -1524,9 +1468,14 @@ export default function DashboardPage() {
               {pendingShopItems.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-emerald-500/35 bg-emerald-500/8 py-5 px-3 text-center space-y-2">
                   <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">Despensa abastecida! Lista vazia 🎉</p>
-                  <button type="button" onClick={() => openQuickAction()} className={CARD_ACTION_BTN}>
-                    <Plus className="w-3.5 h-3.5 text-teal-600" /> Adicionar item
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button type="button" onClick={() => openQuickAction('shopping')} className={CARD_ACTION_BTN}>
+                      <Plus className="w-3.5 h-3.5 text-teal-600" /> Adicionar item
+                    </button>
+                    <button type="button" onClick={handleRestockBasics} className={CARD_ACTION_BTN}>
+                      <RefreshCw className="w-3.5 h-3.5 text-orange-600" /> Reabastecer básicos
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <>
@@ -1553,20 +1502,25 @@ export default function DashboardPage() {
                       </Link>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <Link to="/alimentacao?tab=shopping&cart=1" className={CARD_ACTION_BTN}>
                       Abrir Modo Carrinho <ChevronRight className="w-3.5 h-3.5 text-orange-600" />
                     </Link>
-                    <button type="button" onClick={() => openQuickAction()} className={CARD_ACTION_BTN}>
+                    <button type="button" onClick={() => openQuickAction('shopping')} className={CARD_ACTION_BTN}>
                       <Plus className="w-3.5 h-3.5 text-teal-600" /> Item rápido
+                    </button>
+                    <button type="button" onClick={handleRestockBasics} className={CARD_ACTION_BTN}>
+                      <RefreshCw className="w-3.5 h-3.5 text-orange-600" /> Reabastecer básicos
                     </button>
                   </div>
                 </>
               )}
             </CardContent>
           </Card>
+          )}
 
           {/* Mural de Recados (sempre visível com atalho + Recado) */}
+          {showWidget('notes') && (
           <Card className="border-b-amber-500/45">
             <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2.5">
               <CardTitle className="text-base flex items-center gap-2.5">
@@ -1614,17 +1568,25 @@ export default function DashboardPage() {
               )}
             </CardContent>
           </Card>
+          )}
         </div>
+        )}
         </>
         )}
       </div>
 
-      {/* Modal de Personalização de Modos de Exibição & Cards do Tablet */}
+        {/* Modal de Personalização de Modos de Exibição & Cards do Tablet */}
       <TabletDisplaySettingsDialog
         open={tabletSettingsOpen}
         onOpenChange={setTabletSettingsOpen}
         prefs={tabletLayout}
         onChange={updateTabletLayout}
+      />
+      <DesktopDisplaySettingsDialog
+        open={desktopSettingsOpen}
+        onOpenChange={setDesktopSettingsOpen}
+        widgets={desktopWidgets}
+        onChange={updateDesktopWidgets}
       />
       <OnboardingWizardModal />
     </div>

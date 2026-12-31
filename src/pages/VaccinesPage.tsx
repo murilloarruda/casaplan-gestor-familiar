@@ -476,6 +476,7 @@ export default function VaccinesPage({
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['vaccine-doses', activeProfile?.id] });
       queryClient.invalidateQueries({ queryKey: ['vaccine-profiles'] });
+      queryClient.invalidateQueries({ queryKey: ['health-dashboard-pulse'] });
       toast.success(
         doseForm.id
           ? 'Registro de vacina atualizado!'
@@ -491,6 +492,7 @@ export default function VaccinesPage({
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['vaccine-doses', activeProfile?.id] });
       queryClient.invalidateQueries({ queryKey: ['vaccine-profiles'] });
+      queryClient.invalidateQueries({ queryKey: ['health-dashboard-pulse'] });
       toast.success('Registro removido. Cronograma atualizado.');
     },
     onError: (err: any) => toast.error(err.message),
@@ -3334,6 +3336,7 @@ export default function VaccinesPage({
           onSaved={() => {
             queryClient.invalidateQueries({ queryKey: ['vaccine-doses'] });
             queryClient.invalidateQueries({ queryKey: ['vaccine-profiles'] });
+            queryClient.invalidateQueries({ queryKey: ['health-dashboard-pulse'] });
           }}
         />
       )}

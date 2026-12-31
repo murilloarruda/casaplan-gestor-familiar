@@ -32,7 +32,6 @@ const QUICK_MENU_ITEMS = [
   { label: 'Rotinas & Hábitos', desc: 'Horários e consistência', path: '/rotinas', icon: Clock, color: 'text-teal-600 bg-teal-500/10' },
   { label: 'Mural de Recados', desc: 'Avisos da casa', path: '/recados', icon: StickyNote, color: 'text-amber-600 bg-amber-500/10' },
   { label: 'Família & Saúde', desc: 'Prontuários e farmacinha', path: '/saude', icon: HeartPulse, color: 'text-rose-600 bg-rose-500/10' },
-  { label: 'Ficha S.O.S.', desc: 'Emergência e remédios', path: '/saude?sos=1', icon: Pill, color: 'text-pink-600 bg-pink-500/10' },
   { label: 'Modo Carrinho', desc: 'Supermercado 1 toque', path: '/alimentacao?tab=shopping&cart=1', icon: ShoppingBag, color: 'text-emerald-600 bg-emerald-500/10' },
   { label: 'Escola', desc: 'Mochila e provas', path: '/escola', icon: GraduationCap, color: 'text-violet-600 bg-violet-500/10' },
   { label: 'Manutenção', desc: 'Veículos, obras e reparos', path: '/manutencao', icon: Car, color: 'text-amber-600 bg-amber-500/10' },

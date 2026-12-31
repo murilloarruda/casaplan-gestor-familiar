@@ -1,6 +1,6 @@
 import { ReactNode, useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, useIsMutating } from '@tanstack/react-query';
 import { ArrowLeft, Plus, WifiOff, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppSidebar } from '@/contexts/SidebarContext';
@@ -9,6 +9,8 @@ import { formatSyncTimeLabel, getLastSyncTimestamp } from '@/lib/offline-cache';
 import { AppSidebar } from './AppSidebar';
 import { MobileBottomNav } from './MobileBottomNav';
 import { QuickActionSheet } from '@/components/QuickActionSheet';
+import { GlobalSearchDialog } from '@/components/GlobalSearchDialog';
+import { JarvisFloatingWidget } from '@/components/JarvisFloatingWidget';
 import { TabletStandbyClock } from '@/components/TabletStandbyClock';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -27,11 +29,13 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
   const { familyName } = useAuth();
   const location = useLocation();
   const queryClient = useQueryClient();
+  const isMutating = useIsMutating();
 
   const [isOffline, setIsOffline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
   const [lastSyncAt, setLastSyncAt] = useState<number | null>(() => getLastSyncTimestamp());
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
 
   useEffect(() => {
     const handleOffline = () => {
@@ -55,16 +59,25 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
     };
   }, [queryClient]);
 
-  // Atalho global de computador Alt + N para Lançamento Rápido de qualquer tela
+  // Atalho global Alt + N (Lançamento Rápido) e Ctrl/Cmd + K (Busca Global)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         setQuickActionOpen(true);
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setGlobalSearchOpen((prev) => !prev);
+      }
     };
+    const openSearch = () => setGlobalSearchOpen(true);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('casaplan-open-search', openSearch);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('casaplan-open-search', openSearch);
+    };
   }, [setQuickActionOpen]);
 
   const [isNightDimmer, setIsNightDimmer] = useState<boolean>(() => {
@@ -111,6 +124,14 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
           !isKioskMode && (isCollapsed ? 'lg:pl-[70px]' : 'lg:pl-64')
         )}
       >
+        {/* Indicador discreto de sincronização em andamento (PWA) */}
+        {!isOffline && isMutating > 0 && (
+          <div className="fixed bottom-20 lg:bottom-4 right-4 z-50 pointer-events-none inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/90 text-white border border-white/15 text-[11px] font-bold shadow-lg backdrop-blur-md print:hidden">
+            <RefreshCw className="w-3 h-3 animate-spin text-teal-400" />
+            <span>Sincronizando...</span>
+          </div>
+        )}
+
         {/* Aviso de Sem Internet com último horário sincronizado (Tablet & PC) */}
         {isOffline && (
           <div className="sticky top-0 z-50 bg-amber-500 text-amber-950 border-b border-amber-600/40 px-4 py-2 flex flex-wrap items-center justify-between gap-2 print:hidden shadow-sm">
@@ -188,6 +209,15 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
         onOpenChange={setQuickActionOpen}
         initialMode={quickActionMode}
       />
+
+      {/* Busca Global Universal (Ctrl+K / Cmd+K) */}
+      <GlobalSearchDialog
+        open={globalSearchOpen}
+        onOpenChange={setGlobalSearchOpen}
+      />
+
+      {/* Botão flutuante do JARVIS em todas as telas */}
+      {!isStandbyClock && <JarvisFloatingWidget />}
 
       {/* Modo Relógio Noturno OLED para Tablet de Parede/Bancada */}
       {isStandbyClock && (

@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -18,6 +19,7 @@ import {
   FolderKanban,
   ArrowUpCircle,
   FileDown,
+  FileSpreadsheet,
   Paperclip,
   User,
   Handshake,
@@ -28,6 +30,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { api, Category, CreditCard, Member, Project, Transaction } from '@/lib/api';
+import { CsvImportDialog } from '@/components/finance/CsvImportDialog';
 import {
   formatCurrency,
   formatDateBR,
@@ -172,6 +175,34 @@ export default function FinancePage({
     enabled: mode !== 'income',
   });
 
+  const { data: peaceHubData } = useQuery({
+    queryKey: ['peace-hub'],
+    queryFn: () =>
+      api.get<{
+        weeklySemaphore?: {
+          weeklyLimit: number;
+          spentThisWeek: number;
+          remainingWeek: number;
+          percentage: number;
+          trafficLight: 'green' | 'yellow' | 'red';
+          masked?: boolean;
+        };
+      }>('/api/routine/peace-hub'),
+    enabled: mode !== 'income',
+  });
+
+  const [editingWeeklyLimit, setEditingWeeklyLimit] = useState(false);
+  const [weeklyLimitInput, setWeeklyLimitInput] = useState('');
+  const updateWeeklyLimitMutation = useMutation({
+    mutationFn: (val: string) => api.put('/api/settings', { weekly_spending_limit: val }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['peace-hub'] });
+      setEditingWeeklyLimit(false);
+      toast.success('Teto semanal atualizado!');
+    },
+    onError: (err: any) => toast.error(err.message || 'Erro ao atualizar teto.'),
+  });
+
   const categories = (catData?.categories || []).filter((c) => c.type === form.type);
   const parentCategories = categories.filter((c) => !c.parent_id);
   const subCategoriesForParent = selectedParentCatId
@@ -180,6 +211,8 @@ export default function FinancePage({
   const members = (membersData?.members || []).filter((m) => m.role !== 'tablet');
   const cards = cardsData?.cards || [];
   const projects = projectsData?.projects || [];
+  const [csvOpen, setCsvOpen] = useState(false);
+  const [showAdvancedTx, setShowAdvancedTx] = useState(false);
 
   const quickCreateCatMutation = useMutation({
     mutationFn: () =>
@@ -405,14 +438,39 @@ export default function FinancePage({
       return { directTransactions: transactions, groupedInvoices: [] };
     }
     const direct: Transaction[] = [];
-    const byCard = new Map<string, { cardId: string; cardName: string; items: Transaction[]; total: number; memberTotal: number; allPaid: boolean }>();
+    const byCard = new Map<
+      string,
+      {
+        cardId: string;
+        cardName: string;
+        dueDay?: number;
+        closingDay?: number;
+        dueDateStr?: string;
+        invoiceStatus: 'paid' | 'overdue' | 'closed' | 'open';
+        items: Transaction[];
+        total: number;
+        memberTotal: number;
+        allPaid: boolean;
+      }
+    >();
 
+    const todayRef = getLocalTodayISO();
     for (const tx of transactions) {
       if (tx.type === 'expense' && tx.credit_card_id) {
         const key = tx.credit_card_id;
+        const cardObj = cards.find((c) => c.id === key);
+        const dueDay = cardObj?.due_day;
+        const closingDay = cardObj?.closing_day;
+        const dueDateStr = dueDay ? `${month}-${String(dueDay).padStart(2, '0')}` : undefined;
+        const closingDateStr = closingDay ? `${month}-${String(closingDay).padStart(2, '0')}` : undefined;
+
         const entry = byCard.get(key) || {
           cardId: key,
-          cardName: tx.card_name || 'Cartão de Crédito',
+          cardName: tx.card_name || cardObj?.name || 'Cartão de Crédito',
+          dueDay,
+          closingDay,
+          dueDateStr,
+          invoiceStatus: 'open' as const,
           items: [],
           total: 0,
           memberTotal: 0,
@@ -424,6 +482,13 @@ export default function FinancePage({
           (entry.memberTotal + (isMemberLens ? getMemberEffectiveAmount(tx, lens) : tx.amount)).toFixed(2)
         );
         if (tx.status !== 'paid') entry.allPaid = false;
+        entry.invoiceStatus = entry.allPaid
+          ? 'paid'
+          : dueDateStr && dueDateStr < todayRef
+            ? 'overdue'
+            : closingDateStr && closingDateStr <= todayRef
+              ? 'closed'
+              : 'open';
         byCard.set(key, entry);
       } else {
         direct.push(tx);
@@ -434,7 +499,7 @@ export default function FinancePage({
       directTransactions: direct,
       groupedInvoices: Array.from(byCard.values()).sort((a, b) => b.total - a.total),
     };
-  }, [transactions, groupCardInvoices, isMemberLens, lens]);
+  }, [transactions, groupCardInvoices, isMemberLens, lens, cards, month]);
 
   // Agrupamento temporal para leitura instantânea (Atrasadas/Hoje → Próximos Vencimentos → Já Pagas)
   const todayISO = getLocalTodayISO();
@@ -727,18 +792,27 @@ export default function FinancePage({
         )}
       >
         <div className="flex items-start gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={() => togglePayMutation.mutate(tx)}
-            className="mt-0.5 shrink-0 transition-transform hover:scale-110 cursor-pointer"
-            title={tx.status === 'paid' ? 'Marcar como pendente' : 'Marcar como pago/recebido'}
-          >
-            {tx.status === 'paid' ? (
-              <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-            ) : (
-              <Circle className="w-5 h-5 text-muted-foreground" />
-            )}
-          </button>
+          {tx.type === 'expense' && tx.credit_card_id ? (
+            <span
+              className="mt-0.5 shrink-0 w-5 h-5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center"
+              title="Compra no cartão de crédito — o pagamento é feito pela fatura"
+            >
+              <CreditCardIcon className="w-3 h-3" />
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => togglePayMutation.mutate(tx)}
+              className="mt-0.5 shrink-0 transition-transform hover:scale-110 cursor-pointer"
+              title={tx.status === 'paid' ? 'Marcar como pendente' : 'Marcar como pago/recebido'}
+            >
+              {tx.status === 'paid' ? (
+                <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+              ) : (
+                <Circle className="w-5 h-5 text-muted-foreground" />
+              )}
+            </button>
+          )}
 
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -980,6 +1054,10 @@ export default function FinancePage({
               </button>
             )}
 
+            <Button variant="outline" size="sm" onClick={() => setCsvOpen(true)} className="h-9 gap-1.5 text-xs font-bold bg-card" title="Importar extrato ou fatura CSV">
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" /> CSV
+            </Button>
+
             <Button variant="outline" size="sm" onClick={exportMonthlyPdf} className="h-9 gap-1.5 text-xs font-bold bg-card">
               <FileDown className="w-3.5 h-3.5" /> PDF
             </Button>
@@ -1088,18 +1166,28 @@ export default function FinancePage({
                                   <Badge variant="outline" className="text-[10px] font-bold">
                                     {inv.items.length} compra(s)
                                   </Badge>
-                                  {inv.allPaid ? (
+                                  {inv.invoiceStatus === 'paid' ? (
                                     <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 text-[10px]">
                                       Paga ✓
                                     </Badge>
+                                  ) : inv.invoiceStatus === 'overdue' ? (
+                                    <Badge variant="destructive" className="text-[10px]">
+                                      Vencida
+                                    </Badge>
+                                  ) : inv.invoiceStatus === 'closed' ? (
+                                    <Badge className="bg-amber-600 text-white text-[10px]">
+                                      Fechada
+                                    </Badge>
                                   ) : (
                                     <Badge className="bg-amber-500/20 text-amber-900 dark:text-amber-300 text-[10px]">
-                                      Aberta
+                                      Em aberto
                                     </Badge>
                                   )}
                                 </div>
                                 <p className="text-[11px] text-muted-foreground">
-                                  Compras agrupadas na fatura do mês
+                                  {inv.dueDateStr
+                                    ? `Vence em ${formatDateBR(inv.dueDateStr)}${inv.closingDay ? ` • Fecha dia ${String(inv.closingDay).padStart(2, '0')}` : ''}`
+                                    : 'Compras agrupadas na fatura do mês'}
                                 </p>
                               </div>
                             </div>
@@ -1126,6 +1214,9 @@ export default function FinancePage({
                                   Pagar Fatura
                                 </Button>
                               )}
+                              <Button asChild size="sm" variant="ghost" className="h-8 text-xs font-bold">
+                                <Link to="/financas?tab=cartoes">Cartões →</Link>
+                              </Button>
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -1379,6 +1470,99 @@ export default function FinancePage({
                     </div>
                   </CardContent>
                 </Card>
+
+                {/* CARD 3: CONTROLE SEMANAL DE GASTOS VARIÁVEIS (Movido do Painel da Casa para Finanças) */}
+                {peaceHubData?.weeklySemaphore && !peaceHubData.weeklySemaphore.masked && (
+                  <Card>
+                    <CardHeader className="pb-2 pt-4 px-4 flex flex-row items-center justify-between gap-2">
+                      <div>
+                        <CardTitle className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
+                          Controle Semanal (Seg a Dom)
+                        </CardTitle>
+                        <p className="text-[10px] text-muted-foreground mt-0.5">
+                          Despesas avulsas (extras/mercado), sem contas fixas
+                        </p>
+                      </div>
+                      {!editingWeeklyLimit && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWeeklyLimitInput(String(peaceHubData.weeklySemaphore!.weeklyLimit));
+                            setEditingWeeklyLimit(true);
+                          }}
+                          className="text-[11px] font-bold text-teal-600 hover:underline inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" /> Teto {formatCurrency(peaceHubData.weeklySemaphore.weeklyLimit)}
+                        </button>
+                      )}
+                    </CardHeader>
+                    <CardContent className="px-4 pb-4 space-y-2.5">
+                      {editingWeeklyLimit ? (
+                        <div className="flex items-center gap-2">
+                          <Input
+                            type="number"
+                            value={weeklyLimitInput}
+                            onChange={(e) => setWeeklyLimitInput(e.target.value)}
+                            className="h-8 text-xs"
+                            placeholder="Ex: 600"
+                          />
+                          <Button
+                            size="sm"
+                            className="h-8 px-3 text-xs bg-teal-600 hover:bg-teal-700 text-white"
+                            disabled={updateWeeklyLimitMutation.isPending}
+                            onClick={() => updateWeeklyLimitMutation.mutate(weeklyLimitInput)}
+                          >
+                            Salvar
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-8 px-2 text-xs"
+                            onClick={() => setEditingWeeklyLimit(false)}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span
+                              className={cn(
+                                'text-sm font-black tabular-nums',
+                                peaceHubData.weeklySemaphore.remainingWeek >= 0
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              )}
+                            >
+                              {peaceHubData.weeklySemaphore.remainingWeek >= 0
+                                ? `Disponível: ${formatCurrency(peaceHubData.weeklySemaphore.remainingWeek)}`
+                                : `Passou ${formatCurrency(Math.abs(peaceHubData.weeklySemaphore.remainingWeek))} do teto`}
+                            </span>
+                            <span className="text-[11px] text-muted-foreground tabular-nums">
+                              {peaceHubData.weeklySemaphore.percentage}%
+                            </span>
+                          </div>
+                          <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                            <div
+                              className={cn(
+                                'h-full rounded-full transition-all duration-500',
+                                peaceHubData.weeklySemaphore.trafficLight === 'red'
+                                  ? 'bg-rose-500'
+                                  : peaceHubData.weeklySemaphore.trafficLight === 'yellow'
+                                    ? 'bg-amber-500'
+                                    : 'bg-emerald-500'
+                              )}
+                              style={{ width: `${Math.min(100, peaceHubData.weeklySemaphore.percentage)}%` }}
+                            />
+                          </div>
+                          <p className="text-[11px] text-muted-foreground tabular-nums">
+                            Usado {formatCurrency(peaceHubData.weeklySemaphore.spentThisWeek)} de {formatCurrency(peaceHubData.weeklySemaphore.weeklyLimit)}
+                          </p>
+                        </>
+                      )}
+                    </CardContent>
+                  </Card>
+                )}
               </>
             ) : (
               <>
@@ -1878,8 +2062,25 @@ export default function FinancePage({
               </div>
             )}
 
-            {/* RECORRÊNCIA / PARCELAS + PRIVACIDADE (SOMENTE QUANDO INDIVIDUAL) */}
+            {/* RECORRÊNCIA / PARCELAS + PRIVACIDADE (COLAPSÁVEL PARA FORMULÁRIO LIMPO) */}
             {(!editing || form.split_type === 'none') && (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedTx((v) => !v)}
+                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl border bg-muted/25 hover:bg-muted/45 text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                >
+                  <span>
+                    Opções avançadas (Parcelas, Recorrência{form.split_type === 'none' ? ' & Privacidade' : ''})
+                  </span>
+                  {showAdvancedTx || form.is_recurring || Number(form.installment_total) > 1 ? (
+                    <ChevronUp className="w-4 h-4" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4" />
+                  )}
+                </button>
+
+                {(showAdvancedTx || form.is_recurring || Number(form.installment_total) > 1) && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {!editing && (
                   <div className="p-3 rounded-xl border bg-muted/20 space-y-2.5">
@@ -1958,6 +2159,8 @@ export default function FinancePage({
                       </SelectContent>
                     </Select>
                   </div>
+                )}
+              </div>
                 )}
               </div>
             )}
@@ -2098,6 +2301,13 @@ export default function FinancePage({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <CsvImportDialog
+        open={csvOpen}
+        onOpenChange={setCsvOpen}
+        categories={catData?.categories || []}
+        cards={cards}
+        existingTransactions={transactions}
+      />
     </div>
   );
 }

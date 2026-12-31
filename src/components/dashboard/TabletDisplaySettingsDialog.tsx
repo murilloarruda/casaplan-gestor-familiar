@@ -8,11 +8,11 @@ export type TabletDisplayMode = 'cockpit-split' | 'classic' | 'wallboard';
 
 export type TabletWidgetId =
   | 'routines'
+  | 'weather'
   | 'agenda'
   | 'tasks'
   | 'school'
   | 'meals'
-  | 'health'
   | 'notes'
   | 'peace';
 
@@ -36,6 +36,11 @@ export const TABLET_WIDGET_META: Record<
     description: 'Checklist diário por membro com 1 toque',
     emoji: '⏰',
   },
+  weather: {
+    label: 'Previsão Hora a Hora',
+    description: 'Gráfico de temperatura e chance de chuva (24h)',
+    emoji: '🌦️',
+  },
   agenda: {
     label: 'Agenda & Aniversários (7 dias)',
     description: 'Compromissos da semana e datas especiais',
@@ -56,11 +61,6 @@ export const TABLET_WIDGET_META: Record<
     description: 'Almoço e jantar planejados para o dia',
     emoji: '🍽️',
   },
-  health: {
-    label: 'Pulso de Saúde',
-    description: 'Febre ativa, vacinas em atraso e farmacinha',
-    emoji: '❤️‍🩹',
-  },
   notes: {
     label: 'Mural de Recados',
     description: 'Post-its coloridos fixados pela família',
@@ -77,11 +77,11 @@ export const DEFAULT_TABLET_LAYOUT: TabletLayoutPreferences = {
   mode: 'cockpit-split',
   widgets: [
     { id: 'routines', enabled: true, wide: true },
+    { id: 'weather', enabled: true, wide: true },
     { id: 'agenda', enabled: true, wide: false },
     { id: 'tasks', enabled: true, wide: false },
     { id: 'school', enabled: true, wide: false },
     { id: 'meals', enabled: true, wide: false },
-    { id: 'health', enabled: true, wide: true },
     { id: 'notes', enabled: true, wide: true },
     { id: 'peace', enabled: false, wide: true },
   ],
@@ -334,6 +334,193 @@ export function TabletDisplaySettingsDialog({ open, onOpenChange, prefs, onChang
 
         <DialogFooter className="flex-row items-center justify-between sm:justify-between gap-2 pt-2">
           <Button type="button" variant="ghost" size="sm" onClick={resetDefaults} className="gap-1.5 text-xs">
+            <RotateCcw className="w-3.5 h-3.5" /> Restaurar Padrão
+          </Button>
+          <Button type="button" onClick={() => onOpenChange(false)} className="bg-teal-600 hover:bg-teal-700 text-white font-bold">
+            Concluir
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ==================== PERSONALIZAÇÃO DE CARDS NO DESKTOP ====================
+export type DesktopWidgetId =
+  | 'peace'
+  | 'routines'
+  | 'weather'
+  | 'agenda'
+  | 'tasks'
+  | 'school'
+  | 'meals'
+  | 'market'
+  | 'notes';
+
+export interface DesktopWidgetConfig {
+  id: DesktopWidgetId;
+  enabled: boolean;
+}
+
+export const DESKTOP_WIDGET_META: Record<
+  DesktopWidgetId,
+  { label: string; description: string; emoji: string }
+> = {
+  peace: {
+    label: 'Rotina Guiada & Semáforo',
+    description: 'Foco 15m, máquina de lavar e semáforo semanal',
+    emoji: '🧺',
+  },
+  routines: {
+    label: 'Rotinas & Hábitos de Hoje',
+    description: 'Checklist diário por membro com 1 toque',
+    emoji: '⏰',
+  },
+  weather: {
+    label: 'Previsão Hora a Hora',
+    description: 'Gráfico de temperatura e chance de chuva (24h)',
+    emoji: '🌦️',
+  },
+  agenda: {
+    label: 'Agenda & Aniversários (7d)',
+    description: 'Compromissos da semana e datas especiais',
+    emoji: '📅',
+  },
+  tasks: {
+    label: 'Tarefas da Casa',
+    description: 'Lista rápida de afazeres pendentes',
+    emoji: '✅',
+  },
+  school: {
+    label: 'Escola & Mochila',
+    description: 'Aulas de hoje/amanhã e itens da mochila',
+    emoji: '🎒',
+  },
+  meals: {
+    label: 'Cardápio de Hoje',
+    description: 'Almoço e jantar planejados para o dia',
+    emoji: '🍽️',
+  },
+  market: {
+    label: 'Mercado Rápido',
+    description: 'Itens pendentes na lista de compras',
+    emoji: '🛒',
+  },
+  notes: {
+    label: 'Mural de Recados',
+    description: 'Post-its fixados pela família',
+    emoji: '📌',
+  },
+};
+
+export const DEFAULT_DESKTOP_WIDGETS: DesktopWidgetConfig[] = [
+  { id: 'peace', enabled: true },
+  { id: 'routines', enabled: true },
+  { id: 'weather', enabled: true },
+  { id: 'agenda', enabled: true },
+  { id: 'tasks', enabled: true },
+  { id: 'school', enabled: true },
+  { id: 'meals', enabled: true },
+  { id: 'market', enabled: true },
+  { id: 'notes', enabled: true },
+];
+
+const DESKTOP_STORAGE_KEY = 'casaplan_desktop_layout_v1';
+
+export function loadDesktopWidgets(): DesktopWidgetConfig[] {
+  try {
+    const raw = localStorage.getItem(DESKTOP_STORAGE_KEY);
+    if (!raw) return DEFAULT_DESKTOP_WIDGETS.map((w) => ({ ...w }));
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return DEFAULT_DESKTOP_WIDGETS.map((w) => ({ ...w }));
+    const seen = new Set<DesktopWidgetId>();
+    const merged: DesktopWidgetConfig[] = [];
+    for (const w of parsed) {
+      if (w?.id && w.id in DESKTOP_WIDGET_META && !seen.has(w.id)) {
+        seen.add(w.id);
+        merged.push({ id: w.id, enabled: Boolean(w.enabled) });
+      }
+    }
+    for (const def of DEFAULT_DESKTOP_WIDGETS) {
+      if (!seen.has(def.id)) merged.push({ ...def });
+    }
+    return merged;
+  } catch {
+    return DEFAULT_DESKTOP_WIDGETS.map((w) => ({ ...w }));
+  }
+}
+
+export function saveDesktopWidgets(widgets: DesktopWidgetConfig[]) {
+  try {
+    localStorage.setItem(DESKTOP_STORAGE_KEY, JSON.stringify(widgets));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+export function DesktopDisplaySettingsDialog({
+  open,
+  onOpenChange,
+  widgets,
+  onChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  widgets: DesktopWidgetConfig[];
+  onChange: (next: DesktopWidgetConfig[]) => void;
+}) {
+  const toggle = (id: DesktopWidgetId, enabled: boolean) => {
+    onChange(widgets.map((w) => (w.id === id ? { ...w, enabled } : w)));
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <SlidersHorizontal className="w-5 h-5 text-teal-600" />
+            Personalizar Painel da Casa
+          </DialogTitle>
+          <DialogDescription>
+            Escolha quais cards aparecem na sua tela inicial para manter o painel enxuto e focado no que você usa.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="divide-y rounded-xl border overflow-hidden bg-card">
+          {widgets.map((widget) => {
+            const meta = DESKTOP_WIDGET_META[widget.id];
+            return (
+              <div
+                key={widget.id}
+                className={`p-3 flex items-center justify-between gap-3 transition-colors ${
+                  widget.enabled ? 'bg-card' : 'bg-muted/30 opacity-70'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <Switch
+                    checked={widget.enabled}
+                    onCheckedChange={(v) => toggle(widget.id, v)}
+                    aria-label={`Exibir ${meta.label}`}
+                  />
+                  <span className="text-lg leading-none select-none">{meta.emoji}</span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold truncate">{meta.label}</p>
+                    <p className="text-[11px] text-muted-foreground truncate">{meta.description}</p>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <DialogFooter className="flex-row items-center justify-between sm:justify-between gap-2 pt-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => onChange(DEFAULT_DESKTOP_WIDGETS.map((w) => ({ ...w })))}
+            className="gap-1.5 text-xs"
+          >
             <RotateCcw className="w-3.5 h-3.5" /> Restaurar Padrão
           </Button>
           <Button type="button" onClick={() => onOpenChange(false)} className="bg-teal-600 hover:bg-teal-700 text-white font-bold">

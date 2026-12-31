@@ -14,8 +14,11 @@ import {
   Shirt,
   Camera,
   StickyNote,
+  Sparkles,
+  Send,
 } from 'lucide-react';
 import { api, Category, Member } from '@/lib/api';
+import { parseNaturalCommand } from '@/lib/jarvis-parser';
 import { getLocalTodayISO } from '@/lib/format';
 import { useAuth } from '@/hooks/useAuth';
 import { useAppSidebar } from '@/contexts/SidebarContext';
@@ -70,6 +73,7 @@ export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActio
     !pinUnlocked;
 
   const [mode, setMode] = useState<QuickMode>('menu');
+  const [naturalText, setNaturalText] = useState('');
   const [listening, setListening] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [photoSubject, setPhotoSubject] = useState('');
@@ -137,6 +141,55 @@ export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActio
     }
   };
 
+  const applyNaturalCommand = async (rawText: string, sourceLabel: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+    const parsed = parseNaturalCommand(trimmed, { allowFinance: !hideFinanceOnLockedTablet });
+
+    if (parsed.mode === 'shopping' && parsed.directShoppingItem) {
+      await api.post('/api/shopping', { name: parsed.directShoppingItem, quantity: '1 un', category: 'Mercado' });
+      queryClient.invalidateQueries({ queryKey: ['shopping'] });
+      toast.success(`${sourceLabel} "${parsed.directShoppingItem}" adicionado à Lista de Compras!`);
+      resetAndClose();
+      return;
+    }
+
+    if (parsed.mode === 'note') {
+      setMode('note');
+      setNoteText(parsed.title);
+      toast.info(`${sourceLabel} Recado preenchido!`);
+      return;
+    }
+
+    if (parsed.mode === 'task') {
+      setMode('task');
+      setTitle(parsed.title);
+      toast.info(`${sourceLabel} Tarefa preenchida!`);
+      return;
+    }
+
+    if (parsed.mode === 'income') {
+      setMode('income');
+      setTitle(parsed.title);
+      if (parsed.amount) setAmount(parsed.amount);
+      toast.info(`${sourceLabel} Entrada preenchida!`);
+      return;
+    }
+
+    if (parsed.mode === 'expense') {
+      setMode('expense');
+      setTitle(parsed.title);
+      if (parsed.amount) setAmount(parsed.amount);
+      setAlreadyPaid(Boolean(parsed.alreadyPaid));
+      toast.info(`${sourceLabel} Despesa preenchida!`);
+      return;
+    }
+
+    setMode('event');
+    setTitle(parsed.title);
+    toast.info(`${sourceLabel} Compromisso preenchido!`);
+  };
+
   const startVoiceCommand = () => {
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRec) {
@@ -152,61 +205,7 @@ export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActio
       const transcript: string = event.results?.[0]?.[0]?.transcript || '';
       setListening(false);
       if (!transcript) return;
-      const lower = transcript.toLowerCase();
-
-      // Detecta lista de compras ("comprar leite", "adicionar café na lista")
-      if (lower.includes('lista de compras') || lower.startsWith('comprar ') || lower.startsWith('adicionar ')) {
-        const cleaned = transcript
-          .replace(/^(adicionar|colocar|coloca|comprar)\s+/i, '')
-          .replace(/\s+(na|para a|à)\s+lista de compras$/i, '')
-          .trim();
-        if (cleaned) {
-          await api.post('/api/shopping', { name: cleaned, quantity: '1 un', category: 'Mercado' });
-          queryClient.invalidateQueries({ queryKey: ['shopping'] });
-          toast.success(`🎙️ "${cleaned}" adicionado à Lista de Compras!`);
-          resetAndClose();
-          return;
-        }
-      }
-
-      // Extrai valor numérico se houver ("gastei 85 reais na farmácia")
-      const numMatch = transcript.match(/(\d+(?:[.,]\d{1,2})?)/);
-      const val = numMatch ? numMatch[1].replace(',', '.') : '';
-
-      if (!hideFinanceOnLockedTablet && (lower.includes('recebi') || lower.includes('salário') || lower.includes('salario') || lower.includes('entrada'))) {
-        setMode('income');
-        setTitle(transcript);
-        if (val) setAmount(val);
-        toast.info(`🎙️ Entendido: "${transcript}"`);
-        return;
-      }
-
-      if (lower.startsWith('recado ') || lower.startsWith('avisar ') || lower.startsWith('aviso ')) {
-        setMode('note');
-        setNoteText(transcript.replace(/^(recado|avisar|aviso)\s+/i, '').trim());
-        toast.info('🎙️ Recado pro Tablet preenchido por voz!');
-        return;
-      }
-
-      if (lower.includes('tarefa') || lower.includes('lembrar')) {
-        setMode('task');
-        setTitle(transcript.replace(/^(tarefa|lembrar de|lembrar)\s+/i, '').trim());
-        toast.info(`🎙️ Tarefa preenchida por voz!`);
-        return;
-      }
-
-      if (val && !hideFinanceOnLockedTablet) {
-        setMode('expense');
-        setAmount(val);
-        setTitle(transcript.replace(/gastei|paguei|reais|r\$/gi, '').replace(numMatch![0], '').trim() || transcript);
-        setAlreadyPaid(lower.includes('gastei') || lower.includes('paguei'));
-        toast.info(`🎙️ Despesa preenchida: "${transcript}"`);
-        return;
-      }
-
-      setMode('event');
-      setTitle(transcript);
-      toast.info(`🎙️ Compromisso preenchido: "${transcript}"`);
+      await applyNaturalCommand(transcript, '🎙️');
     };
 
     recognition.onerror = () => {
@@ -276,6 +275,7 @@ export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActio
 
   const resetAndClose = () => {
     setMode('menu');
+    setNaturalText('');
     setTitle('');
     setAmount('');
     setDate(today);
@@ -386,6 +386,31 @@ export const QuickActionSheet = ({ open, onOpenChange, initialMode }: QuickActio
         <div className="px-4 pb-6">
           {mode === 'menu' ? (
             <div className="space-y-3 pt-2">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!naturalText.trim()) return;
+                  await applyNaturalCommand(naturalText, '✨');
+                  setNaturalText('');
+                }}
+                className="flex items-center gap-2 p-2 rounded-2xl border border-teal-500/35 bg-gradient-to-r from-teal-500/8 to-sky-500/8"
+              >
+                <Sparkles className="w-4 h-4 text-teal-600 shrink-0 ml-1" />
+                <Input
+                  value={naturalText}
+                  onChange={(e) => setNaturalText(e.target.value)}
+                  placeholder={
+                    hideFinanceOnLockedTablet
+                      ? 'Ex: "Comprar leite", "Tarefa tirar lixo", "Recado: sair às 15h"...'
+                      : 'JARVIS: "Mercado 145", "Comprar pão", "Tarefa pagar luz"...'
+                  }
+                  className="h-9 border-0 bg-transparent shadow-none focus-visible:ring-0 text-xs sm:text-sm px-1"
+                />
+                <Button type="submit" size="sm" className="h-8 px-3 bg-teal-600 hover:bg-teal-700 text-white font-bold gap-1 shrink-0">
+                  <Send className="w-3.5 h-3.5" />
+                </Button>
+              </form>
+
               <button
                 type="button"
                 onClick={startVoiceCommand}

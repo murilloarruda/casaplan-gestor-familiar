@@ -33,6 +33,7 @@ const VaultDocumentsPage = lazy(() => import('@/pages/VaultDocumentsPage'));
 const SchoolPage = lazy(() => import('@/pages/SchoolPage'));
 const LifestylePage = lazy(() => import('@/pages/LifestylePage'));
 const SettingsHubPage = lazy(() => import('@/pages/SettingsHubPage'));
+const WeatherPage = lazy(() => import('@/pages/WeatherPage'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -151,6 +152,7 @@ export function App() {
                       <Route path="/" element={<HomeRoute />} />
                       <Route path="/painel" element={<Navigate to="/?tablet=1" replace />} />
                       <Route path="/calendario" element={<ProtectedRoute><CalendarPage /></ProtectedRoute>} />
+                      <Route path="/clima" element={<ProtectedRoute><WeatherPage /></ProtectedRoute>} />
                       <Route path="/tarefas" element={<ProtectedRoute><TasksFamilyHubPage /></ProtectedRoute>} />
                       <Route path="/rotinas" element={<ProtectedRoute><RoutinesPage /></ProtectedRoute>} />
                       <Route path="/recados" element={<ProtectedRoute><NotesPage /></ProtectedRoute>} />

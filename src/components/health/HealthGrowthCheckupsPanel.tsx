@@ -151,6 +151,7 @@ export function HealthGrowthCheckupsPanel({ profile }: { profile: HealthProfile 
     mutationFn: () => api.post<{ added: number }>('/api/health/checkups/seed', { profile_id: profile.id, profile_type: profile.profile_type }),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['health-checkups', profile.id] });
+      queryClient.invalidateQueries({ queryKey: ['health-dashboard-pulse'] });
       toast.success(`${res.added} check-up(s) recomendados adicionados!`);
     },
   });
@@ -180,6 +181,7 @@ export function HealthGrowthCheckupsPanel({ profile }: { profile: HealthProfile 
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['health-checkups', profile.id] });
       queryClient.invalidateQueries({ queryKey: ['calendar-dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['health-dashboard-pulse'] });
       toast.success(editingCkId ? 'Check-up atualizado!' : 'Check-up adicionado!');
       setCkOpen(false);
       resetCkForm();
@@ -190,13 +192,17 @@ export function HealthGrowthCheckupsPanel({ profile }: { profile: HealthProfile 
     mutationFn: (id: string) => api.patch(`/api/health/checkups/${id}/done`, { done_date: today }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['health-checkups', profile.id] });
+      queryClient.invalidateQueries({ queryKey: ['health-dashboard-pulse'] });
       toast.success('Check-up marcado como feito hoje e próximo agendado!');
     },
   });
 
   const deleteCheckupMutation = useMutation({
     mutationFn: (id: string) => api.delete(`/api/health/checkups/${id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['health-checkups', profile.id] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['health-checkups', profile.id] });
+      queryClient.invalidateQueries({ queryKey: ['health-dashboard-pulse'] });
+    },
   });
 
   const saveAdultVacMutation = useMutation({
@@ -219,6 +225,7 @@ export function HealthGrowthCheckupsPanel({ profile }: { profile: HealthProfile 
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['vaccine-doses', profile.id] });
       queryClient.invalidateQueries({ queryKey: ['vaccine-profiles'] });
+      queryClient.invalidateQueries({ queryKey: ['health-dashboard-pulse'] });
       toast.success('Vacina do adulto registrada!');
       setAdultVacOpen(null);
       setAdultVacLot('');

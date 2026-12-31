@@ -14,6 +14,8 @@ import helmet from 'helmet';
 import nodemailer from 'nodemailer';
 import { createRequire } from 'module';
 import { runMigrations } from './scripts/migrate.js';
+import { registerWeatherRoutes, clearWeatherCache } from './server/routes/weather.js';
+import { registerJarvisRoutes } from './server/routes/jarvis.js';
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push');
@@ -1574,7 +1576,7 @@ app.get('/api/transactions', authenticate, requireSensitiveAccess, async (req, r
     const params = [req.familyId];
 
     if (month) {
-      where.push(`(DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?)`);
+      where.push(`((t.credit_card_id IS NULL AND DATE_FORMAT(t.due_date, '%Y-%m') = ?) OR (t.credit_card_id IS NOT NULL AND COALESCE(t.invoice_month, DATE_FORMAT(t.due_date, '%Y-%m')) = ?))`);
       params.push(month, month);
     }
     if (type) { where.push(`t.type = ?`); params.push(type); }
@@ -1867,7 +1869,7 @@ app.post('/api/splits/settle-month', authenticate, requireSensitiveAccess, async
          WHERE t.family_id = ?
            AND s.is_settled = 0
            AND t.type = 'expense' AND t.status = 'paid'
-           AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?)
+           AND ((t.credit_card_id IS NULL AND DATE_FORMAT(t.due_date, '%Y-%m') = ?) OR (t.credit_card_id IS NOT NULL AND COALESCE(t.invoice_month, DATE_FORMAT(t.due_date, '%Y-%m')) = ?))
            AND (
              (s.member_id = ? AND COALESCE(t.paid_by_id, t.owner_id) = ?)
              OR
@@ -1885,7 +1887,7 @@ app.post('/api/splits/settle-month', authenticate, requireSensitiveAccess, async
        WHERE t.family_id = ?
          AND s.is_settled = 0
          AND t.type = 'expense' AND t.status = 'paid'
-         AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?)`,
+         AND ((t.credit_card_id IS NULL AND DATE_FORMAT(t.due_date, '%Y-%m') = ?) OR (t.credit_card_id IS NOT NULL AND COALESCE(t.invoice_month, DATE_FORMAT(t.due_date, '%Y-%m')) = ?))`,
       [req.familyId, targetMonth, targetMonth]
     );
     res.json({ ok: true, settledCount: result.affectedRows || 0 });
@@ -1960,7 +1962,7 @@ app.get('/api/finance/summary', authenticate, requireSensitiveAccess, async (req
   try {
     const month = req.query.month || formatDateOnly(new Date()).slice(0, 7);
     const transactions = await fetchTransactionsWithSplits(
-      `WHERE t.family_id = ? AND (DATE_FORMAT(t.due_date, '%Y-%m') = ? OR t.invoice_month = ?)`,
+      `WHERE t.family_id = ? AND ((t.credit_card_id IS NULL AND DATE_FORMAT(t.due_date, '%Y-%m') = ?) OR (t.credit_card_id IS NOT NULL AND COALESCE(t.invoice_month, DATE_FORMAT(t.due_date, '%Y-%m')) = ?))`,
       [req.familyId, month, month],
       req.userId
     );
@@ -2507,10 +2509,13 @@ app.put('/api/tasks/:id', authenticate, async (req, res) => {
 
     // Se tarefa recorrente foi concluída, gera automaticamente a próxima ocorrência
     if (nextStatus === 'done' && prev.status !== 'done' && prev.is_recurring && prev.recurrence_interval) {
-      const baseDate = prev.due_date || formatDateOnly(new Date());
+      const todayIso = formatDateOnly(new Date());
+      const prevDueIso = prev.due_date ? String(prev.due_date).slice(0, 10) : '';
+      const baseDate = prevDueIso && prevDueIso >= todayIso ? prevDueIso : todayIso;
       let nextDue = addDays(baseDate, 7);
       if (prev.recurrence_interval === 'daily') nextDue = addDays(baseDate, 1);
       if (prev.recurrence_interval === 'monthly') nextDue = addMonths(baseDate, 1);
+      if (prev.recurrence_interval === 'quarterly') nextDue = addDays(baseDate, 90);
 
       await pool.query(
         `INSERT INTO tasks (
@@ -3432,7 +3437,7 @@ app.put('/api/settings', authenticate, requireAdmin, async (req, res) => {
           await upsertSetting('weather_lon', geo.lon);
         }
       }
-      weatherCaches.delete(req.familyId);
+      clearWeatherCache(req.familyId);
     } else {
       await upsertSetting('weather_lat', weather_lat);
       await upsertSetting('weather_lon', weather_lon);
@@ -4908,85 +4913,9 @@ app.get('/api/finance/forecast', authenticate, requireSensitiveAccess, async (re
   }
 });
 
-// Item 4: Clima ao Vivo por Família (Open-Meteo gratuito, com cache de 15 min + geocodificação automática)
-const weatherCaches = new Map();
-
-function decodeWeatherCode(code) {
-  if (code === 0) return { label: 'Céu limpo', icon: 'sun', rainAlert: false };
-  if ([1, 2, 3].includes(code)) return { label: 'Parcialmente nublado', icon: 'cloud', rainAlert: false };
-  if ([45, 48].includes(code)) return { label: 'Neblina', icon: 'cloud', rainAlert: false };
-  if ([51, 53, 55, 61, 63, 65, 80, 81, 82].includes(code)) return { label: 'Chuva prevista', icon: 'rain', rainAlert: true };
-  if ([95, 96, 99].includes(code)) return { label: 'Tempestade', icon: 'storm', rainAlert: true };
-  return { label: 'Tempo estável', icon: 'cloud', rainAlert: false };
-}
-
-app.get('/api/weather', authenticate, async (req, res) => {
-  try {
-    const [rows] = await pool.query(
-      `SELECT setting_key, setting_value FROM family_settings WHERE family_id = ? AND setting_key IN ('weather_city','weather_lat','weather_lon')`,
-      [req.familyId]
-    );
-    const cfg = {};
-    for (const r of rows) cfg[r.setting_key] = r.setting_value;
-    const city = cfg.weather_city || 'São Paulo';
-    let lat = cfg.weather_lat || '-23.5505';
-    let lon = cfg.weather_lon || '-46.6333';
-
-    // Se a família trocou a cidade antes da geocodificação existir e ainda está nas coordenadas default de SP, geocodifica automaticamente
-    if (city.toLowerCase() !== 'são paulo' && city.toLowerCase() !== 'sao paulo' && lat === '-23.5505' && lon === '-46.6333') {
-      const geo = await geocodeCityOpenMeteo(city);
-      if (geo) {
-        lat = geo.lat;
-        lon = geo.lon;
-        await pool.query(
-          `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, 'weather_lat', ?), (?, 'weather_lon', ?)
-           ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-          [req.familyId, lat, req.familyId, lon]
-        ).catch(() => {});
-      }
-    }
-
-    const cacheKey = `${city}:${lat},${lon}`;
-    const existingCache = weatherCaches.get(req.familyId);
-    if (existingCache?.data && existingCache.key === cacheKey && Date.now() - existingCache.fetchedAt < 15 * 60 * 1000) {
-      return res.json(existingCache.data);
-    }
-
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1`;
-    const resp = await fetch(url);
-    if (!resp.ok) throw new Error('Serviço de clima indisponível');
-    const raw = await resp.json();
-
-    const code = raw.current?.weather_code ?? 0;
-    const decoded = decodeWeatherCode(code);
-    const rainProb = raw.daily?.precipitation_probability_max?.[0] ?? 0;
-
-    const payload = {
-      city,
-      temperature: Math.round(raw.current?.temperature_2m ?? 22),
-      tempMax: Math.round(raw.daily?.temperature_2m_max?.[0] ?? 26),
-      tempMin: Math.round(raw.daily?.temperature_2m_min?.[0] ?? 16),
-      rainProbability: rainProb,
-      condition: decoded.label,
-      icon: decoded.icon,
-      rainAlert: decoded.rainAlert || rainProb >= 50,
-    };
-
-    weatherCaches.set(req.familyId, { key: cacheKey, fetchedAt: Date.now(), data: payload });
-    res.json(payload);
-  } catch {
-    res.json({
-      city: 'Local',
-      temperature: null,
-      tempMax: null,
-      tempMin: null,
-      rainProbability: 0,
-      condition: 'Clima offline',
-      icon: 'cloud',
-      rainAlert: false,
-    });
-  }
-});
+// Item 4: Clima ao Vivo por Família (módulo server/routes/weather.js)
+registerWeatherRoutes(app, { pool, authenticate, geocodeCityOpenMeteo });
+registerJarvisRoutes(app, { pool, authenticate });
 
 // Item 4: Mochila de Hoje (itens escolares do dia da semana atual)
 app.get('/api/school/backpack-today', authenticate, async (req, res) => {
@@ -7373,7 +7302,7 @@ app.get('/api/health/dashboard-pulse', authenticate, async (req, res) => {
     ).catch(() => [[]]);
 
     const [dueCheckups] = await pool.query(
-      `SELECT c.id, c.title, c.next_due_date, p.name AS profile_name
+      `SELECT c.id, c.profile_id, c.title, c.next_due_date, p.name AS profile_name
        FROM health_checkups c JOIN vaccine_profiles p ON p.id = c.profile_id
        WHERE p.family_id = ? AND c.next_due_date IS NOT NULL AND c.next_due_date <= ?
        ORDER BY c.next_due_date ASC LIMIT 8`,
@@ -7381,7 +7310,7 @@ app.get('/api/health/dashboard-pulse', authenticate, async (req, res) => {
     ).catch(() => [[]]);
 
     const [lowCont] = await pool.query(
-      `SELECT m.id, m.name, m.stock_units, m.daily_units, p.name AS profile_name
+      `SELECT m.id, m.profile_id, m.name, m.stock_units, m.daily_units, p.name AS profile_name
        FROM health_medications m JOIN vaccine_profiles p ON p.id = m.profile_id
        WHERE p.family_id = ? AND m.med_mode = 'continuous' AND m.is_active = 1
          AND m.stock_units IS NOT NULL AND m.daily_units IS NOT NULL AND m.daily_units > 0

@@ -95,6 +95,14 @@ const NAV_SECTIONS: NavSection[] = [
         keywords: 'agenda calendario compromissos eventos google feriados',
       },
       {
+        id: 'clima',
+        title: 'Previsão do Tempo',
+        path: '/clima',
+        icon: Sun,
+        iconColor: 'text-amber-500 dark:text-amber-400',
+        keywords: 'clima tempo chuva previsao temperatura sol',
+      },
+      {
         id: 'tarefas',
         title: 'Tarefas',
         path: '/tarefas',
@@ -222,7 +230,6 @@ const NAV_SECTIONS: NavSection[] = [
 const SEARCH_SHORTCUTS: NavItem[] = [
   { id: 'sh-vacinas', title: 'Carteira de Vacinação', path: '/saude?tab=vacinas', icon: Syringe, iconColor: 'text-cyan-600', keywords: 'vacina vacinacao carteira caderneta pni sus doses' },
   { id: 'sh-febre', title: 'Sintomas & Diário de Febre', path: '/saude?tab=sintomas', icon: Thermometer, iconColor: 'text-rose-600', keywords: 'febre temperatura sintomas pressao glicemia remedio dipirona paracetamol pediatra' },
-  { id: 'sh-sos', title: 'Cartão S.O.S. Emergência', path: '/saude?sos=1', icon: ShieldAlert, iconColor: 'text-rose-600', keywords: 'sos emergencia alergia sangue samu bombeiros hospital', isEmergency: true },
   { id: 'sh-cartoes', title: 'Cartões & Faturas', path: '/financas?tab=cartoes', icon: CreditCard, iconColor: 'text-amber-600', keywords: 'cartoes credito fatura limite' },
   { id: 'sh-rateio', title: 'Equilíbrio & Rateio', path: '/financas?tab=rateio', icon: Scale, iconColor: 'text-indigo-600', keywords: 'rateio divisao acerto proporcional' },
   { id: 'sh-garagem', title: 'Veículos & Preventivas', path: '/manutencao/veiculos?tab=preventivas', icon: Car, iconColor: 'text-amber-600', keywords: 'carro veiculo garagem revisao oleo km' },
@@ -429,8 +436,18 @@ export const AppSidebar = () => {
                   value={sidebarSearch}
                   onChange={(e) => setSidebarSearch(e.target.value)}
                   placeholder="Buscar tela ou função..."
-                  className="w-full h-8 pl-8 pr-7 text-xs rounded-xl bg-background border border-input text-foreground placeholder:text-muted-foreground shadow-2xs focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
+                  className="w-full h-8 pl-8 pr-14 text-xs rounded-xl bg-background border border-input text-foreground placeholder:text-muted-foreground shadow-2xs focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
                 />
+                {!sidebarSearch && (
+                  <button
+                    type="button"
+                    onClick={() => window.dispatchEvent(new Event('casaplan-open-search'))}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-muted text-[9px] font-mono font-bold text-muted-foreground hover:text-foreground cursor-pointer"
+                    title="Busca Global em tudo (Ctrl+K)"
+                  >
+                    Ctrl+K
+                  </button>
+                )}
                 {sidebarSearch && (
                   <button
                     type="button"

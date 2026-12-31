@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Thermometer, Shirt, Sun, Cloud, CloudRain, CloudLightning } from 'lucide-react';
+import { Thermometer, Shirt, Sun, Cloud, CloudRain, CloudLightning, CalendarDays, StickyNote, Umbrella } from 'lucide-react';
 import { api } from '@/lib/api';
+import { getLocalTodayISO } from '@/lib/format';
 
 function WeatherGlyph({ icon }: { icon?: string }) {
   if (icon === 'sun') return <Sun className="w-7 h-7 text-amber-400/90" />;
@@ -46,6 +47,23 @@ export function TabletStandbyClock({
     refetchInterval: 60_000,
   });
 
+  const todayStr = getLocalTodayISO(now);
+  const { data: calData } = useQuery({
+    queryKey: ['calendar-dashboard', todayStr],
+    queryFn: () => api.get<{ events: Array<{ id: string; title: string; start_at: string; all_day?: boolean }> }>(`/api/calendar/unified?start=${todayStr}&end=${todayStr}`),
+    staleTime: 60_000,
+  });
+
+  const { data: notesData } = useQuery({
+    queryKey: ['notes'],
+    queryFn: () => api.get<{ notes: Array<{ id: string; content: string; author_name: string; is_pinned?: boolean }> }>('/api/notes'),
+    staleTime: 60_000,
+  });
+
+  const isDaytime = now.getHours() >= 6 && now.getHours() < 21;
+  const nextEvent = (calData?.events || [])[0] || null;
+  const pinnedNote = (notesData?.notes || []).find((n) => n.is_pinned) || (notesData?.notes || [])[0] || null;
+
   const timeStr = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
   const dateStr = now.toLocaleDateString('pt-BR', {
     weekday: 'long',
@@ -64,14 +82,18 @@ export function TabletStandbyClock({
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') onWake();
       }}
-      className="fixed inset-0 z-[9998] bg-black text-slate-200 flex flex-col items-center justify-center p-8 select-none cursor-pointer animate-in fade-in duration-300"
+      className={
+        isDaytime
+          ? 'fixed inset-0 z-[9998] bg-gradient-to-br from-[#0f172a] via-[#172536] to-[#111827] text-slate-100 flex flex-col items-center justify-center p-8 select-none cursor-pointer animate-in fade-in duration-300'
+          : 'fixed inset-0 z-[9998] bg-black text-slate-200 flex flex-col items-center justify-center p-8 select-none cursor-pointer animate-in fade-in duration-300'
+      }
     >
       <div
-        className="flex flex-col items-center text-center space-y-6 transition-transform duration-1000"
+        className="flex flex-col items-center text-center space-y-6 transition-transform duration-1000 max-w-2xl"
         style={{ transform: `translate(${shiftX}px, ${shiftY}px)` }}
       >
         <p className="text-xs uppercase tracking-[0.28em] text-slate-500 font-bold">
-          CasaPlan • {familyName}
+          {isDaytime ? `Bancada Viva • ${familyName}` : `CasaPlan • ${familyName}`}
         </p>
 
         <div className="text-[5.5rem] sm:text-[8.5rem] md:text-[10rem] font-black leading-none tracking-tight tabular-nums text-slate-100/90">
@@ -119,6 +141,33 @@ export function TabletStandbyClock({
                 </span>
               </div>
             ))}
+          </div>
+        )}
+
+        {/* Bancada Viva diurna: próximo compromisso + recado + alerta de chuva */}
+        {isDaytime && (nextEvent || pinnedNote || weather?.rainAlert) && (
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            {weather?.rainAlert && (
+              <div className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-sky-500/15 border border-sky-400/30 text-sky-200 text-sm font-bold">
+                <Umbrella className="w-4 h-4 text-sky-400" />
+                <span>Chuva hoje ({weather?.rainProbability ?? 0}%)</span>
+              </div>
+            )}
+            {nextEvent && (
+              <div className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-indigo-500/15 border border-indigo-400/30 text-indigo-200 text-sm font-bold">
+                <CalendarDays className="w-4 h-4 text-indigo-400" />
+                <span>
+                  Hoje: {nextEvent.title}
+                  {!nextEvent.all_day ? ` (${String(nextEvent.start_at).slice(11, 16)})` : ''}
+                </span>
+              </div>
+            )}
+            {pinnedNote && (
+              <div className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-amber-500/15 border border-amber-400/30 text-amber-200 text-sm font-bold max-w-md truncate">
+                <StickyNote className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="truncate">{pinnedNote.content}</span>
+              </div>
+            )}
           </div>
         )}
       </div>
