@@ -815,7 +815,7 @@ export default function SchoolPage() {
         <DialogContent>
           <DialogHeader><DialogTitle>{editingAssignId ? 'Editar Prova, Trabalho ou Dever' : 'Nova Prova, Trabalho ou Dever'}</DialogTitle></DialogHeader>
           <form onSubmit={(e) => { e.preventDefault(); saveAssignMutation.mutate(); }} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label>Criança</Label>
                 <Select value={assignForm.student_id || activeStudentIdForForms} onValueChange={(v) => setAssignForm({ ...assignForm, student_id: v })}>
@@ -876,7 +876,7 @@ export default function SchoolPage() {
         <DialogContent>
           <DialogHeader><DialogTitle>{editingSchedId ? 'Editar Horário da Grade' : 'Adicionar à Grade Semanal'}</DialogTitle></DialogHeader>
           <form onSubmit={(e) => { e.preventDefault(); saveSchedMutation.mutate(); }} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label>Criança</Label>
                 <Select value={schedForm.student_id || activeStudentIdForForms} onValueChange={(v) => setSchedForm({ ...schedForm, student_id: v })}>
@@ -892,7 +892,7 @@ export default function SchoolPage() {
                 </Select>
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1.5">
                 <Label>Tipo</Label>
                 <Select value={schedForm.activity_type} onValueChange={(v) => setSchedForm({ ...schedForm, activity_type: v })}>
@@ -939,7 +939,7 @@ export default function SchoolPage() {
         <DialogContent>
           <DialogHeader><DialogTitle>{editingGradeId ? 'Editar Nota no Boletim' : 'Lançar Nota no Boletim'}</DialogTitle></DialogHeader>
           <form onSubmit={(e) => { e.preventDefault(); saveGradeMutation.mutate(); }} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label>Criança</Label>
                 <Select value={gradeForm.student_id || activeStudentIdForForms} onValueChange={(v) => setGradeForm({ ...gradeForm, student_id: v })}>
@@ -960,7 +960,7 @@ export default function SchoolPage() {
                 </Select>
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1.5">
                 <Label>Matéria</Label>
                 <Select value={gradeForm.subject} onValueChange={(v) => setGradeForm({ ...gradeForm, subject: v })}>

@@ -44,13 +44,13 @@ const DialogContent = React.forwardRef<
         onOpenAutoFocus?.(e);
       }}
       className={cn(
-        "fixed left-[50%] top-[50%] z-50 grid w-[calc(100vw-1.5rem)] sm:w-full max-w-lg max-h-[90dvh] overflow-y-auto translate-x-[-50%] translate-y-[-50%] gap-4 border border-slate-300/90 dark:border-slate-700/85 border-t-[3px] border-t-teal-600 bg-card text-card-foreground p-5 sm:p-6 shadow-[0_24px_60px_-12px_rgba(15,23,42,0.42),inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.08)] duration-200 rounded-2xl data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%]",
+        "fixed left-[50%] top-[50%] z-50 grid [&>*]:min-w-0 w-[calc(100vw-1.5rem)] sm:w-full max-w-lg max-h-[90dvh] overflow-y-auto translate-x-[-50%] translate-y-[-50%] gap-4 border border-slate-300/90 dark:border-slate-700/85 border-t-[3px] border-t-teal-600 bg-card text-card-foreground p-4 sm:p-6 shadow-[0_24px_60px_-12px_rgba(15,23,42,0.42),inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.08)] duration-200 rounded-2xl data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%]",
         className,
       )}
       {...props}
     >
       {children}
-      <DialogPrimitive.Close className="touch-compact absolute right-3.5 top-3.5 w-8 h-8 rounded-full bg-muted/80 hover:bg-rose-500/15 text-muted-foreground hover:text-rose-600 border border-border/70 flex items-center justify-center transition-all focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-1 disabled:pointer-events-none cursor-pointer">
+      <DialogPrimitive.Close className="touch-compact absolute right-3 top-3 w-9 h-9 rounded-full bg-muted/80 hover:bg-rose-500/15 text-muted-foreground hover:text-rose-600 border border-border/70 flex items-center justify-center transition-all focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-1 disabled:pointer-events-none cursor-pointer">
         <X className="h-4 w-4" />
         <span className="sr-only">Fechar</span>
       </DialogPrimitive.Close>

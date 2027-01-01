@@ -69,7 +69,8 @@ export default function CalendarPage() {
   const [viewMode, setViewMode] = useState<'day' | 'week' | 'month'>(() => {
     const urlView = searchParams.get('view');
     if (urlView === 'day' || urlView === 'week' || urlView === 'month') return urlView;
-    return isKioskMode || isTabletDevice ? 'week' : 'month';
+    const isSmallMobile = typeof window !== 'undefined' && window.innerWidth < 640;
+    return isKioskMode || isTabletDevice || isSmallMobile ? 'week' : 'month';
   });
   const [month, setMonth] = useState(getCurrentMonth());
   const [selectedDay, setSelectedDay] = useState<string>(todayISO);

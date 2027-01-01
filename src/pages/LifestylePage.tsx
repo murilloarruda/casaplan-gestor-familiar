@@ -330,7 +330,7 @@ export default function LifestylePage() {
         <DialogContent>
           <DialogHeader><DialogTitle>Planejar Nova Viagem</DialogTitle></DialogHeader>
           <form onSubmit={(e) => { e.preventDefault(); createTripMutation.mutate(); }} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label>Nome da Viagem</Label>
                 <Input value={tripForm.title} onChange={(e) => setTripForm({ ...tripForm, title: e.target.value })} placeholder="Ex: Férias de Julho" required />
@@ -340,7 +340,7 @@ export default function LifestylePage() {
                 <Input value={tripForm.destination} onChange={(e) => setTripForm({ ...tripForm, destination: e.target.value })} placeholder="Ex: Gramado, Maceió" required />
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1.5">
                 <Label>Modelo de Mala</Label>
                 <Select value={tripForm.template_type} onValueChange={(v) => setTripForm({ ...tripForm, template_type: v })}>

@@ -154,7 +154,7 @@ export function PostItComposer({
       </div>
 
       {/* Controles laterais: Paleta de Cores + Botão Fixar */}
-      <div className="flex sm:flex-col items-center sm:items-stretch justify-between gap-4 sm:w-52 shrink-0">
+      <div className="flex flex-col items-stretch justify-between gap-3 sm:w-52 shrink-0">
         <div className="space-y-2">
           <p className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
             Cor do Post-it

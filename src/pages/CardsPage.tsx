@@ -365,13 +365,13 @@ export default function CardsPage({
                   className="overflow-hidden cursor-pointer hover:shadow-lg hover:ring-2 hover:ring-teal-500/60 transition-all"
                 >
                   {/* Cabeçalho estilizado do cartão */}
-                  <div className="p-5 text-white flex flex-col justify-between gap-4" style={{ backgroundColor: card.color }}>
-                    <div className="flex items-start justify-between">
-                      <div>
+                  <div className="p-4 sm:p-5 text-white flex flex-col justify-between gap-4" style={{ backgroundColor: card.color }}>
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
                         <p className="text-xs opacity-80">{card.brand} • Titular: {card.owner_name}</p>
-                        <h3 className="text-lg font-bold tracking-tight">{card.name}</h3>
+                        <h3 className="text-lg font-bold tracking-tight truncate">{card.name}</h3>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 shrink-0">
                         <Badge variant="secondary" className="bg-white/20 text-white border-0">
                           •••• {card.last_four || '0000'}
                         </Badge>
@@ -381,7 +381,7 @@ export default function CardsPage({
                       </div>
                     </div>
 
-                    <div className="flex items-end justify-between gap-2">
+                    <div className="flex flex-wrap items-end justify-between gap-2">
                       <div>
                         <div
                           className="inline-flex items-center gap-1 rounded-lg bg-black/25 px-1.5 py-0.5 mb-1"
@@ -579,7 +579,7 @@ export default function CardsPage({
                   ) : (
                     <div className="border rounded-xl divide-y divide-border">
                       {selectedCard.items.map((item) => (
-                        <div key={item.id} className="p-3.5 flex items-center justify-between gap-3 hover:bg-muted/20">
+                        <div key={item.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 hover:bg-muted/20">
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
                               <p className="font-semibold text-sm truncate">{item.title}</p>
@@ -592,7 +592,7 @@ export default function CardsPage({
                             </p>
                           </div>
 
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex items-center justify-end gap-2 shrink-0 self-end sm:self-auto">
                             <span className="font-bold text-sm text-rose-600">{formatCurrency(item.amount)}</span>
                             <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEditTx(item)} title="Editar movimentação">
                               <Pencil className="w-3.5 h-3.5" />
@@ -652,7 +652,7 @@ export default function CardsPage({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div className="space-y-1.5">
                         <Label>Últimos 4 dígitos</Label>
                         <Input maxLength={4} value={editCardForm.last_four} onChange={(e) => setEditCardForm({ ...editCardForm, last_four: e.target.value })} />
@@ -879,7 +879,7 @@ export default function CardsPage({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1.5">
                 <Label>Últimos 4 dígitos</Label>
                 <Input maxLength={4} value={form.last_four} onChange={(e) => setForm({ ...form, last_four: e.target.value })} placeholder="1234" />

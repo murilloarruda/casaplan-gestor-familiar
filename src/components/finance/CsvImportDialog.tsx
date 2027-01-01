@@ -252,27 +252,27 @@ export function CsvImportDialog({ open, onOpenChange, categories, cards, existin
 
           {rows.length > 0 && (
             <>
-              <div className="flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="secondary">{selectedRows.length} de {rows.length} selecionado(s)</Badge>
                   <button
                     type="button"
                     onClick={() => setRows((prev) => prev.map((r) => ({ ...r, selected: true })))}
-                    className="text-teal-600 font-bold hover:underline cursor-pointer"
+                    className="touch-compact text-teal-600 font-bold hover:underline cursor-pointer"
                   >
                     Marcar todos
                   </button>
                   <button
                     type="button"
                     onClick={() => setRows((prev) => prev.map((r) => ({ ...r, selected: false })))}
-                    className="text-muted-foreground font-semibold hover:underline cursor-pointer"
+                    className="touch-compact text-muted-foreground font-semibold hover:underline cursor-pointer"
                   >
                     Limpar
                   </button>
                 </div>
 
                 <Select value={splitType} onValueChange={(v: 'personal' | 'proportional') => setSplitType(v)}>
-                  <SelectTrigger className="h-7 w-40 text-[11px]">
+                  <SelectTrigger className="h-8 w-full sm:w-40 text-[11px]">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

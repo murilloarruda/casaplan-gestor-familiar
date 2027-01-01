@@ -238,33 +238,33 @@ export default function LoginPage() {
               role="tab"
               aria-selected={mode === 'login'}
               onClick={() => setMode('login')}
-              className={`min-h-[40px] py-2.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all ${
+              className={`min-h-[40px] py-2 px-1.5 sm:px-2 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap transition-all ${
                 mode === 'login' ? 'bg-teal-600 text-white shadow-xs' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              <LogIn className="w-3.5 h-3.5" /> Entrar
+              <LogIn className="w-3.5 h-3.5 shrink-0" /> Entrar
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={mode === 'create'}
               onClick={() => setMode('create')}
-              className={`min-h-[40px] py-2.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all ${
+              className={`min-h-[40px] py-2 px-1.5 sm:px-2 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap transition-all ${
                 mode === 'create' ? 'bg-teal-600 text-white shadow-xs' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              <UserPlus className="w-3.5 h-3.5" /> Criar Família
+              <UserPlus className="w-3.5 h-3.5 shrink-0" /> Criar <span className="hidden sm:inline">Família</span><span className="sm:hidden">Casa</span>
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={mode === 'tablet'}
               onClick={() => setMode('tablet')}
-              className={`min-h-[40px] py-2.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all ${
+              className={`min-h-[40px] py-2 px-1.5 sm:px-2 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap transition-all ${
                 mode === 'tablet' ? 'bg-teal-600 text-white shadow-xs' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              <Tablet className="w-3.5 h-3.5" /> Tablet
+              <Tablet className="w-3.5 h-3.5 shrink-0" /> Tablet
             </button>
           </div>
 
@@ -420,7 +420,7 @@ export default function LoginPage() {
                           setForgotSentMsg('');
                           setMode('forgot');
                         }}
-                        className="text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:underline"
+                        className="touch-compact text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:underline"
                       >
                         Esqueci minha senha
                       </button>
@@ -440,7 +440,7 @@ export default function LoginPage() {
                     <button
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
-                      className="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground p-0.5"
+                      className="touch-compact absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground p-1.5"
                       tabIndex={-1}
                       aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
                     >

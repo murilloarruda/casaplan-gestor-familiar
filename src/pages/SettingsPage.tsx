@@ -541,9 +541,10 @@ export default function SettingsPage({ embedded = false }: { embedded?: boolean 
             <div className="space-y-1.5">
               <Label>Link do Feed iCalendar (.ics) — Assinatura direta no Google Calendar</Label>
               <div className="flex gap-2">
-                <Input readOnly value={gcalStatus?.icsFeedUrl || ''} className="font-mono text-xs" />
+                <Input readOnly value={gcalStatus?.icsFeedUrl || ''} className="font-mono text-xs min-w-0" />
                 <Button
                   variant="outline"
+                  className="shrink-0"
                   onClick={() => {
                     navigator.clipboard.writeText(gcalStatus?.icsFeedUrl || '');
                     toast.success('Link .ics copiado!');
@@ -552,7 +553,7 @@ export default function SettingsPage({ embedded = false }: { embedded?: boolean 
                   <Copy className="w-4 h-4" />
                 </Button>
                 {isAdmin && (
-                  <Button variant="outline" onClick={() => updateFamilyMutation.mutate({ regenerate_ics_token: true })} title="Gerar novo token de segurança">
+                  <Button variant="outline" className="shrink-0" onClick={() => updateFamilyMutation.mutate({ regenerate_ics_token: true })} title="Gerar novo token de segurança">
                     <RefreshCw className="w-4 h-4" />
                   </Button>
                 )}
@@ -571,7 +572,7 @@ export default function SettingsPage({ embedded = false }: { embedded?: boolean 
               </div>
               {!gcalStatus?.oauthConfigured && (
                 <p className="text-muted-foreground">
-                  Para sincronizar eventos nos dois sentidos automaticamente, adicione <code>GOOGLE_CLIENT_ID</code> e <code>GOOGLE_CLIENT_SECRET</code> no arquivo <code>.env</code> com a URL de redirecionamento <code>http://localhost:8086/api/google-calendar/callback</code>.
+                  Para sincronizar eventos nos dois sentidos automaticamente, adicione <code>GOOGLE_CLIENT_ID</code> e <code>GOOGLE_CLIENT_SECRET</code> no arquivo <code>.env</code> com a URL de redirecionamento <code className="break-all">http://localhost:8086/api/google-calendar/callback</code>.
                 </p>
               )}
             </div>

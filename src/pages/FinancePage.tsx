@@ -891,7 +891,7 @@ export default function FinancePage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 flex-1 lg:justify-end">
-            <div className="relative min-w-[180px] max-w-xs flex-1">
+            <div className="relative w-full sm:w-auto sm:min-w-[180px] sm:max-w-xs flex-1">
               <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-2.5" />
               <Input
                 value={search}
@@ -1446,7 +1446,7 @@ export default function FinancePage({
                         <Label className="text-xs font-bold flex items-center gap-1.5">
                           <Users className="w-3.5 h-3.5 text-teal-600" /> Divisão entre membros
                         </Label>
-                        <div className="inline-flex rounded-lg border p-0.5 bg-background">
+                        <div className="inline-flex flex-wrap rounded-lg border p-0.5 bg-background gap-0.5">
                           {[
                             { id: 'none', label: 'Individual' },
                             { id: 'proportional', label: 'Proporcional' },
@@ -1737,7 +1737,7 @@ export default function FinancePage({
                 </Select>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="space-y-1.5">
                   <Label className="text-xs">{settleTx.type === 'income' ? 'Como recebeu?' : 'Forma de pagamento'}</Label>
                   <Select value={settleForm.payment_method} onValueChange={(v) => setSettleForm((p) => ({ ...p, payment_method: v }))}>

@@ -491,7 +491,7 @@ export default function VaultHealthPage({
                     <SelectItem value="Outro">Outro</SelectItem>
                   </SelectContent>
                 </Select>
-                <div className="inline-flex rounded-xl border bg-muted/40 p-0.5 text-xs font-bold">
+                <div className="inline-flex flex-wrap rounded-xl border bg-muted/40 p-0.5 text-xs font-bold gap-0.5">
                   {(
                     [
                       { id: 'all', label: `Todos (${docs.length})` },
@@ -1291,7 +1291,7 @@ export default function VaultHealthPage({
         <DialogContent>
           <DialogHeader><DialogTitle>{editingMaintId ? 'Editar Manutenção Preventiva' : 'Nova Manutenção Preventiva'}</DialogTitle></DialogHeader>
           <form onSubmit={(e) => { e.preventDefault(); createMaintMutation.mutate(); }} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label>Veículo ou Bem</Label>
                 <Input value={maintForm.asset_name} onChange={(e) => setMaintForm({ ...maintForm, asset_name: e.target.value })} placeholder="Ex: Honda Civic, Ar-Condicionado" required />
@@ -1312,7 +1312,7 @@ export default function VaultHealthPage({
               <Label>Serviço / Revisão</Label>
               <Input value={maintForm.service_title} onChange={(e) => setMaintForm({ ...maintForm, service_title: e.target.value })} placeholder="Ex: Troca de óleo, Renovação Seguro, Limpeza filtro" required />
             </div>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1.5">
                 <Label>Próxima Data</Label>
                 <Input type="date" value={maintForm.next_due_date} onChange={(e) => setMaintForm({ ...maintForm, next_due_date: e.target.value })} />
@@ -1341,7 +1341,7 @@ export default function VaultHealthPage({
             <DialogTitle>Concluir Revisão — {doneMaintItem?.service_title}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3.5">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
                 <Label>Agendar próxima em (meses)</Label>
                 <Input

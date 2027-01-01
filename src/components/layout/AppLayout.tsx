@@ -105,7 +105,7 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
   }, []);
 
   return (
-    <div className="min-h-screen bg-background bg-ambient-mesh relative flex w-full">
+    <div className="min-h-screen bg-background bg-ambient-mesh relative flex w-full overflow-x-clip">
       {/* Skip Link WCAG 2.2 AA (A11Y-004) */}
       <a
         href="#main-content"
@@ -165,7 +165,7 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
 
         {/* Barra persistente do Modo Tablet ao abrir telas secundárias (Mercado, Tarefas, Escola...) */}
         {isKioskMode && location.pathname !== '/' && (
-          <div className="sticky top-0 z-40 bg-slate-950 text-white border-b border-slate-800 px-4 py-2.5 flex items-center justify-between gap-3 print:hidden shadow-md">
+          <div className="sticky top-0 z-40 bg-slate-950 text-white border-b border-slate-800 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3 print:hidden shadow-md">
             <Link to="/">
               <Button
                 size="sm"
@@ -194,7 +194,7 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
           key={location.pathname}
           className={cn(
             'flex-1 animate-page-enter print:!pb-0 print:animate-none focus:outline-none',
-            isKioskMode ? 'pb-6' : 'pb-20 lg:pb-8'
+            isKioskMode ? 'pb-6' : 'pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-8'
           )}
         >
           {children}

@@ -525,7 +525,7 @@ export function FinanceControlsPanel({ month, lens }: FinanceControlsPanelProps)
                 Composição dos Gastos do Mês
               </CardTitle>
             </CardHeader>
-            <CardContent className="px-4 pb-4 grid grid-cols-3 gap-2">
+            <CardContent className="px-4 pb-4 grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div className="rounded-xl border bg-card p-2.5">
                 <p className="text-[10px] font-medium text-muted-foreground flex items-center gap-1">
                   <Repeat className="w-3 h-3 text-indigo-500" /> Fixas

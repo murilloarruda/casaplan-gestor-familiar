@@ -311,7 +311,7 @@ export default function FinanceHubPage() {
                     <p className="text-[11px] text-muted-foreground">{heroData.subtitle}</p>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 lg:min-w-[430px]">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 lg:min-w-[430px]">
                     {heroData.metrics.map((m) => (
                       <div
                         key={m.label}

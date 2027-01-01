@@ -2723,7 +2723,7 @@ export default function VaccinesPage({
             </div>
           </div>
 
-          <DialogFooter className="flex-row justify-between sm:justify-between gap-2">
+          <DialogFooter className="flex-col-reverse sm:flex-row sm:justify-between gap-2">
             <div>
               {editingProfileId && (
                 <Button

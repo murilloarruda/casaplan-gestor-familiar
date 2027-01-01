@@ -943,7 +943,7 @@ export function RoutinesHabitsPanel() {
             }}
             className="space-y-4 py-1"
           >
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               {activeTab === 'routine' ? (
                 <div className="space-y-1.5">
                   <Label className="text-xs">Horário *</Label>
@@ -1087,7 +1087,7 @@ export function RoutinesHabitsPanel() {
               }}
               className="space-y-4"
             >
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 {editing.kind === 'routine' ? (
                   <div className="space-y-1.5">
                     <Label>Horário</Label>
@@ -1110,7 +1110,7 @@ export function RoutinesHabitsPanel() {
                     </Select>
                   </div>
                 )}
-                <div className="col-span-2 space-y-1.5">
+                <div className="sm:col-span-2 space-y-1.5">
                   <Label>Título</Label>
                   <Input
                     value={editing.title}

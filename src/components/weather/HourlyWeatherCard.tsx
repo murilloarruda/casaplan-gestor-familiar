@@ -355,6 +355,7 @@ export function HourlyWeatherCard({
                 {(metric === 'combo' || metric === 'temperature') && (
                   <YAxis
                     yAxisId="temp"
+                    width={36}
                     domain={tempDomain}
                     tick={{ fontSize: 11, fill: 'currentColor' }}
                     className="text-muted-foreground"

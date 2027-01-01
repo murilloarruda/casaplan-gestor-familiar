@@ -59,15 +59,17 @@ export default function LandingPage() {
             </div>
           </Link>
 
-          <div className="flex items-center gap-2">
-            <Button asChild variant="ghost" size="sm" className="text-slate-200 hover:text-white hover:bg-slate-800">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <Button asChild variant="ghost" size="sm" className="hidden sm:inline-flex text-slate-200 hover:text-white hover:bg-slate-800">
               <Link to="/login?mode=tablet">Conectar Tablet</Link>
             </Button>
-            <Button asChild variant="outline" size="sm" className="border-slate-700 bg-slate-900 text-slate-100 hover:bg-slate-800">
+            <Button asChild variant="outline" size="sm" className="border-slate-700 bg-slate-900 text-slate-100 hover:bg-slate-800 px-2.5 sm:px-3 text-xs sm:text-sm">
               <Link to="/login">Entrar</Link>
             </Button>
-            <Button asChild size="sm" className="bg-teal-600 hover:bg-teal-500 text-white font-bold">
-              <Link to="/login?mode=create">Criar minha Casa</Link>
+            <Button asChild size="sm" className="bg-teal-600 hover:bg-teal-500 text-white font-bold px-2.5 sm:px-3 text-xs sm:text-sm">
+              <Link to="/login?mode=create">
+                Criar <span className="hidden sm:inline ml-1">minha Casa</span><span className="sm:hidden ml-1">Casa</span>
+              </Link>
             </Button>
           </div>
         </div>
@@ -219,7 +221,7 @@ export default function LandingPage() {
               <li className="flex items-center gap-2"><CheckCircle2 className="w-4 h-4 text-teal-400 shrink-0" /> Exportação completa em JSON (backup) para você nunca ficar refém.</li>
             </ul>
           </div>
-          <Button asChild size="lg" className="bg-teal-600 hover:bg-teal-500 text-white font-bold shrink-0">
+          <Button asChild size="lg" className="w-full sm:w-auto bg-teal-600 hover:bg-teal-500 text-white font-bold shrink-0">
             <Link to="/login?mode=create">Começar agora</Link>
           </Button>
         </div>
@@ -227,9 +229,9 @@ export default function LandingPage() {
 
       {/* Footer */}
       <footer className="mt-auto border-t border-slate-800/80 py-6 px-4 sm:px-6 text-xs text-slate-400">
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
+        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
           <span>© {new Date().getFullYear()} CasaPlan — Gestor Familiar. Todos os direitos reservados.</span>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
             <Link to="/termos" className="hover:text-white underline-offset-4 hover:underline">Termos de Uso</Link>
             <Link to="/privacidade" className="hover:text-white underline-offset-4 hover:underline">Política de Privacidade (LGPD)</Link>
             <Link to="/login" className="hover:text-white underline-offset-4 hover:underline">Entrar</Link>

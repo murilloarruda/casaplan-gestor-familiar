@@ -538,9 +538,9 @@ export function QuotesPanel({ scope = 'home' }: { scope?: 'home' | 'vehicle' } =
         <div className="space-y-4">
           {grouped.map(({ group, items, lowestAmount }) => (
             <Card key={group}>
-              <CardHeader className="pb-3 flex flex-row items-center justify-between gap-2">
-                <div>
-                  <CardTitle className="text-base">{group}</CardTitle>
+              <CardHeader className="pb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <CardTitle className="text-base truncate">{group}</CardTitle>
                   <CardDescription className="text-xs">
                     {items.length} cotação(ões) • Menor valor: <strong>{formatCurrency(lowestAmount)}</strong>
                   </CardDescription>

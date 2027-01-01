@@ -258,7 +258,7 @@ export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
 
   return (
     <header className="sticky top-0 z-30 bg-[#e2e9f2]/95 dark:bg-slate-950/92 backdrop-blur-md border-b border-slate-400/55 dark:border-slate-700/80 shadow-[0_4px_18px_-6px_rgba(15,23,42,0.16),inset_0_-1px_0_rgba(255,255,255,0.6)] print:hidden">
-        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2.5 sm:gap-4">
+        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 min-h-14 py-2 sm:py-0 sm:h-16 flex flex-wrap items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             {/* Botão Menu Tátil Mobile + Toggle Desktop quando recolhido (Estilo Enf+) */}
             <button
@@ -272,7 +272,7 @@ export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
             >
               <Menu className="w-4 h-4 lg:hidden" />
               <PanelLeft className="w-4 h-4 hidden lg:block" />
-              <span className="hidden xs:inline lg:hidden">Menu</span>
+              <span className="hidden sm:inline lg:hidden">Menu</span>
             </button>
 
             {/* Ícone colorido da categoria da tela */}

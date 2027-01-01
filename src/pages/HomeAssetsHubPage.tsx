@@ -43,7 +43,7 @@ export default function HomeAssetsHubPage({ section = 'vehicles' }: { section?: 
         >
           {isVehicles ? (
             <>
-              <TabsList className="grid grid-cols-3 w-full max-w-xl h-auto gap-1 p-1">
+              <TabsList className="flex sm:grid sm:grid-cols-3 w-full max-w-xl h-auto gap-1 p-1">
                 <TabsTrigger value="veiculos" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                   <Car className="w-4 h-4 text-amber-600 dark:text-amber-400" /> Veículos
                 </TabsTrigger>
@@ -71,7 +71,7 @@ export default function HomeAssetsHubPage({ section = 'vehicles' }: { section?: 
             </>
           ) : (
             <>
-              <TabsList className="grid grid-cols-3 w-full max-w-xl h-auto gap-1 p-1">
+              <TabsList className="flex sm:grid sm:grid-cols-3 w-full max-w-xl h-auto gap-1 p-1">
                 <TabsTrigger value="reparos" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                   <Wrench className="w-4 h-4 text-orange-600 dark:text-orange-400" /> Reparos
                 </TabsTrigger>
