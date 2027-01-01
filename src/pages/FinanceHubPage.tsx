@@ -25,6 +25,7 @@ import { cn } from '@/lib/utils';
 import type { FinanceLens, FinanceSummaryResponse } from '@/lib/family-finance';
 import { PageHeader } from '@/components/PageHeader';
 import { FinanceCategoriesPanel } from '@/components/finance/FinanceCategoriesPanel';
+import { FinanceControlsPanel } from '@/components/finance/FinanceControlsPanel';
 import { OpenFinancePanel } from '@/components/finance/OpenFinancePanel';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent } from '@/components/ui/card';
@@ -39,7 +40,7 @@ const TabLoader = () => (
   <div className="py-12 text-center text-xs text-muted-foreground">Carregando...</div>
 );
 
-const VALID_TABS = ['contas', 'proventos', 'cartoes', 'rateio', 'categorias', 'bancos'] as const;
+const VALID_TABS = ['contas', 'proventos', 'cartoes', 'rateio', 'controles', 'categorias', 'bancos'] as const;
 
 export default function FinanceHubPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -501,6 +502,9 @@ export default function FinanceHubPage() {
                   <Badge className="ml-1 bg-indigo-600 text-white text-[10px] px-1.5 h-4">{transfers.length}</Badge>
                 )}
               </TabsTrigger>
+              <TabsTrigger value="controles" className="gap-1.5 py-2 px-3.5 text-xs sm:text-sm font-bold">
+                <PieChart className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Controles
+              </TabsTrigger>
             </TabsList>
 
             {/* Atalhos discretos de Gestão & Integrações (mantêm ?tab=categorias e ?tab=bancos) */}
@@ -576,6 +580,10 @@ export default function FinanceHubPage() {
             <Suspense fallback={<TabLoader />}>
               <SplitsPage embedded controlledMonth={month} />
             </Suspense>
+          </TabsContent>
+
+          <TabsContent value="controles" className="mt-0">
+            <FinanceControlsPanel month={month} lens={lens} />
           </TabsContent>
 
           <TabsContent value="categorias" className="mt-0">

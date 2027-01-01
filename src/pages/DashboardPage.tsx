@@ -48,6 +48,7 @@ import {
   ChevronRight,
   MapPin,
   Pin,
+  Clock,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { api, CalendarEvent, TaskItem } from '@/lib/api';
@@ -60,7 +61,9 @@ import { PageHeader } from '@/components/PageHeader';
 import { GuidedPeaceBar } from '@/components/GuidedPeaceBar';
 import { CockpitCluster } from '@/components/dashboard/CockpitCluster';
 import { TodayRoutinesCard } from '@/components/dashboard/TodayRoutinesCard';
+import { PostItNote } from '@/components/notes/PostItCard';
 import { HourlyWeatherCard, ForecastResponse } from '@/components/weather/HourlyWeatherCard';
+import type { ExtraWeatherLocation } from '@/pages/WeatherPage';
 import {
   TabletDisplaySettingsDialog,
   TabletLayoutPreferences,
@@ -77,6 +80,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 
 const CARD_ACTION_BTN =
   'touch-compact inline-flex items-center gap-1 h-8 px-2.5 rounded-xl border border-slate-300/90 dark:border-slate-700 border-b-[3px] border-b-slate-400/75 dark:border-b-slate-950 bg-gradient-to-b from-white to-[#ebf0f7] dark:from-slate-800 dark:to-slate-900 hover:border-teal-600/60 text-xs font-extrabold text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.95)] active:translate-y-[1px] active:border-b-[2px] transition-all shrink-0';
@@ -103,7 +107,7 @@ export default function DashboardPage() {
     isKioskMode,
     setIsKioskMode,
     isPrivacyMode,
-    togglePrivacyMode,
+    setIsPrivacyMode,
     setIsStandbyClock,
     openQuickAction,
   } = useAppSidebar();
@@ -120,6 +124,43 @@ export default function DashboardPage() {
   const [tabletSettingsOpen, setTabletSettingsOpen] = useState(false);
   const [desktopWidgets, setDesktopWidgets] = useState<DesktopWidgetConfig[]>(() => loadDesktopWidgets());
   const [desktopSettingsOpen, setDesktopSettingsOpen] = useState(false);
+  const [privacyPinModalOpen, setPrivacyPinModalOpen] = useState(false);
+  const [privacyPinInput, setPrivacyPinInput] = useState('');
+  const [verifyingPrivacyPin, setVerifyingPrivacyPin] = useState(false);
+
+  const handleTogglePrivacyWithPin = () => {
+    if (!isPrivacyMode) {
+      lockParentalPin(false);
+      setIsPrivacyMode(true);
+      toast.info('🔒 Modo Visitas ativado: todas as telas do tablet agora exigem PIN.');
+      return;
+    }
+    setPrivacyPinInput('');
+    setPrivacyPinModalOpen(true);
+  };
+
+  const confirmDisablePrivacyWithPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (privacyPinInput.length < 4) return;
+    setVerifyingPrivacyPin(true);
+    try {
+      const res = await api.post<{ valid: boolean }>('/api/auth/verify-pin', { pin: privacyPinInput });
+      if (res?.valid) {
+        setIsPrivacyMode(false);
+        setPrivacyPinModalOpen(false);
+        setPrivacyPinInput('');
+        toast.success('Modo Visitas desativado.');
+      } else {
+        toast.error('PIN incorreto.');
+        setPrivacyPinInput('');
+      }
+    } catch {
+      toast.error('PIN incorreto ou não configurado.');
+      setPrivacyPinInput('');
+    } finally {
+      setVerifyingPrivacyPin(false);
+    }
+  };
 
   const updateTabletLayout = (next: TabletLayoutPreferences) => {
     setTabletLayout(next);
@@ -234,6 +275,14 @@ export default function DashboardPage() {
     staleTime: 15 * 60_000,
     refetchInterval: 15 * 60_000,
   });
+
+  const { data: extraLocationsData } = useQuery({
+    queryKey: ['weather-locations'],
+    queryFn: () => api.get<{ locations: ExtraWeatherLocation[] }>('/api/weather/locations'),
+    staleTime: 15 * 60_000,
+    refetchInterval: 15 * 60_000,
+  });
+  const extraWeatherLocations = extraLocationsData?.locations || [];
 
   const { data: tasksData } = useQuery({
     queryKey: ['tasks-dashboard'],
@@ -474,11 +523,10 @@ export default function DashboardPage() {
   const activeFeverCount = healthPulse?.activeFever?.length || 0;
   const overdueVaccinesCount = (healthPulse?.vaccines || []).reduce((acc, v) => acc + (v.overdue_count || 0), 0);
   const dueSoonVaccinesCount = (healthPulse?.vaccines || []).reduce((acc, v) => acc + (v.due_soon_count || 0), 0);
-  const cabinetAlertsCount = healthPulse?.cabinetAlerts?.length || 0;
   const checkupAlertsCount = healthPulse?.checkupAlerts?.length || 0;
   const lowContinuousMedsCount = healthPulse?.lowContinuousMeds?.length || 0;
   const healthAlertsCount = healthPulse
-    ? activeFeverCount + overdueVaccinesCount + dueSoonVaccinesCount + cabinetAlertsCount + checkupAlertsCount + lowContinuousMedsCount
+    ? activeFeverCount + overdueVaccinesCount + dueSoonVaccinesCount + checkupAlertsCount + lowContinuousMedsCount
     : (digest?.alerts?.health?.length || 0);
 
   const timeFormatted = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
@@ -502,13 +550,6 @@ export default function DashboardPage() {
               </p>
               <p className="text-xs text-slate-400 capitalize">{dateLabel}</p>
             </div>
-            {weather?.temperature !== undefined && weather?.temperature !== null && (
-              <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs">
-                <WeatherIcon icon={weather?.icon} className="w-4 h-4 text-teal-300" />
-                <span className="font-black tabular-nums">{weather.temperature}°C</span>
-                <span className="text-slate-400">{weather?.condition}</span>
-              </div>
-            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -565,20 +606,11 @@ export default function DashboardPage() {
               <SlidersHorizontal className="w-4 h-4 text-teal-400" />
               <span className="hidden xl:inline text-xs font-bold">Cards</span>
             </Button>
-
-            <Button
-              size="sm"
-              onClick={() => openQuickAction()}
-              className="h-9 bg-teal-600 hover:bg-teal-700 text-white font-extrabold gap-1.5"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Lançar</span>
-            </Button>
             <Button
               variant="outline"
               size="sm"
-              onClick={togglePrivacyMode}
-              title="Modo Visitas: ocultar valores em R$ e boletos no Painel"
+              onClick={handleTogglePrivacyWithPin}
+              title="Modo Visitas: ocultar valores e exigir PIN em todas as funções"
               className={`h-9 border-slate-700 gap-1.5 ${
                 isPrivacyMode
                   ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
@@ -595,12 +627,8 @@ export default function DashboardPage() {
               title="Modo Relógio Noturno OLED (descanso de tela)"
               className="h-9 bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 gap-1.5"
             >
-              <Moon className="w-4 h-4 text-indigo-400" />
+              <Clock className="w-4 h-4 text-indigo-400" />
               <span className="hidden xl:inline text-xs">Relógio</span>
-            </Button>
-            <Button variant="outline" size="sm" className="h-9 bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 gap-1.5" onClick={toggleSpeakBriefing} title="Ouvir Briefing Matinal">
-              {speaking ? <VolumeX className="w-4 h-4 text-amber-400" /> : <Volume2 className="w-4 h-4 text-teal-400" />}
-              <span className="hidden xl:inline text-xs">{speaking ? 'Parar' : 'Briefing'}</span>
             </Button>
             <Button variant="outline" size="sm" className="h-9 bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} title="Alternar tema">
               {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-sky-400" />}
@@ -625,39 +653,18 @@ export default function DashboardPage() {
         </header>
       ) : (
         <PageHeader
-          title={`Painel Digital — ${familyName}`}
-          subtitle={`${greetingText}, ${userFirstName} • ${dateLabel}`}
+          title="Painel da Casa"
           actions={
             <div className="flex items-center gap-1.5 sm:gap-2">
               <Button
                 size="sm"
                 variant="outline"
-                onClick={togglePrivacyMode}
-                title="Modo Visitas: ocultar valores em R$ e contadores financeiros no Painel"
+                onClick={handleTogglePrivacyWithPin}
+                title="Modo Visitas: ocultar valores e exigir PIN em todas as funções"
                 className={`hidden sm:inline-flex gap-1.5 h-8 text-xs font-bold ${isPrivacyMode ? 'border-amber-500/50 text-amber-700 dark:text-amber-300 bg-amber-500/10' : ''}`}
               >
                 {isPrivacyMode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 <span className="hidden xl:inline">{isPrivacyMode ? 'Visitas ON' : 'Modo Visitas'}</span>
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={toggleSpeakBriefing}
-                title="Ouvir Briefing do Dia em voz alta"
-                className="hidden sm:inline-flex gap-1.5 h-8 text-xs font-bold"
-              >
-                {speaking ? <VolumeX className="w-3.5 h-3.5 text-amber-600" /> : <Volume2 className="w-3.5 h-3.5 text-teal-600" />}
-                <span className="hidden md:inline">{speaking ? 'Parar Voz' : 'Ouvir Briefing'}</span>
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setDesktopSettingsOpen(true)}
-                title="Personalizar cards visíveis no Painel da Casa"
-                className="inline-flex gap-1.5 h-8 text-xs font-bold"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5 text-teal-600" />
-                <span className="hidden md:inline">Personalizar</span>
               </Button>
               <Button size="sm" onClick={toggleTabletFullscreen} className="hidden sm:inline-flex gap-1.5 h-8 text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-2xs">
                 <MonitorSmartphone className="w-3.5 h-3.5" />
@@ -704,6 +711,7 @@ export default function DashboardPage() {
                 isKioskMode={isKioskMode}
                 isPrivacyMode={isPrivacyMode}
                 weather={weather}
+                extraLocations={extraWeatherLocations}
                 pendingBillsCount={pendingBillsCount}
                 pendingShopCount={pendingShopCount}
                 pendingTasksCount={totalPendingTasksCount}
@@ -917,12 +925,17 @@ export default function DashboardPage() {
                                   Nenhum recado fixado no mural.
                                 </p>
                               ) : (
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                                  {notes.map((n) => (
-                                    <div key={n.id} className="p-3 rounded-xl border border-black/10 text-slate-900 text-xs sm:text-sm" style={{ backgroundColor: n.color || '#fef08a' }}>
-                                      <p className="font-medium">{n.content}</p>
-                                      <p className="text-[11px] text-slate-700 mt-1.5 font-semibold">— {n.author_name}</p>
-                                    </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-1">
+                                  {notes.map((n, idx) => (
+                                    <PostItNote
+                                      key={n.id}
+                                      index={idx}
+                                      compact
+                                      content={n.content}
+                                      authorName={n.author_name}
+                                      color={n.color || '#fde047'}
+                                      isPinned={Boolean(n.is_pinned)}
+                                    />
                                   ))}
                                 </div>
                               )}
@@ -1060,11 +1073,16 @@ export default function DashboardPage() {
                         {notes.length === 0 ? (
                           <p className="text-xs text-muted-foreground col-span-full text-center py-3">Sem recados no mural.</p>
                         ) : (
-                          notes.map((n) => (
-                            <div key={n.id} className="p-3 rounded-xl border border-black/10 text-slate-900 text-xs" style={{ backgroundColor: n.color || '#fef08a' }}>
-                              <p className="font-medium">{n.content}</p>
-                              <p className="text-[10px] text-slate-700 mt-1 font-semibold">— {n.author_name}</p>
-                            </div>
+                          notes.map((n, idx) => (
+                            <PostItNote
+                              key={n.id}
+                              index={idx}
+                              compact
+                              content={n.content}
+                              authorName={n.author_name}
+                              color={n.color || '#fde047'}
+                              isPinned={Boolean(n.is_pinned)}
+                            />
                           ))
                         )}
                       </CardContent>
@@ -1084,6 +1102,7 @@ export default function DashboardPage() {
           isKioskMode={isKioskMode}
           isPrivacyMode={isPrivacyMode}
           weather={weather}
+          extraLocations={extraWeatherLocations}
           pendingBillsCount={pendingBillsCount}
           pendingShopCount={pendingShopCount}
           pendingTasksCount={totalPendingTasksCount}
@@ -1547,22 +1566,18 @@ export default function DashboardPage() {
                   </Link>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {notes.map((n) => (
-                    <div
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+                  {notes.map((n, idx) => (
+                    <PostItNote
                       key={n.id}
-                      className="p-3 rounded-xl border border-black/15 border-b-[3px] border-b-black/20 text-slate-900 text-xs sm:text-sm shadow-xs"
-                      style={{ backgroundColor: n.color || '#fef08a' }}
-                    >
-                      <div className="flex items-start justify-between gap-1.5">
-                        <p className="font-semibold leading-snug">{n.content}</p>
-                        {Boolean(n.is_pinned) && <Pin className="w-3.5 h-3.5 text-slate-800 shrink-0 mt-0.5" />}
-                      </div>
-                      <p className="text-[10px] text-slate-700 mt-1.5 font-bold">
-                        — {n.author_name}
-                        {n.created_at ? ` • ${formatDateBR(String(n.created_at)).slice(0, 5)}` : ''}
-                      </p>
-                    </div>
+                      index={idx}
+                      compact
+                      content={n.content}
+                      authorName={n.author_name}
+                      dateLabel={n.created_at ? formatDateBR(String(n.created_at)).slice(0, 5) : undefined}
+                      color={n.color || '#fde047'}
+                      isPinned={Boolean(n.is_pinned)}
+                    />
                   ))}
                 </div>
               )}
@@ -1573,6 +1588,20 @@ export default function DashboardPage() {
         )}
         </>
         )}
+
+        {/* Rodapé da página com botão Personalizar */}
+        <div className="pt-2 pb-4 flex items-center justify-center sm:justify-end">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => (isKioskMode ? setTabletSettingsOpen(true) : setDesktopSettingsOpen(true))}
+            title="Personalizar cards visíveis no Painel da Casa"
+            className="gap-1.5 h-9 px-4 text-xs font-bold rounded-xl border-slate-300/80 dark:border-slate-700/80 bg-card/80 hover:bg-card shadow-2xs"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+            <span>Personalizar painel</span>
+          </Button>
+        </div>
       </div>
 
         {/* Modal de Personalização de Modos de Exibição & Cards do Tablet */}
@@ -1588,6 +1617,46 @@ export default function DashboardPage() {
         widgets={desktopWidgets}
         onChange={updateDesktopWidgets}
       />
+
+      {/* Modal de PIN para desativar o Modo Visitas */}
+      <Dialog open={privacyPinModalOpen} onOpenChange={setPrivacyPinModalOpen}>
+        <DialogContent className="max-w-xs">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Lock className="w-4 h-4 text-amber-600" /> Desativar Modo Visitas
+            </DialogTitle>
+            <DialogDescription>
+              Digite o PIN da família (4 dígitos) para liberar o acesso completo ao tablet.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={confirmDisablePrivacyWithPin} className="space-y-3">
+            <Input
+              autoFocus
+              type="password"
+              inputMode="numeric"
+              maxLength={4}
+              value={privacyPinInput}
+              onChange={(e) => setPrivacyPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              placeholder="••••"
+              className="text-center text-xl tracking-[0.5em] font-black h-11"
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" size="sm" onClick={() => setPrivacyPinModalOpen(false)}>
+                Cancelar
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={privacyPinInput.length < 4 || verifyingPrivacyPin}
+                className="bg-teal-600 hover:bg-teal-700 text-white font-bold"
+              >
+                Desbloquear
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
       <OnboardingWizardModal />
     </div>
   );

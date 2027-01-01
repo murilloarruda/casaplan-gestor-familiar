@@ -28,6 +28,7 @@ import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/PageHeader';
+import { PostItComposer, PostItNote, POSTIT_COLORS } from '@/components/notes/PostItCard';
 import { useConfirm } from '@/components/ConfirmDialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -59,7 +60,7 @@ const SHOP_EMOJI: Record<string, string> = {
   Pet: '🐾',
   Outros: '📦',
 };
-const NOTE_COLORS = ['#fef08a', '#bfdbfe', '#bbf7d0', '#fbcfe8', '#fed7aa'];
+const NOTE_COLORS = POSTIT_COLORS.map((c) => c.hex);
 const CONTACT_CATEGORIES = ['Emergência', 'Casa', 'Saúde', 'Escola', 'Condomínio', 'Pet', 'Outros'];
 
 export default function HomeRoutinePage({
@@ -535,14 +536,6 @@ export default function HomeRoutinePage({
                     <strong>{openShopItems.length + checkedCount}</strong> itens pegos
                   </p>
                 </div>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setCartMode(false)}
-                  className="bg-white/15 hover:bg-white/25 text-white border-0 font-bold"
-                >
-                  Sair do Modo Carrinho
-                </Button>
               </div>
             )}
 
@@ -1130,55 +1123,28 @@ export default function HomeRoutinePage({
             </div>
           </TabsContent>
 
-          {/* ==================== MURAL DE RECADOS (PIN + EDIÇÃO + CONFIRMAÇÃO) ==================== */}
-          <TabsContent value="notes" className="space-y-4">
-            <Card className="border-b-[3px]">
-              <CardContent className="p-4 space-y-3">
-                <Textarea
-                  rows={2}
-                  value={noteContent}
-                  onChange={(e) => setNoteContent(e.target.value)}
-                  placeholder="Deixe um recado no mural da casa / Tablet... Ex: Chego às 20h hoje! / Não esquecer a mochila."
-                />
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-muted-foreground">Cor do post-it:</span>
-                    {NOTE_COLORS.map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        onClick={() => setNoteColor(c)}
-                        className={`w-6 h-6 rounded-full border-2 cursor-pointer ${noteColor === c ? 'border-foreground scale-110' : 'border-black/10'}`}
-                        style={{ backgroundColor: c }}
-                      />
-                    ))}
-                  </div>
-                  <Button
-                    onClick={() => noteContent.trim() && addNoteMutation.mutate()}
-                    className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5 font-bold"
-                  >
-                    <Send className="w-4 h-4" /> Fixar no Mural
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
+          {/* ==================== MURAL DE RECADOS (ESTILO POST-IT REALISTA) ==================== */}
+          <TabsContent value="notes" className="space-y-6">
+            <PostItComposer
+              value={noteContent}
+              onChange={setNoteContent}
+              color={noteColor}
+              onColorChange={setNoteColor}
+              onSubmit={() => noteContent.trim() && addNoteMutation.mutate()}
+              isPending={addNoteMutation.isPending}
+            />
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {notes.map((n) => (
-                <div
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 pt-1">
+              {notes.map((n, idx) => (
+                <PostItNote
                   key={n.id}
-                  className={cn(
-                    'p-4 rounded-2xl shadow-sm border text-slate-900 flex flex-col justify-between min-h-[135px]',
-                    n.is_pinned ? 'border-slate-900/40 ring-2 ring-slate-900/15' : 'border-black/10'
-                  )}
-                  style={{ backgroundColor: n.color || '#fef08a' }}
-                >
-                  <p className="text-sm font-medium whitespace-pre-wrap">{n.content}</p>
-                  <div className="flex items-center justify-between pt-3 mt-3 border-t border-black/10 text-xs text-slate-700">
-                    <span className="font-semibold flex items-center gap-1">
-                      {n.is_pinned ? '📌 ' : ''}— {n.author_name}
-                    </span>
-                    <div className="flex items-center gap-1.5">
+                  index={idx}
+                  content={n.content}
+                  authorName={n.author_name}
+                  color={n.color || '#fde047'}
+                  isPinned={Boolean(n.is_pinned)}
+                  actions={
+                    <>
                       <button
                         type="button"
                         onClick={() => updateNoteMutation.mutate({ id: n.id, payload: { is_pinned: !n.is_pinned } })}
@@ -1189,7 +1155,7 @@ export default function HomeRoutinePage({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setEditingNote({ id: n.id, content: n.content, color: n.color || '#fef08a' })}
+                        onClick={() => setEditingNote({ id: n.id, content: n.content, color: n.color || '#fde047' })}
                         className="hover:text-slate-950 cursor-pointer"
                         title="Editar recado"
                       >
@@ -1207,12 +1173,13 @@ export default function HomeRoutinePage({
                           if (ok) deleteNoteMutation.mutate(n.id);
                         }}
                         className="hover:text-red-700 cursor-pointer"
+                        title="Apagar recado"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
-                    </div>
-                  </div>
-                </div>
+                    </>
+                  }
+                />
               ))}
             </div>
           </TabsContent>
@@ -1499,21 +1466,31 @@ export default function HomeRoutinePage({
         </DialogContent>
       </Dialog>
 
-      {/* Modal Editar Recado */}
+      {/* Modal Editar Recado (Estilo Post-it) */}
       <Dialog open={Boolean(editingNote)} onOpenChange={(o) => !o && setEditingNote(null)}>
         <DialogContent className="max-w-md">
-          <DialogHeader><DialogTitle>Editar Recado</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Editar Post-it</DialogTitle></DialogHeader>
           {editingNote && (
-            <div className="space-y-3">
-              <Textarea rows={3} value={editingNote.content} onChange={(e) => setEditingNote({ ...editingNote, content: e.target.value })} />
+            <div className="space-y-4">
+              <div
+                className="relative p-4 rounded-sm text-slate-900 shadow-lg"
+                style={{ backgroundColor: editingNote.color || '#fde047' }}
+              >
+                <textarea
+                  rows={4}
+                  value={editingNote.content}
+                  onChange={(e) => setEditingNote({ ...editingNote, content: e.target.value })}
+                  className="w-full resize-none bg-transparent border-0 outline-none text-sm font-semibold text-slate-900 leading-snug"
+                />
+              </div>
               <div className="flex items-center gap-2">
-                {NOTE_COLORS.map((c) => (
+                {POSTIT_COLORS.map((c) => (
                   <button
-                    key={c}
+                    key={c.hex}
                     type="button"
-                    onClick={() => setEditingNote({ ...editingNote, color: c })}
-                    className={`w-6 h-6 rounded-full border-2 cursor-pointer ${editingNote.color === c ? 'border-foreground scale-110' : 'border-black/10'}`}
-                    style={{ backgroundColor: c }}
+                    onClick={() => setEditingNote({ ...editingNote, color: c.hex })}
+                    className={`w-7 h-7 rounded-lg border-2 cursor-pointer ${editingNote.color === c.hex ? 'border-foreground scale-110' : 'border-black/15'}`}
+                    style={{ backgroundColor: c.hex }}
                   />
                 ))}
               </div>

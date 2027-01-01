@@ -358,9 +358,6 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
               <Button type="submit" disabled={quickAddMutation.isPending} className="h-10 bg-teal-600 hover:bg-teal-700 text-white gap-1 font-bold">
                 <Plus className="w-4 h-4" /> Adicionar
               </Button>
-              <Button type="button" variant="outline" onClick={openNew} className="h-10 text-xs font-bold">
-                + Completa
-              </Button>
             </form>
 
             {/* Modelos Prontos de Rotina da Casa */}
@@ -373,9 +370,6 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
                 <Sparkles className="w-3.5 h-3.5" />
                 {showPresets ? 'Ocultar rotinas prontas da casa' : 'Rotinas prontas da casa (1 clique)'}
               </button>
-              <span className="text-[11px] text-muted-foreground">
-                Concluir tarefas gera pontos no ranking da família!
-              </span>
             </div>
 
             {showPresets && (

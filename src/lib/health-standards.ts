@@ -8,6 +8,13 @@ import type { VaccineProfile } from './vaccines-pni';
 
 export interface HealthProfile extends VaccineProfile {
   profile_type: 'child' | 'adult' | 'pet';
+  species?: string | null;
+  breed?: string | null;
+  is_neutered?: number | boolean | null;
+  microchip?: string | null;
+  chronic_conditions?: string | null;
+  surgeries_history?: string | null;
+  family_history?: string | null;
   health_plan: string | null;
   health_plan_card: string | null;
   emergency_contact: string | null;
@@ -222,38 +229,86 @@ export const ADULT_VACCINE_SCHEDULE = [
     intervalYears: 1,
     note: 'Reforço conforme campanhas anuais e grupos prioritários do Ministério da Saúde.',
   },
+  {
+    code: 'adult_herpes_zoster',
+    name: 'Herpes Zóster (Shingrix)',
+    intervalYears: null,
+    note: '2 doses (intervalo 2–6 meses). Recomendada na rede privada a partir de 50 anos ou imunossuprimidos 18+.',
+  },
+  {
+    code: 'adult_pneumo',
+    name: 'Pneumocócica (VPC15 / VPC20)',
+    intervalYears: null,
+    note: 'Proteção contra pneumonia e meningite pneumocócica (recomendada 50+/60+ ou grupos de risco).',
+  },
+  {
+    code: 'adult_hpv9',
+    name: 'HPV Nonavalente (HPV9)',
+    intervalYears: null,
+    note: 'Rede privada até 45 anos (protege contra 9 sorotipos de HPV).',
+  },
+  {
+    code: 'adult_dengue',
+    name: 'Dengue (Qdenga)',
+    intervalYears: null,
+    note: '2 doses (intervalo 3 meses). Disponível na rede privada dos 4 aos 60 anos.',
+  },
+  {
+    code: 'adult_vsr',
+    name: 'VSR (Vírus Sincicial Respiratório)',
+    intervalYears: null,
+    note: 'Indicada para idosos 60+ e gestantes na rede privada (prevenção de bronquiolite e pneumonia).',
+  },
 ];
 
-export const PET_VACCINE_SCHEDULE = [
+export const PET_VACCINE_SCHEDULE: Array<{
+  code: string;
+  name: string;
+  intervalYears: number | null;
+  note: string;
+  species: ('dog' | 'cat')[];
+}> = [
   {
     code: 'pet_polivalente',
     name: 'Polivalente (V8/V10 Cães • V4/V5 Gatos)',
     intervalYears: 1,
     note: 'Reforço anual obrigatório após protocolo inicial de filhote.',
+    species: ['dog', 'cat'],
   },
   {
     code: 'pet_antirrabica',
     name: 'Antirrábica (Raiva)',
     intervalYears: 1,
     note: 'Dose anual obrigatória para cães e gatos.',
+    species: ['dog', 'cat'],
+  },
+  {
+    code: 'pet_felv',
+    name: 'Leucemia Felina (FeLV / V5)',
+    intervalYears: 1,
+    note: 'Essencial para gatos com acesso à rua ou contato com outros felinos.',
+    species: ['cat'],
   },
   {
     code: 'pet_giardia',
     name: 'Giárdia',
     intervalYears: 1,
     note: 'Reforço anual preventivo conforme orientação veterinária.',
+    species: ['dog', 'cat'],
   },
   {
     code: 'pet_gripe',
     name: 'Gripe / Tosse dos Canis',
     intervalYears: 1,
-    note: 'Reforço anual (essencial para pets que frequentam creche, hotel ou banho/tosa).',
+    note: 'Reforço anual para cães (essencial para creche, hotel ou banho/tosa).',
+    species: ['dog'],
   },
   {
     code: 'pet_leishmaniose',
     name: 'Leishmaniose',
     intervalYears: 1,
-    note: 'Reforço anual em regiões endêmicas conforme protocolo veterinário.',
+    note: 'Reforço anual em cães de regiões endêmicas conforme protocolo veterinário.',
+    species: ['dog'],
   },
 ];
 
@@ -321,6 +376,135 @@ export function getWhoReferenceAtMonths(
     }
   }
   return table[table.length - 1];
+}
+
+export interface WhoPercentileEvaluation {
+  percentile: number;
+  percentileLabel: string;
+  withinCurves: boolean;
+  status: 'below' | 'adequate' | 'above';
+  diagnosis: string;
+  p3: number;
+  p50: number;
+  p97: number;
+}
+
+export interface ChildGrowthDiagnosis {
+  ageMonths: number;
+  supportedByWho: boolean;
+  weight: WhoPercentileEvaluation | null;
+  height: WhoPercentileEvaluation | null;
+  overallWithinCurves: boolean;
+  summaryLabel: string;
+}
+
+function normalCDF(z: number): number {
+  const t = 1 / (1 + 0.2316419 * Math.abs(z));
+  const d = 0.3989422804014327 * Math.exp((-z * z) / 2);
+  const p =
+    d *
+    t *
+    (0.31938153 +
+      t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+  return z >= 0 ? 1 - p : p;
+}
+
+export function evaluateWhoPercentile(
+  value: number,
+  p3: number,
+  p50: number,
+  p97: number,
+  metric: 'weight' | 'height'
+): WhoPercentileEvaluation {
+  const Z_3_97 = 1.88079; // norm.ppf(0.97)
+  let z = 0;
+  if (value <= p50) {
+    const sdLow = Math.max((p50 - p3) / Z_3_97, 0.01);
+    z = (value - p50) / sdLow;
+  } else {
+    const sdHigh = Math.max((p97 - p50) / Z_3_97, 0.01);
+    z = (value - p50) / sdHigh;
+  }
+
+  const rawPct = Math.round(normalCDF(z) * 100);
+  const percentile = Math.max(1, Math.min(99, rawPct));
+  const below = value < p3;
+  const above = value > p97;
+  const withinCurves = !below && !above;
+
+  const percentileLabel = below ? '< P3' : above ? '> P97' : `P${percentile}`;
+  const status: 'below' | 'adequate' | 'above' = below ? 'below' : above ? 'above' : 'adequate';
+
+  let diagnosis = '';
+  if (metric === 'weight') {
+    if (below) diagnosis = 'Peso abaixo do esperado para a idade (< P3)';
+    else if (above) diagnosis = 'Peso acima do esperado para a idade (> P97)';
+    else if (percentile < 10) diagnosis = 'Peso adequado, na faixa inferior (P3–P10)';
+    else if (percentile > 90) diagnosis = 'Peso adequado, na faixa superior (P90–P97)';
+    else diagnosis = 'Peso adequado para a idade (dentro das curvas OMS)';
+  } else {
+    if (below) diagnosis = 'Estatura abaixo do esperado para a idade (< P3)';
+    else if (above) diagnosis = 'Estatura elevada para a idade (> P97)';
+    else diagnosis = 'Estatura adequada para a idade (dentro das curvas OMS)';
+  }
+
+  return {
+    percentile,
+    percentileLabel,
+    withinCurves,
+    status,
+    diagnosis,
+    p3,
+    p50,
+    p97,
+  };
+}
+
+export function evaluateChildGrowth(
+  ageMonths: number,
+  sex: 'F' | 'M' | 'O' | null,
+  weightKg: number | null | undefined,
+  heightCm: number | null | undefined
+): ChildGrowthDiagnosis {
+  const ref = getWhoReferenceAtMonths(ageMonths, sex);
+  if (!ref) {
+    return {
+      ageMonths,
+      supportedByWho: false,
+      weight: null,
+      height: null,
+      overallWithinCurves: true,
+      summaryLabel: 'Referência OMS P3–P97 disponível de 0 a 60 meses (5 anos)',
+    };
+  }
+
+  const weight =
+    typeof weightKg === 'number' && weightKg > 0
+      ? evaluateWhoPercentile(weightKg, ref.w3, ref.w50, ref.w97, 'weight')
+      : null;
+
+  const height =
+    typeof heightCm === 'number' && heightCm > 0
+      ? evaluateWhoPercentile(heightCm, ref.h3, ref.h50, ref.h97, 'height')
+      : null;
+
+  const checks = [weight, height].filter(Boolean) as WhoPercentileEvaluation[];
+  const overallWithinCurves = checks.length > 0 && checks.every((c) => c.withinCurves);
+  const summaryLabel =
+    checks.length === 0
+      ? 'Registre peso ou altura para calcular o percentil OMS'
+      : overallWithinCurves
+      ? 'Dentro das curvas OMS (P3–P97)'
+      : 'Ponto fora da faixa P3–P97 — acompanhar com pediatra';
+
+  return {
+    ageMonths,
+    supportedByWho: true,
+    weight,
+    height,
+    overallWithinCurves,
+    summaryLabel,
+  };
 }
 
 // ==============================================================================

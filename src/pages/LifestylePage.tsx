@@ -150,7 +150,7 @@ export default function LifestylePage() {
             <TabsTrigger value="trips" className="gap-1.5 py-2 text-xs sm:text-sm font-bold"><Plane className="w-4 h-4 text-pink-600 dark:text-pink-400" /> Viagens &amp; Malas</TabsTrigger>
             <TabsTrigger value="dates" className="gap-1.5 py-2 text-xs sm:text-sm font-bold"><Cake className="w-4 h-4 text-rose-500" /> Aniversários</TabsTrigger>
             <TabsTrigger value="wishlist" className="gap-1.5 py-2 text-xs sm:text-sm font-bold"><Gift className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Lista de Desejos</TabsTrigger>
-            <TabsTrigger value="familia" className="gap-1.5 py-2 text-xs sm:text-sm font-bold"><Trophy className="w-4 h-4 text-amber-500" /> Pontos &amp; Enquetes</TabsTrigger>
+            <TabsTrigger value="familia" className="gap-1.5 py-2 text-xs sm:text-sm font-bold"><Trophy className="w-4 h-4 text-amber-500" /> Família &amp; Pontos</TabsTrigger>
           </TabsList>
 
           {/* ABA 1: VIAGENS & MALAS */}

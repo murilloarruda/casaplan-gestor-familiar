@@ -142,6 +142,7 @@ const SYMPTOM_CATEGORIES: Array<{
 const QUICK_MEDS = ['Dipirona', 'Paracetamol', 'Ibuprofeno', 'Ondansetrona', 'Antialérgico'];
 const QUICK_INTERVALS = [4, 6, 8, 12];
 const PAIN_LOCATIONS = ['Cabeça / Enxaqueca', 'Garganta', 'Ouvido', 'Abdômen / Barriga', 'Peito', 'Lombar / Costas', 'Corpo todo'];
+const PET_PAIN_LOCATIONS = ['Pata / Articulação', 'Ouvido / Otite', 'Pele / Coceira', 'Abdômen / Barriga', 'Boca / Dentes', 'Coluna / Costas', 'Geral / Apatia'];
 
 function getLocalDateTimeValue() {
   const now = new Date();
@@ -218,7 +219,7 @@ export function HealthSymptomsPanel({
   });
   const [ssvvForm, setSsvvForm] = useState({ systolic: '', diastolic: '', heart_rate: '', spo2: '', resp_rate: '' });
   const [glucoseForm, setGlucoseForm] = useState({ glucose_mgdl: '', context: 'Jejum' });
-  const [painForm, setPainForm] = useState({ location: 'Cabeça / Enxaqueca', intensity: '5', character: 'Contínua' });
+  const [painForm, setPainForm] = useState({ location: 'Cabeça / Enxaqueca', intensity: '5', character: 'Contínua', medication_name: '', medication_dose: '' });
   const [giForm, setGiForm] = useState({ subtype: 'Náusea', episodes: '1', hydration: 'Boa aceitação' });
   const [respForm, setRespForm] = useState({ subtype: 'Tosse seca', spo2: '', dyspnea: false });
   const [skinForm, setSkinForm] = useState({ subtype: 'Manchas vermelhas', body_area: '' });
@@ -262,6 +263,33 @@ export function HealthSymptomsPanel({
     return { ssvvEntries: ssvv, complaintEntries: complaints };
   }, [vitals]);
 
+  const bpChartData = useMemo(
+    () =>
+      [...vitals]
+        .filter((v) => v.systolic && v.diastolic)
+        .reverse()
+        .slice(-14)
+        .map((v) => ({
+          data: formatDateBR(String(v.measured_at).slice(0, 10)).slice(0, 5),
+          sistolica: v.systolic,
+          diastolica: v.diastolic,
+        })),
+    [vitals]
+  );
+
+  const glucoseChartData = useMemo(
+    () =>
+      [...vitals]
+        .filter((v) => v.glucose_mgdl)
+        .reverse()
+        .slice(-14)
+        .map((v) => ({
+          data: formatDateBR(String(v.measured_at).slice(0, 10)).slice(0, 5),
+          glicemia: v.glucose_mgdl,
+        })),
+    [vitals]
+  );
+
   const latestTemp = profileFeverLogs.find((l) => l.temperature !== null) || null;
   const activeNextDose = profileFeverLogs.find(
     (l) => l.next_dose_at && new Date(l.next_dose_at.replace(' ', 'T')) > new Date()
@@ -276,22 +304,12 @@ export function HealthSymptomsPanel({
     return fCount + vCount;
   }, [profileFeverLogs, vitals]);
 
-  const bpChartData = [...ssvvEntries]
-    .filter((v) => v.systolic && v.diastolic)
-    .reverse()
-    .slice(-14)
-    .map((v) => ({
-      data: formatDateBR(v.measured_at.slice(0, 10)).slice(0, 5),
-      sistolica: v.systolic,
-      diastolica: v.diastolic,
-    }));
-
   const resetWizard = (initialCat?: SymptomCategory) => {
     setMeasuredAt(getLocalDateTimeValue());
     setTempForm({ temperature: '', chills: false, prostration: false, medication_name: '', medication_dose: '', interval_hours: '6' });
     setSsvvForm({ systolic: '', diastolic: '', heart_rate: '', spo2: '', resp_rate: '' });
     setGlucoseForm({ glucose_mgdl: '', context: 'Jejum' });
-    setPainForm({ location: 'Cabeça / Enxaqueca', intensity: '5', character: 'Contínua' });
+    setPainForm({ location: 'Cabeça / Enxaqueca', intensity: '5', character: 'Contínua', medication_name: '', medication_dose: '' });
     setGiForm({ subtype: 'Náusea', episodes: '1', hydration: 'Boa aceitação' });
     setRespForm({ subtype: 'Tosse seca', spo2: '', dyspnea: false });
     setSkinForm({ subtype: 'Manchas vermelhas', body_area: '' });
@@ -393,11 +411,14 @@ export function HealthSymptomsPanel({
     }
 
     if (selectedCat === 'pain') {
+      const medSuffix = painForm.medication_name
+        ? ` • 💊 ${painForm.medication_name}${painForm.medication_dose ? ` (${painForm.medication_dose})` : ''}`
+        : '';
       saveVitalMutation.mutate({
         profile_id: profile.id,
         symptom_category: 'pain',
         measured_at: measuredAt,
-        pain_or_symptom: `Dor: ${painForm.location} (EVA ${painForm.intensity}/10)`,
+        pain_or_symptom: `Dor: ${painForm.location} (EVA ${painForm.intensity}/10)${medSuffix}`,
         clinical_details: painForm,
         notes: notes || null,
       });
@@ -654,6 +675,60 @@ export function HealthSymptomsPanel({
           </Button>
         </CardContent>
       </Card>
+
+      {/* GRÁFICOS DE TENDÊNCIA DE PA E GLICEMIA (ADULTO / HUMANO) */}
+      {!isPet && viewLayout === 'chart' && (bpChartData.length >= 2 || glucoseChartData.length >= 2) && (
+        <div className={cn('grid gap-4', bpChartData.length >= 2 && glucoseChartData.length >= 2 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1')}>
+          {bpChartData.length >= 2 && (
+            <Card className="border-b-[3px] border-indigo-500/30">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <HeartPulse className="w-4 h-4 text-indigo-600" /> Tendência de Pressão Arterial (mmHg)
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="h-44 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={bpChartData}>
+                      <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
+                      <XAxis dataKey="data" tick={{ fontSize: 11 }} />
+                      <YAxis tick={{ fontSize: 11 }} domain={['auto', 'auto']} />
+                      <Tooltip />
+                      <Legend />
+                      <Line type="monotone" dataKey="sistolica" name="Sistólica" stroke="#e11d48" strokeWidth={2.5} dot={{ r: 3 }} />
+                      <Line type="monotone" dataKey="diastolica" name="Diastólica" stroke="#4f46e5" strokeWidth={2.5} dot={{ r: 3 }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {glucoseChartData.length >= 2 && (
+            <Card className="border-b-[3px] border-amber-500/30">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <Droplets className="w-4 h-4 text-amber-600" /> Tendência de Glicemia (mg/dL)
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="h-44 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={glucoseChartData}>
+                      <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
+                      <XAxis dataKey="data" tick={{ fontSize: 11 }} />
+                      <YAxis tick={{ fontSize: 11 }} domain={['auto', 'auto']} />
+                      <Tooltip />
+                      <Legend />
+                      <Line type="monotone" dataKey="glicemia" name="Glicemia (mg/dL)" stroke="#d97706" strokeWidth={2.5} dot={{ r: 3 }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
 
       {/* ==================== CORPO DO PRONTUÁRIO ==================== */}
       {profileFeverLogs.length === 0 && vitals.length === 0 ? (
@@ -1059,9 +1134,16 @@ export function HealthSymptomsPanel({
 
                   {/* Opcional: Já administrou antitérmico? */}
                   <div className="rounded-xl border bg-muted/35 p-3 space-y-2.5">
-                    <p className="text-xs font-bold flex items-center gap-1.5">
-                      <Pill className="w-3.5 h-3.5 text-teal-600" /> Administrou antitérmico? (opcional)
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-bold flex items-center gap-1.5">
+                        <Pill className="w-3.5 h-3.5 text-teal-600" /> Administrou antitérmico? (opcional)
+                      </p>
+                      {profile.latest_weight_kg && (
+                        <Badge variant="outline" className="text-[10px] font-bold bg-card">
+                          ⚖️ Peso atual: {profile.latest_weight_kg} kg
+                        </Badge>
+                      )}
+                    </div>
                     {prescribedGuides.length > 0 && (
                       <div className="flex flex-wrap gap-1.5">
                         {prescribedGuides.map((g) => (
@@ -1083,21 +1165,27 @@ export function HealthSymptomsPanel({
                         ))}
                       </div>
                     )}
-                    <div className="flex flex-wrap gap-1.5">
-                      {QUICK_MEDS.map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => setTempForm((p) => ({ ...p, medication_name: m }))}
-                          className={cn(
-                            'px-2 py-0.5 rounded-lg text-[11px] font-bold border cursor-pointer',
-                            tempForm.medication_name === m ? 'bg-teal-600 text-white border-teal-700' : 'bg-card border-border'
-                          )}
-                        >
-                          {m}
-                        </button>
-                      ))}
-                    </div>
+                    {isPet ? (
+                      <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+                        ⚠️ Nunca administre Paracetamol, Ibuprofeno ou Dipirona sem prescrição veterinária — são tóxicos para cães e gatos.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {QUICK_MEDS.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setTempForm((p) => ({ ...p, medication_name: m }))}
+                            className={cn(
+                              'px-2 py-0.5 rounded-lg text-[11px] font-bold border cursor-pointer',
+                              tempForm.medication_name === m ? 'bg-teal-600 text-white border-teal-700' : 'bg-card border-border'
+                            )}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     <div className="grid grid-cols-3 gap-2">
                       <Input
                         placeholder="Medicação"
@@ -1169,9 +1257,9 @@ export function HealthSymptomsPanel({
               {selectedCat === 'pain' && (
                 <div className="space-y-3">
                   <div className="space-y-1.5">
-                    <Label>Onde é a dor?</Label>
+                    <Label>{isPet ? 'Onde parece incomodar / doer?' : 'Onde é a dor?'}</Label>
                     <div className="flex flex-wrap gap-1.5">
-                      {PAIN_LOCATIONS.map((loc) => (
+                      {(isPet ? PET_PAIN_LOCATIONS : PAIN_LOCATIONS).map((loc) => (
                         <button
                           key={loc}
                           type="button"
@@ -1202,6 +1290,75 @@ export function HealthSymptomsPanel({
                           <SelectItem value="Pontada">Pontada</SelectItem>
                         </SelectContent>
                       </Select>
+                    </div>
+                  </div>
+
+                  {/* Medicação vinculada (opcional) */}
+                  <div className="rounded-xl border bg-muted/35 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-bold flex items-center gap-1.5">
+                        <Pill className="w-3.5 h-3.5 text-teal-600" /> Tomou analgésico / medicação? (opcional)
+                      </p>
+                      {profile.latest_weight_kg && (
+                        <Badge variant="outline" className="text-[10px] font-bold bg-card">
+                          ⚖️ Peso: {profile.latest_weight_kg} kg
+                        </Badge>
+                      )}
+                    </div>
+                    {prescribedGuides.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {prescribedGuides.map((g) => (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={() =>
+                              setPainForm((p) => ({
+                                ...p,
+                                medication_name: g.name,
+                                medication_dose: g.dose_instruction,
+                              }))
+                            }
+                            className="px-2 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/35 text-[11px] font-bold text-cyan-900 dark:text-cyan-200 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Zap className="w-3 h-3" /> {g.name} ({g.dose_instruction})
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {isPet ? (
+                      <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+                        ⚠️ Use apenas analgésico veterinário prescrito para {profile.name}.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {QUICK_MEDS.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setPainForm((p) => ({ ...p, medication_name: m }))}
+                            className={cn(
+                              'px-2 py-0.5 rounded-lg text-[11px] font-bold border cursor-pointer',
+                              painForm.medication_name === m ? 'bg-teal-600 text-white border-teal-700' : 'bg-card border-border'
+                            )}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <div className="grid grid-cols-2 gap-2">
+                      <Input
+                        placeholder="Medicação"
+                        value={painForm.medication_name}
+                        onChange={(e) => setPainForm((p) => ({ ...p, medication_name: e.target.value }))}
+                        className="h-8 text-xs"
+                      />
+                      <Input
+                        placeholder="Dose (ex: 1 cp / 10 gts)"
+                        value={painForm.medication_dose}
+                        onChange={(e) => setPainForm((p) => ({ ...p, medication_dose: e.target.value }))}
+                        className="h-8 text-xs"
+                      />
                     </div>
                   </div>
                 </div>

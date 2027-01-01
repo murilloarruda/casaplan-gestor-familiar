@@ -496,9 +496,6 @@ export default function SettingsPage({ embedded = false }: { embedded?: boolean 
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <Button onClick={() => updateFamilyMutation.mutate({})} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5 text-xs">
-                  <Save className="w-3.5 h-3.5" /> Salvar Automação
-                </Button>
                 <Button
                   variant="outline"
                   onClick={() => runAutoBackupMutation.mutate()}
@@ -578,28 +575,6 @@ export default function SettingsPage({ embedded = false }: { embedded?: boolean 
                 </p>
               )}
             </div>
-          </CardContent>
-        </Card>
-
-        {/* Central Única de Categorias & Limites (movida para Finanças) */}
-        <Card className="border-teal-500/30 bg-teal-500/[0.03]">
-          <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-teal-600/15 text-teal-600 flex items-center justify-center shrink-0">
-                <Tag className="w-5 h-5" />
-              </div>
-              <div>
-                <p className="text-sm font-extrabold">Central Única de Categorias &amp; Limites</p>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Criar, editar cores, excluir categorias (Contas e Proventos) e definir limites mensais agora ficam unificados em <strong>Finanças → Categorias &amp; Tetos</strong> ({(catData?.categories || []).length} cadastradas).
-                </p>
-              </div>
-            </div>
-            <Link to="/financas?tab=categorias" className="shrink-0">
-              <Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white font-bold gap-1.5">
-                Abrir Central <ArrowRight className="w-4 h-4" />
-              </Button>
-            </Link>
           </CardContent>
         </Card>
 

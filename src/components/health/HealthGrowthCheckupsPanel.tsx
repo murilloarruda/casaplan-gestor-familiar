@@ -41,11 +41,18 @@ import {
   ADULT_VACCINE_SCHEDULE,
   PET_VACCINE_SCHEDULE,
   getWhoReferenceAtMonths,
+  evaluateChildGrowth,
   type HealthProfile,
   type HealthCheckup,
 } from '@/lib/health-standards';
 
-export function HealthGrowthCheckupsPanel({ profile }: { profile: HealthProfile }) {
+export function HealthGrowthCheckupsPanel({
+  profile,
+  section = 'all',
+}: {
+  profile: HealthProfile;
+  section?: 'all' | 'checkups' | 'vaccines';
+}) {
   const queryClient = useQueryClient();
   const confirmDialog = useConfirm();
   const isChild = profile.profile_type === 'child';
@@ -104,6 +111,17 @@ export function HealthGrowthCheckupsPanel({ profile }: { profile: HealthProfile 
   const latestGrowth = growthLogs[growthLogs.length - 1] || null;
   const checkups = checkupsData?.checkups || [];
   const adultDoses = adultDosesData?.doses || [];
+
+  const latestDiagnosis = useMemo(() => {
+    if (!isChild || !latestGrowth || !profile.birth_date) return null;
+    const ageMonths = getAgeInMonths(profile.birth_date, latestGrowth.measured_date);
+    return evaluateChildGrowth(
+      ageMonths,
+      profile.sex,
+      latestGrowth.weight_kg !== null && latestGrowth.weight_kg !== undefined ? Number(latestGrowth.weight_kg) : null,
+      latestGrowth.height_cm !== null && latestGrowth.height_cm !== undefined ? Number(latestGrowth.height_cm) : null
+    );
+  }, [isChild, latestGrowth, profile.birth_date, profile.sex]);
 
   // Série do gráfico OMS (Peso ou Altura) sobreposta às medições reais da criança!
   const whoChartData = useMemo(() => {
@@ -235,7 +253,7 @@ export function HealthGrowthCheckupsPanel({ profile }: { profile: HealthProfile 
   return (
     <div className="space-y-6">
       {/* ==================== CRIANÇA: CURVA DE CRESCIMENTO OMS ==================== */}
-      {isChild && (
+      {section !== 'vaccines' && isChild && (
         <Card className="border-b-[3px] border-cyan-500/30">
           <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -296,6 +314,92 @@ export function HealthGrowthCheckupsPanel({ profile }: { profile: HealthProfile 
                   <p className="text-[11px] font-bold uppercase text-muted-foreground">Perím. Cefálico</p>
                   <p className="text-xl font-black tabular-nums">{latestGrowth.head_cm ?? '—'} cm</p>
                 </div>
+              </div>
+            )}
+
+            {/* Diagnóstico & Percentil Atual OMS */}
+            {latestGrowth && (
+              <div className="rounded-xl border border-border/80 bg-muted/25 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-teal-600 shrink-0" />
+                    <span className="text-xs font-extrabold uppercase tracking-wide text-foreground">
+                      Diagnóstico de Crescimento &amp; Percentil Atual (OMS)
+                    </span>
+                  </div>
+                  {!profile.birth_date ? (
+                    <Badge variant="outline" className="text-[11px]">
+                      Informe a data de nascimento no perfil para calcular o percentil
+                    </Badge>
+                  ) : latestDiagnosis?.supportedByWho ? (
+                    <Badge
+                      className={cn(
+                        'text-[11px] font-bold border-0',
+                        latestDiagnosis.overallWithinCurves
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-amber-600 text-white'
+                      )}
+                    >
+                      {latestDiagnosis.summaryLabel} • {latestDiagnosis.ageMonths} meses
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline" className="text-[11px]">
+                      {latestDiagnosis?.summaryLabel}
+                    </Badge>
+                  )}
+                </div>
+
+                {latestDiagnosis?.supportedByWho && (latestDiagnosis.weight || latestDiagnosis.height) && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {[
+                      { title: 'Peso para Idade', unit: 'kg', val: latestGrowth.weight_kg, evalData: latestDiagnosis.weight },
+                      { title: 'Estatura para Idade', unit: 'cm', val: latestGrowth.height_cm, evalData: latestDiagnosis.height },
+                    ]
+                      .filter((item) => item.evalData !== null)
+                      .map(({ title, unit, val, evalData }) => {
+                        const ev = evalData!;
+                        return (
+                          <div key={title} className="rounded-xl bg-card border p-3 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <p className="text-xs font-bold text-foreground">{title}</p>
+                                <p className="text-[11px] text-muted-foreground">{ev.diagnosis}</p>
+                              </div>
+                              <Badge
+                                variant="outline"
+                                className={cn(
+                                  'text-xs font-black tabular-nums shrink-0',
+                                  ev.withinCurves
+                                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                    : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                )}
+                              >
+                                {ev.percentileLabel}
+                              </Badge>
+                            </div>
+                            <div className="space-y-1">
+                              <div className="h-2 w-full rounded-full bg-muted overflow-hidden relative">
+                                <div
+                                  className={cn(
+                                    'h-full rounded-full transition-all',
+                                    ev.withinCurves ? 'bg-teal-600' : 'bg-amber-500'
+                                  )}
+                                  style={{ width: `${ev.percentile}%` }}
+                                />
+                              </div>
+                              <div className="flex items-center justify-between text-[10px] text-muted-foreground tabular-nums">
+                                <span>P3: {ev.p3} {unit}</span>
+                                <span className="font-bold text-foreground">
+                                  Atual: {val} {unit} ({ev.percentileLabel}) • P50: {ev.p50} {unit}
+                                </span>
+                                <span>P97: {ev.p97} {unit}</span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
               </div>
             )}
 
@@ -363,7 +467,7 @@ export function HealthGrowthCheckupsPanel({ profile }: { profile: HealthProfile 
       )}
 
       {/* ==================== PET: CONTROLE DE PESO DO PET (FAIXA DE ANTIPULGAS / VERMÍFUGO) ==================== */}
-      {isPet && (
+      {section !== 'vaccines' && isPet && (
         <Card className="border-b-[3px] border-amber-500/30">
           <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -425,11 +529,40 @@ export function HealthGrowthCheckupsPanel({ profile }: { profile: HealthProfile 
                 ))}
               </div>
             )}
+            {/* Atalhos rápidos de Antipulgas & Vermífugo (1 clique) */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <span className="text-[11px] font-bold text-muted-foreground mr-1">Preventivos rápidos do Pet:</span>
+              {[
+                { label: 'Antipulgas / Carrapatos (Mensal)', freq: 1 },
+                { label: 'Antipulgas / Carrapatos (3 meses)', freq: 3 },
+                { label: 'Vermífugo (6 meses)', freq: 6 },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setEditingCkId(null);
+                    setCkForm({
+                      title: preset.label.replace(/\s*\([^)]+\)$/, ''),
+                      frequency_months: String(preset.freq),
+                      last_done_date: today,
+                      doctor_or_clinic: profile.health_plan || '',
+                      notes: profile.latest_weight_kg ? `Peso ref.: ${profile.latest_weight_kg} kg` : '',
+                    });
+                    setCkOpen(true);
+                  }}
+                  className="touch-compact px-2.5 py-1 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-bold text-amber-900 dark:text-amber-200 transition-colors cursor-pointer"
+                >
+                  + {preset.label}
+                </button>
+              ))}
+            </div>
           </CardContent>
         </Card>
       )}
 
       {/* ==================== CHECKLIST DE CHECK-UPS PREVENTIVOS & PUERICULTURA ==================== */}
+      {section !== 'vaccines' && (
       <Card className="border-b-[3px]">
         <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -537,9 +670,10 @@ export function HealthGrowthCheckupsPanel({ profile }: { profile: HealthProfile 
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* ==================== ADULTO OU PET: VACINAS ESSENCIAIS ==================== */}
-      {(isAdult || isPet) && (
+      {section !== 'checkups' && (isAdult || isPet) && (
         <Card className="border-b-[3px] border-cyan-500/25">
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
@@ -553,8 +687,19 @@ export function HealthGrowthCheckupsPanel({ profile }: { profile: HealthProfile 
             </CardDescription>
           </CardHeader>
           <CardContent className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {(isPet ? PET_VACCINE_SCHEDULE : ADULT_VACCINE_SCHEDULE).map((v) => {
-              const rec = adultDoses.find((d) => d.schedule_code === v.code);
+            {(isPet
+              ? PET_VACCINE_SCHEDULE.filter(
+                  (v) =>
+                    !profile.species ||
+                    (profile.species !== 'dog' && profile.species !== 'cat') ||
+                    v.species.includes(profile.species)
+                )
+              : ADULT_VACCINE_SCHEDULE
+            ).map((v) => {
+              const history = adultDoses
+                .filter((d) => d.schedule_code === v.code)
+                .sort((a, b) => String(b.applied_date).localeCompare(String(a.applied_date)));
+              const rec = history[0];
               const needsRefill = Boolean(rec?.next_due_date && rec.next_due_date <= today);
               return (
                 <div key={v.code} className={cn('p-3.5 rounded-xl border bg-card flex flex-col justify-between gap-2', rec && !needsRefill && 'bg-emerald-500/[0.03] border-emerald-500/30')}>
@@ -572,6 +717,11 @@ export function HealthGrowthCheckupsPanel({ profile }: { profile: HealthProfile 
                         {rec.next_due_date ? ` • Próx.: ${formatDateBR(rec.next_due_date)}` : ''}
                       </p>
                     )}
+                    {history.length > 1 && (
+                      <p className="text-[10px] text-muted-foreground">
+                        Histórico ({history.length} doses): {history.slice(0, 3).map((d) => formatDateBR(d.applied_date)).join(' • ')}
+                      </p>
+                    )}
                   </div>
                   <Button
                     size="sm"
@@ -583,7 +733,7 @@ export function HealthGrowthCheckupsPanel({ profile }: { profile: HealthProfile 
                       setAdultVacOpen(v);
                     }}
                   >
-                    <Syringe className="w-3 h-3 mr-1" /> {rec ? 'Atualizar dose' : 'Registrar dose'}
+                    <Syringe className="w-3 h-3 mr-1" /> {rec ? 'Nova dose / reforço' : 'Registrar dose'}
                   </Button>
                 </div>
               );

@@ -81,45 +81,15 @@ export function HealthMedsVitalsPanel({
   const [financeCost, setFinanceCost] = useState('');
   const [financeDeductible, setFinanceDeductible] = useState(true);
 
-  // Modal Sinais Vitais (Adulto)
-  const [vitalOpen, setVitalOpen] = useState(false);
-  const [vitalForm, setVitalForm] = useState({
-    measured_at: new Date().toISOString().slice(0, 16),
-    systolic: '',
-    diastolic: '',
-    heart_rate: '',
-    glucose_mgdl: '',
-    weight_kg: '',
-    pain_or_symptom: '',
-    notes: '',
-  });
-
   const { data: medsData } = useQuery({
     queryKey: ['health-medications', profile.id],
     queryFn: () => api.get<{ medications: HealthMedication[] }>(`/api/health/medications?profile_id=${profile.id}`),
-  });
-
-  const { data: vitalsData } = useQuery({
-    queryKey: ['health-vitals', profile.id],
-    queryFn: () => api.get<{ vitals: HealthVital[] }>(`/api/health/vitals?profile_id=${profile.id}`),
-    enabled: isAdult && showSymptoms,
   });
 
   const meds = medsData?.medications || [];
   const pediatricGuides = meds.filter((m) => m.med_mode === 'pediatric_guide');
   const continuousMeds = meds.filter((m) => m.med_mode === 'continuous');
   const courses = meds.filter((m) => m.med_mode === 'course');
-  const vitals = vitalsData?.vitals || [];
-
-  const bpChartData = [...vitals]
-    .filter((v) => v.systolic && v.diastolic)
-    .reverse()
-    .slice(-14)
-    .map((v) => ({
-      data: formatDateBR(v.measured_at.slice(0, 10)).slice(0, 5),
-      sistolica: v.systolic,
-      diastolica: v.diastolic,
-    }));
 
   const saveMedMutation = useMutation({
     mutationFn: async () => {
@@ -197,22 +167,6 @@ export function HealthMedsVitalsPanel({
       queryClient.invalidateQueries({ queryKey: ['health-medications', profile.id] });
       queryClient.invalidateQueries({ queryKey: ['health-dashboard-pulse'] });
     },
-  });
-
-  const addVitalMutation = useMutation({
-    mutationFn: () => api.post('/api/health/vitals', { ...vitalForm, profile_id: profile.id }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['health-vitals', profile.id] });
-      toast.success('Sinal vital registrado!');
-      setVitalOpen(false);
-      setVitalForm((p) => ({ ...p, systolic: '', diastolic: '', heart_rate: '', glucose_mgdl: '', pain_or_symptom: '', notes: '' }));
-    },
-    onError: (err: any) => toast.error(err.message),
-  });
-
-  const deleteVitalMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/api/health/vitals/${id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['health-vitals', profile.id] }),
   });
 
   const openAddMed = (mode: HealthMedication['med_mode']) => {
@@ -670,55 +624,6 @@ export function HealthMedsVitalsPanel({
               className="bg-teal-600 hover:bg-teal-700 text-white font-bold"
             >
               {editingMedId ? 'Salvar Alterações' : 'Salvar'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Modal Sinal Vital */}
-      <Dialog open={vitalOpen} onOpenChange={setVitalOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Registrar Sinal Vital — {profile.name}</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-3 py-1">
-            <div className="space-y-1">
-              <Label>Data e Hora</Label>
-              <Input type="datetime-local" value={vitalForm.measured_at} onChange={(e) => setVitalForm((p) => ({ ...p, measured_at: e.target.value }))} />
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              <div className="space-y-1">
-                <Label className="text-xs">Sistólica</Label>
-                <Input type="number" value={vitalForm.systolic} onChange={(e) => setVitalForm((p) => ({ ...p, systolic: e.target.value }))} placeholder="120" />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs">Diastólica</Label>
-                <Input type="number" value={vitalForm.diastolic} onChange={(e) => setVitalForm((p) => ({ ...p, diastolic: e.target.value }))} placeholder="80" />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs">FC (bpm)</Label>
-                <Input type="number" value={vitalForm.heart_rate} onChange={(e) => setVitalForm((p) => ({ ...p, heart_rate: e.target.value }))} placeholder="72" />
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <Label>Glicemia (mg/dL)</Label>
-                <Input type="number" value={vitalForm.glucose_mgdl} onChange={(e) => setVitalForm((p) => ({ ...p, glucose_mgdl: e.target.value }))} placeholder="Ex: 92" />
-              </div>
-              <div className="space-y-1">
-                <Label>Peso (kg)</Label>
-                <Input type="number" step="0.1" value={vitalForm.weight_kg} onChange={(e) => setVitalForm((p) => ({ ...p, weight_kg: e.target.value }))} placeholder="Ex: 74.5" />
-              </div>
-            </div>
-            <div className="space-y-1">
-              <Label>Sintoma / Dor / Enxaqueca (opcional)</Label>
-              <Input value={vitalForm.pain_or_symptom} onChange={(e) => setVitalForm((p) => ({ ...p, pain_or_symptom: e.target.value }))} placeholder="Ex: Enxaqueca leve, tontura..." />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setVitalOpen(false)}>Cancelar</Button>
-            <Button onClick={() => addVitalMutation.mutate()} disabled={addVitalMutation.isPending} className="bg-rose-600 hover:bg-rose-700 text-white font-bold">
-              Salvar Medição
             </Button>
           </DialogFooter>
         </DialogContent>

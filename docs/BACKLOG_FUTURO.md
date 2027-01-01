@@ -23,3 +23,6 @@ Próximas ideias mapeadas para evolução futura:
 
 4. **🩺 Evolução da Ficha Rápida de Consulta & S.O.S. (`QuickMedicalCardModal.tsx` — atualmente desativada na UI)**
    - Transformar o modal preservado em um **Cartão de Emergência compartilhável** (link temporário com QR Code ou PDF de 1 página com alergias, tipo sanguíneo, medicações contínuas e contatos) para envio a escola, babá ou pronto-socorro.
+
+5. **🔊 Ouvir Briefing & Atalho Lançar no Header (desabilitados no momento)**
+   - Reavaliar no futuro uma versão contextual mais natural do Briefing falado e manter o botão Lançar apenas no Painel da Casa para evitar duplicidade visual no cabeçalho.

@@ -362,9 +362,6 @@ export default function CalendarPage() {
                   <Badge className="bg-teal-600 text-white">Hoje</Badge>
                 )}
               </div>
-              <Button size="sm" variant="outline" className="gap-1.5" onClick={() => openNewOnDate(selectedDay)}>
-                <Plus className="w-4 h-4" /> Adicionar neste dia
-              </Button>
             </CardHeader>
             <CardContent className="space-y-3">
               {selectedDayItems.length === 0 ? (
@@ -568,12 +565,7 @@ export default function CalendarPage() {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Grade Mensal */}
           <Card className="lg:col-span-2">
-            <CardHeader className="flex flex-row items-center justify-between pb-3">
-              <CardTitle className="text-base capitalize">{formatMonthLabel(month)}</CardTitle>
-              <span className="text-xs text-muted-foreground">Clique em um dia para ver detalhes</span>
-            </CardHeader>
-
-            <CardContent>
+            <CardContent className="pt-5">
               <div className="grid grid-cols-7 gap-1 text-center text-xs font-semibold text-muted-foreground mb-2">
                 {WEEKDAYS.map((w) => <div key={w} className="py-1">{w}</div>)}
               </div>

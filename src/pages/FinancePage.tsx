@@ -166,43 +166,6 @@ export default function FinancePage({
     queryFn: () => api.get<{ projects: Project[] }>('/api/projects'),
   });
 
-  const { data: budgetsData } = useQuery({
-    queryKey: ['budgets', month],
-    queryFn: () =>
-      api.get<{ budgets: Array<{ category_id: string; monthly_limit: number }> }>(
-        `/api/budgets?month=${month}`
-      ),
-    enabled: mode !== 'income',
-  });
-
-  const { data: peaceHubData } = useQuery({
-    queryKey: ['peace-hub'],
-    queryFn: () =>
-      api.get<{
-        weeklySemaphore?: {
-          weeklyLimit: number;
-          spentThisWeek: number;
-          remainingWeek: number;
-          percentage: number;
-          trafficLight: 'green' | 'yellow' | 'red';
-          masked?: boolean;
-        };
-      }>('/api/routine/peace-hub'),
-    enabled: mode !== 'income',
-  });
-
-  const [editingWeeklyLimit, setEditingWeeklyLimit] = useState(false);
-  const [weeklyLimitInput, setWeeklyLimitInput] = useState('');
-  const updateWeeklyLimitMutation = useMutation({
-    mutationFn: (val: string) => api.put('/api/settings', { weekly_spending_limit: val }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['peace-hub'] });
-      setEditingWeeklyLimit(false);
-      toast.success('Teto semanal atualizado!');
-    },
-    onError: (err: any) => toast.error(err.message || 'Erro ao atualizar teto.'),
-  });
-
   const categories = (catData?.categories || []).filter((c) => c.type === form.type);
   const parentCategories = categories.filter((c) => !c.parent_id);
   const subCategoriesForParent = selectedParentCatId
@@ -212,7 +175,6 @@ export default function FinancePage({
   const cards = cardsData?.cards || [];
   const projects = projectsData?.projects || [];
   const [csvOpen, setCsvOpen] = useState(false);
-  const [showAdvancedTx, setShowAdvancedTx] = useState(false);
 
   const quickCreateCatMutation = useMutation({
     mutationFn: () =>
@@ -320,117 +282,6 @@ export default function FinancePage({
       );
     });
   }, [baseLensTransactions, categoryFilterId, allCategoriesById, quickFilter, search]);
-
-  // Top 5 Categorias para a coluna lateral ("Para onde foi o dinheiro")
-  const topCategories = useMemo(() => {
-    if (mode === 'income') return { items: [], grandTotal: 0 };
-    const limitByCat = new Map<string, number>();
-    for (const b of budgetsData?.budgets || []) {
-      const cat = allCategoriesById.get(b.category_id);
-      const groupId = cat?.parent_id || b.category_id;
-      limitByCat.set(groupId, (limitByCat.get(groupId) || 0) + Number(b.monthly_limit || 0));
-    }
-
-    const grouped = new Map<
-      string,
-      { id: string; name: string; color: string; total: number; count: number; limit: number }
-    >();
-    let grandTotal = 0;
-
-    for (const t of baseLensTransactions) {
-      if (t.type !== 'expense') continue;
-      const amt = isMemberLens ? getMemberEffectiveAmount(t, lens) : t.amount;
-      grandTotal += amt;
-      const cat = t.category_id ? allCategoriesById.get(t.category_id) : undefined;
-      const parent = cat?.parent_id ? allCategoriesById.get(cat.parent_id) : undefined;
-      const groupId = parent?.id || cat?.id || 'uncategorized';
-      const groupName = parent?.name || cat?.name || t.category_name || 'Sem categoria';
-      const groupColor = parent?.color || cat?.color || t.category_color || '#64748b';
-
-      const prev = grouped.get(groupId) || {
-        id: groupId,
-        name: groupName,
-        color: groupColor,
-        total: 0,
-        count: 0,
-        limit: limitByCat.get(groupId) || 0,
-      };
-      prev.total = Number((prev.total + amt).toFixed(2));
-      prev.count += 1;
-      grouped.set(groupId, prev);
-    }
-
-    const items = Array.from(grouped.values())
-      .sort((a, b) => b.total - a.total)
-      .slice(0, 5);
-    return { items, grandTotal: Number(grandTotal.toFixed(2)) };
-  }, [baseLensTransactions, mode, budgetsData, allCategoriesById, isMemberLens, lens]);
-
-  // Ritmo de pagamento do mês (coluna lateral em modo Contas)
-  const paymentProgress = useMemo(() => {
-    const expenses = baseLensTransactions.filter((t) => t.type === 'expense');
-    let paidAmount = 0;
-    let pendingAmount = 0;
-    let paidCount = 0;
-    let pendingCount = 0;
-    for (const t of expenses) {
-      const amt = isMemberLens ? getMemberEffectiveAmount(t, lens) : t.amount;
-      if (t.status === 'paid') {
-        paidAmount += amt;
-        paidCount += 1;
-      } else {
-        pendingAmount += amt;
-        pendingCount += 1;
-      }
-    }
-    const totalAmount = paidAmount + pendingAmount;
-    const pctPaid = totalAmount > 0 ? Math.round((paidAmount / totalAmount) * 100) : 0;
-    return {
-      paidAmount: Number(paidAmount.toFixed(2)),
-      pendingAmount: Number(pendingAmount.toFixed(2)),
-      totalAmount: Number(totalAmount.toFixed(2)),
-      paidCount,
-      pendingCount,
-      totalCount: paidCount + pendingCount,
-      pctPaid,
-    };
-  }, [baseLensTransactions, isMemberLens, lens]);
-
-  // Participação na Renda por membro (coluna lateral em modo Proventos)
-  const incomeSummary = useMemo(() => {
-    if (mode !== 'income') return { byMember: [], grandTotal: 0, received: 0, pending: 0 };
-    const byMemberMap = new Map<string, { id: string; name: string; color: string; total: number; count: number }>();
-    let grandTotal = 0;
-    let received = 0;
-    let pending = 0;
-
-    for (const t of baseLensTransactions) {
-      if (t.type !== 'income') continue;
-      grandTotal += t.amount;
-      if (t.status === 'paid') received += t.amount;
-      else pending += t.amount;
-
-      const m = members.find((mem) => mem.id === t.owner_id);
-      const key = t.owner_id || 'family';
-      const prev = byMemberMap.get(key) || {
-        id: key,
-        name: m?.name || t.owner_name || 'Família',
-        color: m?.avatar_color || '#10b981',
-        total: 0,
-        count: 0,
-      };
-      prev.total = Number((prev.total + t.amount).toFixed(2));
-      prev.count += 1;
-      byMemberMap.set(key, prev);
-    }
-
-    return {
-      byMember: Array.from(byMemberMap.values()).sort((a, b) => b.total - a.total),
-      grandTotal: Number(grandTotal.toFixed(2)),
-      received: Number(received.toFixed(2)),
-      pending: Number(pending.toFixed(2)),
-    };
-  }, [baseLensTransactions, mode, members]);
 
   // Separa contas diretas (Boletos/Pix/Salários) de compras no Cartão de Crédito para agrupamento opcional
   const { directTransactions, groupedInvoices } = useMemo(() => {
@@ -1064,10 +915,8 @@ export default function FinancePage({
           </div>
         </div>
 
-        {/* LAYOUT 2 COLUNAS: Lista Temporal à Esquerda (8 cols) + Resumo Inteligente à Direita (4 cols) */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* COLUNA PRINCIPAL (ESQUERDA) */}
-          <div className="lg:col-span-8 space-y-4">
+        {/* LISTA TEMPORAL LIMPA (Controles movidos para a aba Controles) */}
+        <div className="space-y-4">
             {isLoading ? (
               <Card>
                 <CardContent className="p-0">
@@ -1322,325 +1171,6 @@ export default function FinancePage({
               </>
             )}
           </div>
-
-          {/* COLUNA LATERAL INTELIGENTE (DIREITA — 4 cols) */}
-          <div className="lg:col-span-4 space-y-4 lg:sticky lg:top-4">
-            {mode !== 'income' ? (
-              <>
-                {/* CARD 1: TOP 5 CATEGORIAS CLICÁVEIS */}
-                <Card>
-                  <CardHeader className="pb-2.5 pt-4 px-4 flex flex-row items-center justify-between space-y-0">
-                    <CardTitle className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                      <PieChart className="w-3.5 h-3.5 text-teal-600" />
-                      Para onde foi o dinheiro
-                    </CardTitle>
-                    {categoryFilterId && (
-                      <button
-                        type="button"
-                        onClick={() => setCategoryFilterId(null)}
-                        className="text-[11px] font-bold text-teal-600 hover:underline cursor-pointer"
-                      >
-                        Limpar
-                      </button>
-                    )}
-                  </CardHeader>
-                  <CardContent className="px-4 pb-4 space-y-2.5">
-                    {topCategories.items.length === 0 ? (
-                      <p className="text-xs text-muted-foreground py-3 text-center">
-                        Sem despesas classificadas neste mês.
-                      </p>
-                    ) : (
-                      <>
-                        {topCategories.items.map((cat) => {
-                          const sharePct =
-                            topCategories.grandTotal > 0
-                              ? Math.round((cat.total / topCategories.grandTotal) * 100)
-                              : 0;
-                          const hasLimit = cat.limit > 0;
-                          const budgetPct = hasLimit ? Math.round((cat.total / cat.limit) * 100) : sharePct;
-                          const barWidth = Math.min(100, budgetPct);
-                          const isSelected = categoryFilterId === cat.id;
-                          const barColor = hasLimit
-                            ? budgetPct > 100
-                              ? '#e11d48'
-                              : budgetPct >= 80
-                                ? '#d97706'
-                                : '#10b981'
-                            : cat.color;
-
-                          return (
-                            <button
-                              key={cat.id}
-                              type="button"
-                              onClick={() =>
-                                setCategoryFilterId((prev) => (prev === cat.id ? null : cat.id))
-                              }
-                              className={cn(
-                                'w-full text-left p-2.5 rounded-xl border transition-all cursor-pointer space-y-1.5',
-                                isSelected
-                                  ? 'border-teal-500 bg-teal-500/12 ring-1 ring-teal-500/40'
-                                  : 'bg-slate-100/75 dark:bg-slate-800/50 border-slate-300/75 dark:border-slate-700/75 hover:border-teal-500/40 hover:bg-slate-100 dark:hover:bg-slate-800'
-                              )}
-                            >
-                              <div className="flex items-center justify-between gap-2 text-xs">
-                                <span className="flex items-center gap-2 font-bold truncate">
-                                  <span
-                                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                                    style={{ backgroundColor: cat.color }}
-                                  />
-                                  <span className="truncate">{cat.name}</span>
-                                </span>
-                                <span className="font-black tabular-nums shrink-0">
-                                  {formatCurrency(cat.total)}
-                                </span>
-                              </div>
-                              <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-950/70 overflow-hidden">
-                                <div
-                                  className="h-full rounded-full transition-all duration-300"
-                                  style={{ width: `${barWidth}%`, backgroundColor: barColor }}
-                                />
-                              </div>
-                              <div className="flex items-center justify-between text-[10px] text-muted-foreground">
-                                <span>{cat.count} lançamento(s) • {sharePct}% do mês</span>
-                                {hasLimit && (
-                                  <span
-                                    className={cn(
-                                      'font-bold tabular-nums',
-                                      budgetPct > 100
-                                        ? 'text-rose-600'
-                                        : budgetPct >= 80
-                                          ? 'text-amber-600'
-                                          : 'text-emerald-600'
-                                    )}
-                                  >
-                                    {budgetPct}% do teto
-                                  </span>
-                                )}
-                              </div>
-                            </button>
-                          );
-                        })}
-                        <p className="text-[10px] text-muted-foreground text-center pt-1">
-                          Toque em uma categoria para filtrar a lista ao lado.
-                        </p>
-                      </>
-                    )}
-                  </CardContent>
-                </Card>
-
-                {/* CARD 2: RITMO DE PAGAMENTO DO MÊS */}
-                <Card>
-                  <CardHeader className="pb-2 pt-4 px-4">
-                    <CardTitle className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
-                      Ritmo de Pagamento
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="px-4 pb-4 space-y-3">
-                    <div className="flex items-baseline justify-between">
-                      <span className="text-2xl font-black tabular-nums text-emerald-600 dark:text-emerald-400">
-                        {paymentProgress.pctPaid}%
-                      </span>
-                      <span className="text-xs text-muted-foreground font-semibold">
-                        {paymentProgress.paidCount} de {paymentProgress.totalCount} pagas
-                      </span>
-                    </div>
-                    <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-emerald-500 transition-all duration-500"
-                        style={{ width: `${paymentProgress.pctPaid}%` }}
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <div className="rounded-xl bg-emerald-500/8 border border-emerald-500/20 p-2.5">
-                        <p className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300">
-                          Já Pago
-                        </p>
-                        <p className="text-sm font-black tabular-nums text-emerald-700 dark:text-emerald-300">
-                          {formatCurrency(paymentProgress.paidAmount)}
-                        </p>
-                      </div>
-                      <div className="rounded-xl bg-amber-500/8 border border-amber-500/20 p-2.5">
-                        <p className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-300">
-                          Falta Pagar
-                        </p>
-                        <p className="text-sm font-black tabular-nums text-amber-700 dark:text-amber-300">
-                          {formatCurrency(paymentProgress.pendingAmount)}
-                        </p>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-
-                {/* CARD 3: CONTROLE SEMANAL DE GASTOS VARIÁVEIS (Movido do Painel da Casa para Finanças) */}
-                {peaceHubData?.weeklySemaphore && !peaceHubData.weeklySemaphore.masked && (
-                  <Card>
-                    <CardHeader className="pb-2 pt-4 px-4 flex flex-row items-center justify-between gap-2">
-                      <div>
-                        <CardTitle className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
-                          Controle Semanal (Seg a Dom)
-                        </CardTitle>
-                        <p className="text-[10px] text-muted-foreground mt-0.5">
-                          Despesas avulsas (extras/mercado), sem contas fixas
-                        </p>
-                      </div>
-                      {!editingWeeklyLimit && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setWeeklyLimitInput(String(peaceHubData.weeklySemaphore!.weeklyLimit));
-                            setEditingWeeklyLimit(true);
-                          }}
-                          className="text-[11px] font-bold text-teal-600 hover:underline inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                        >
-                          <Pencil className="w-3 h-3" /> Teto {formatCurrency(peaceHubData.weeklySemaphore.weeklyLimit)}
-                        </button>
-                      )}
-                    </CardHeader>
-                    <CardContent className="px-4 pb-4 space-y-2.5">
-                      {editingWeeklyLimit ? (
-                        <div className="flex items-center gap-2">
-                          <Input
-                            type="number"
-                            value={weeklyLimitInput}
-                            onChange={(e) => setWeeklyLimitInput(e.target.value)}
-                            className="h-8 text-xs"
-                            placeholder="Ex: 600"
-                          />
-                          <Button
-                            size="sm"
-                            className="h-8 px-3 text-xs bg-teal-600 hover:bg-teal-700 text-white"
-                            disabled={updateWeeklyLimitMutation.isPending}
-                            onClick={() => updateWeeklyLimitMutation.mutate(weeklyLimitInput)}
-                          >
-                            Salvar
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-8 px-2 text-xs"
-                            onClick={() => setEditingWeeklyLimit(false)}
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </Button>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span
-                              className={cn(
-                                'text-sm font-black tabular-nums',
-                                peaceHubData.weeklySemaphore.remainingWeek >= 0
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : 'text-rose-600 dark:text-rose-400'
-                              )}
-                            >
-                              {peaceHubData.weeklySemaphore.remainingWeek >= 0
-                                ? `Disponível: ${formatCurrency(peaceHubData.weeklySemaphore.remainingWeek)}`
-                                : `Passou ${formatCurrency(Math.abs(peaceHubData.weeklySemaphore.remainingWeek))} do teto`}
-                            </span>
-                            <span className="text-[11px] text-muted-foreground tabular-nums">
-                              {peaceHubData.weeklySemaphore.percentage}%
-                            </span>
-                          </div>
-                          <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
-                            <div
-                              className={cn(
-                                'h-full rounded-full transition-all duration-500',
-                                peaceHubData.weeklySemaphore.trafficLight === 'red'
-                                  ? 'bg-rose-500'
-                                  : peaceHubData.weeklySemaphore.trafficLight === 'yellow'
-                                    ? 'bg-amber-500'
-                                    : 'bg-emerald-500'
-                              )}
-                              style={{ width: `${Math.min(100, peaceHubData.weeklySemaphore.percentage)}%` }}
-                            />
-                          </div>
-                          <p className="text-[11px] text-muted-foreground tabular-nums">
-                            Usado {formatCurrency(peaceHubData.weeklySemaphore.spentThisWeek)} de {formatCurrency(peaceHubData.weeklySemaphore.weeklyLimit)}
-                          </p>
-                        </>
-                      )}
-                    </CardContent>
-                  </Card>
-                )}
-              </>
-            ) : (
-              <>
-                {/* MODO PROVENTOS: PARTICIPAÇÃO NA RENDA */}
-                <Card>
-                  <CardHeader className="pb-2.5 pt-4 px-4">
-                    <CardTitle className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                      <Users className="w-3.5 h-3.5 text-emerald-600" />
-                      Participação na Renda
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="px-4 pb-4 space-y-3">
-                    {incomeSummary.byMember.length === 0 ? (
-                      <p className="text-xs text-muted-foreground py-3 text-center">
-                        Nenhum provento registrado neste mês.
-                      </p>
-                    ) : (
-                      incomeSummary.byMember.map((m) => {
-                        const pct =
-                          incomeSummary.grandTotal > 0
-                            ? Math.round((m.total / incomeSummary.grandTotal) * 100)
-                            : 0;
-                        return (
-                          <div key={m.id} className="space-y-1.5">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="flex items-center gap-2 font-bold">
-                                <span
-                                  className="w-2.5 h-2.5 rounded-full"
-                                  style={{ backgroundColor: m.color }}
-                                />
-                                {m.name}
-                              </span>
-                              <span className="font-black tabular-nums text-emerald-700 dark:text-emerald-300">
-                                {formatCurrency(m.total)} ({pct}%)
-                              </span>
-                            </div>
-                            <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
-                              <div
-                                className="h-full rounded-full transition-all"
-                                style={{ width: `${pct}%`, backgroundColor: m.color }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader className="pb-2 pt-4 px-4">
-                    <CardTitle className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
-                      Status dos Recebimentos
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="px-4 pb-4 grid grid-cols-2 gap-2">
-                    <div className="rounded-xl bg-emerald-500/8 border border-emerald-500/20 p-2.5">
-                      <p className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300">
-                        Recebido
-                      </p>
-                      <p className="text-sm font-black tabular-nums text-emerald-700 dark:text-emerald-300">
-                        {formatCurrency(incomeSummary.received)}
-                      </p>
-                    </div>
-                    <div className="rounded-xl bg-amber-500/8 border border-amber-500/20 p-2.5">
-                      <p className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-300">
-                        A Receber
-                      </p>
-                      <p className="text-sm font-black tabular-nums text-amber-700 dark:text-amber-300">
-                        {formatCurrency(incomeSummary.pending)}
-                      </p>
-                    </div>
-                  </CardContent>
-                </Card>
-              </>
-            )}
-          </div>
-        </div>
       </div>
 
       {/* ==================== MODAL CRIAR / EDITAR LANÇAMENTO INTELIGENTE ==================== */}
@@ -2063,125 +1593,110 @@ export default function FinancePage({
             )}
 
             {/* RECORRÊNCIA / PARCELAS + PRIVACIDADE (COLAPSÁVEL PARA FORMULÁRIO LIMPO) */}
-            {(!editing || form.split_type === 'none') && (
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAdvancedTx((v) => !v)}
-                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl border bg-muted/25 hover:bg-muted/45 text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-                >
-                  <span>
-                    Opções avançadas (Parcelas, Recorrência{form.split_type === 'none' ? ' & Privacidade' : ''})
-                  </span>
-                  {showAdvancedTx || form.is_recurring || Number(form.installment_total) > 1 ? (
-                    <ChevronUp className="w-4 h-4" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4" />
-                  )}
-                </button>
-
-                {(showAdvancedTx || form.is_recurring || Number(form.installment_total) > 1) && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {!editing && (
-                  <div className="p-3 rounded-xl border bg-muted/20 space-y-2.5">
-                    {form.type === 'expense' ? (
-                      <div className="grid grid-cols-2 gap-2">
-                        <div className="space-y-1">
-                          <Label className="text-xs">Parcelas (1 = à vista)</Label>
-                          <Input
-                            type="number"
-                            min="1"
-                            max="60"
-                            className="h-8 text-xs"
-                            value={form.installment_total}
-                            onChange={(e) =>
-                              setForm({
-                                ...form,
-                                installment_total: e.target.value,
-                                is_recurring: Number(e.target.value) > 1 ? false : form.is_recurring,
-                              })
-                            }
-                          />
-                        </div>
-                        <div className="flex items-end pb-1.5">
-                          <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
-                            <Checkbox
-                              checked={form.is_recurring}
-                              disabled={Number(form.installment_total) > 1}
-                              onCheckedChange={(v) => setForm({ ...form, is_recurring: Boolean(v) })}
-                            />
-                            <span>Recorrente</span>
-                          </label>
-                        </div>
-                      </div>
-                    ) : (
-                      <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer py-1">
-                        <Checkbox
-                          checked={form.is_recurring}
-                          onCheckedChange={(v) => setForm({ ...form, is_recurring: Boolean(v), installment_total: '1' })}
-                        />
-                        <span>Repetir automaticamente (ex: salário mensal)</span>
-                      </label>
-                    )}
-
-                    {form.is_recurring && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <Select value={form.recurrence_interval} onValueChange={(v: any) => setForm({ ...form, recurrence_interval: v })}>
-                          <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="monthly">Mensal</SelectItem>
-                            <SelectItem value="weekly">Semanal</SelectItem>
-                            <SelectItem value="yearly">Anual</SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <Input
-                          type="number"
-                          min="2"
-                          max="24"
-                          className="h-8 text-xs"
-                          value={form.recurrence_count}
-                          onChange={(e) => setForm({ ...form, recurrence_count: e.target.value })}
-                          placeholder="Qtd meses"
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {form.split_type === 'none' && (
-                  <div className="p-3 rounded-xl border bg-muted/20 flex flex-col justify-center space-y-1.5">
-                    <Label className="text-xs">Visibilidade</Label>
-                    <Select value={form.visibility} onValueChange={(v: any) => setForm({ ...form, visibility: v })}>
-                      <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="family">Visível para a família</SelectItem>
-                        <SelectItem value="private">🔒 Privado (somente eu)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-              </div>
-                )}
-              </div>
-            )}
-
-            {/* MAIS OPÇÕES (RECOLHIDO POR PADRÃO PARA MODAL RÁPIDO E LIMPO) */}
-            <div className="pt-1">
+            {/* MAIS OPÇÕES UNIFICADO (Parcelas, Recorrência, Privacidade, Projeto, IRPF & Comprovante) */}
+            <div className="pt-1 space-y-2">
               <button
                 type="button"
                 onClick={() => setShowAdvanced((v) => !v)}
-                className="touch-compact inline-flex items-center gap-1.5 text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl border bg-muted/25 hover:bg-muted/45 text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
               >
-                {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                 <span>
                   {form.type === 'income'
-                    ? 'Mais detalhes (Observações e Comprovante)'
-                    : 'Mais opções (Projeto, IRPF, Observações e Comprovante)'}
+                    ? 'Mais opções (Recorrência, Privacidade, Observações & Comprovante)'
+                    : 'Mais opções (Parcelas, Recorrência, Projeto, IRPF & Comprovante)'}
                 </span>
+                {showAdvanced || form.is_recurring || Number(form.installment_total) > 1 ? (
+                  <ChevronUp className="w-4 h-4" />
+                ) : (
+                  <ChevronDown className="w-4 h-4" />
+                )}
               </button>
 
-              {showAdvanced && (
-                <div className="mt-3 space-y-3 p-3.5 rounded-xl border bg-muted/15">
+              {(showAdvanced || form.is_recurring || Number(form.installment_total) > 1) && (
+                <div className="space-y-3 p-3.5 rounded-xl border bg-muted/15">
+                  {(!editing || form.split_type === 'none') && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {!editing && (
+                        <div className="p-3 rounded-xl border bg-background/60 space-y-2.5">
+                          {form.type === 'expense' ? (
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="space-y-1">
+                                <Label className="text-xs">Parcelas (1 = à vista)</Label>
+                                <Input
+                                  type="number"
+                                  min="1"
+                                  max="60"
+                                  className="h-8 text-xs"
+                                  value={form.installment_total}
+                                  onChange={(e) =>
+                                    setForm({
+                                      ...form,
+                                      installment_total: e.target.value,
+                                      is_recurring: Number(e.target.value) > 1 ? false : form.is_recurring,
+                                    })
+                                  }
+                                />
+                              </div>
+                              <div className="flex items-end pb-1.5">
+                                <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                                  <Checkbox
+                                    checked={form.is_recurring}
+                                    disabled={Number(form.installment_total) > 1}
+                                    onCheckedChange={(v) => setForm({ ...form, is_recurring: Boolean(v) })}
+                                  />
+                                  <span>Recorrente</span>
+                                </label>
+                              </div>
+                            </div>
+                          ) : (
+                            <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer py-1">
+                              <Checkbox
+                                checked={form.is_recurring}
+                                onCheckedChange={(v) => setForm({ ...form, is_recurring: Boolean(v), installment_total: '1' })}
+                              />
+                              <span>Repetir automaticamente (ex: salário mensal)</span>
+                            </label>
+                          )}
+
+                          {form.is_recurring && (
+                            <div className="grid grid-cols-2 gap-2">
+                              <Select value={form.recurrence_interval} onValueChange={(v: any) => setForm({ ...form, recurrence_interval: v })}>
+                                <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="monthly">Mensal</SelectItem>
+                                  <SelectItem value="weekly">Semanal</SelectItem>
+                                  <SelectItem value="yearly">Anual</SelectItem>
+                                </SelectContent>
+                              </Select>
+                              <Input
+                                type="number"
+                                min="2"
+                                max="24"
+                                className="h-8 text-xs"
+                                value={form.recurrence_count}
+                                onChange={(e) => setForm({ ...form, recurrence_count: e.target.value })}
+                                placeholder="Qtd meses"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {form.split_type === 'none' && (
+                        <div className="p-3 rounded-xl border bg-background/60 flex flex-col justify-center space-y-1.5">
+                          <Label className="text-xs">Visibilidade</Label>
+                          <Select value={form.visibility} onValueChange={(v: any) => setForm({ ...form, visibility: v })}>
+                            <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="family">Visível para a família</SelectItem>
+                              <SelectItem value="private">🔒 Privado (somente eu)</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {form.type === 'expense' && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1">

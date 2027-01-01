@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   getWhoReferenceAtMonths,
+  evaluateChildGrowth,
   LAB_MARKER_PRESETS,
   ADULT_VACCINE_SCHEDULE,
   PET_VACCINE_SCHEDULE,
@@ -48,6 +49,23 @@ describe('health-standards (OMS & referências clínicas)', () => {
   it('retorna null fora da faixa 0–60 meses', () => {
     expect(getWhoReferenceAtMonths(-1, 'F')).toBeNull();
     expect(getWhoReferenceAtMonths(61, 'M')).toBeNull();
+  });
+
+  it('calcula percentil OMS atual e diagnóstico de crescimento infantil', () => {
+    // Menino de 12 meses na mediana exata (w50 = 9.6 kg, h50 = 75.7 cm)
+    const median = evaluateChildGrowth(12, 'M', 9.6, 75.7);
+    expect(median.supportedByWho).toBe(true);
+    expect(median.overallWithinCurves).toBe(true);
+    expect(median.weight?.percentile).toBe(50);
+    expect(median.weight?.percentileLabel).toBe('P50');
+    expect(median.height?.percentile).toBe(50);
+
+    // Menina ao nascer abaixo de P3 em peso (w3 = 2.4 kg) e dentro em altura (49.1 cm)
+    const lowWeight = evaluateChildGrowth(0, 'F', 2.1, 49.1);
+    expect(lowWeight.overallWithinCurves).toBe(false);
+    expect(lowWeight.weight?.withinCurves).toBe(false);
+    expect(lowWeight.weight?.percentileLabel).toBe('< P3');
+    expect(lowWeight.height?.withinCurves).toBe(true);
   });
 
   it('disponibiliza presets laboratoriais, calendário adulto e metadados da linha do tempo', () => {

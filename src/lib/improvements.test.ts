@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseCsvStatement } from '@/components/finance/CsvImportDialog';
 import { parseNaturalCommand } from '@/lib/jarvis-parser';
 // @ts-expect-error JS route module
-import { decodeWeatherCode, registerWeatherRoutes } from '../../server/routes/weather.js';
+import { decodeWeatherCode, normalizeMetNoData, registerWeatherRoutes } from '../../server/routes/weather.js';
 // @ts-expect-error JS route module
 import { registerJarvisRoutes } from '../../server/routes/jarvis.js';
 
@@ -46,17 +46,39 @@ describe('parseCsvStatement', () => {
 });
 
 describe('server/routes/weather.js', () => {
-  it('decodifica códigos WMO corretamente', () => {
+  it('decodifica códigos WMO e normaliza dados do MET Norway', () => {
     expect(decodeWeatherCode(0)).toEqual({ label: 'Céu limpo', icon: 'sun', rainAlert: false });
     expect(decodeWeatherCode(63)).toEqual({ label: 'Chuva prevista', icon: 'rain', rainAlert: true });
     expect(decodeWeatherCode(95)).toEqual({ label: 'Tempestade', icon: 'storm', rainAlert: true });
+
+    const normalized = normalizeMetNoData('São Paulo', {
+      properties: {
+        timeseries: [
+          {
+            time: '2027-01-01T15:00:00Z',
+            data: {
+              instant: { details: { air_temperature: 25.4, relative_humidity: 72, wind_speed: 3 } },
+              next_1_hours: { summary: { symbol_code: 'lightrain' }, details: { precipitation_amount: 1.4 } },
+            },
+          },
+        ],
+      },
+    });
+    expect(normalized.provider).toBe('MET Norway');
+    expect(normalized.city).toBe('São Paulo');
+    expect(normalized.current.temperature).toBe(25);
+    expect(normalized.current.windSpeedKmh).toBe(11);
+    expect(normalized.hourly).toHaveLength(1);
+    expect(normalized.daily).toHaveLength(1);
   });
 
   it('isola consultas por familyId e bloqueia conta tablet em PUT /api/weather/city', async () => {
     const handlers: Record<string, any> = {};
     const mockApp = {
       get: (p: string, _auth: any, fn: any) => { handlers[`GET ${p}`] = fn; },
+      post: (p: string, _auth: any, fn: any) => { handlers[`POST ${p}`] = fn; },
       put: (p: string, _auth: any, fn: any) => { handlers[`PUT ${p}`] = fn; },
+      delete: (p: string, _auth: any, fn: any) => { handlers[`DELETE ${p}`] = fn; },
     };
     const mockPool = {
       query: vi.fn().mockResolvedValue([[]]),

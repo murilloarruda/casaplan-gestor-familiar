@@ -6,7 +6,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { Toaster } from '@/components/ui/toaster';
 import { Toaster as Sonner } from '@/components/ui/sonner';
 import { AuthProvider, useAuth } from '@/hooks/useAuth';
-import { SidebarProvider } from '@/contexts/SidebarContext';
+import { SidebarProvider, useAppSidebar } from '@/contexts/SidebarContext';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { PinGuard } from '@/components/PinGuard';
 import { ConfirmProvider } from '@/components/ConfirmDialog';
@@ -28,7 +28,6 @@ const HomeAssetsHubPage = lazy(() => import('@/pages/HomeAssetsHubPage'));
 const CalendarPage = lazy(() => import('@/pages/CalendarPage'));
 const HomeRoutinePage = lazy(() => import('@/pages/HomeRoutinePage'));
 const HealthHubPage = lazy(() => import('@/pages/HealthHubPage'));
-const CabinetEmergencyHubPage = lazy(() => import('@/pages/CabinetEmergencyHubPage'));
 const VaultDocumentsPage = lazy(() => import('@/pages/VaultDocumentsPage'));
 const SchoolPage = lazy(() => import('@/pages/SchoolPage'));
 const LifestylePage = lazy(() => import('@/pages/LifestylePage'));
@@ -57,7 +56,7 @@ const HomeRoute = () => {
     );
   }
   return user ? (
-    <ProtectedRoute>
+    <ProtectedRoute allowInPrivacy>
       <DashboardPage />
     </ProtectedRoute>
   ) : (
@@ -69,12 +68,15 @@ const ProtectedRoute = ({
   children,
   fullScreen = false,
   requirePin = false,
+  allowInPrivacy = false,
 }: {
   children: React.ReactNode;
   fullScreen?: boolean;
   requirePin?: boolean;
+  allowInPrivacy?: boolean;
 }) => {
   const { user, loading } = useAuth();
+  const { isPrivacyMode } = useAppSidebar();
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center text-sm text-muted-foreground">
@@ -83,22 +85,19 @@ const ProtectedRoute = ({
     );
   }
   if (!user) return <Navigate to="/login" replace />;
-  const content = requirePin ? <PinGuard>{children}</PinGuard> : children;
+  const needsPin = requirePin || (isPrivacyMode && !allowInPrivacy);
+  const content = needsPin ? <PinGuard>{children}</PinGuard> : children;
   return fullScreen ? <>{content}</> : <AppLayout>{content}</AppLayout>;
 };
 
-// Rota inteligente de /cofre (mantém compatibilidade com abas antigas ?tab=fever|health|maintenance)
+// Rota inteligente de /cofre (mantém compatibilidade com links e abas antigas)
 const VaultRouteHandler = () => {
   const [searchParams] = useSearchParams();
   const tab = searchParams.get('tab');
   if (tab === 'fever') return <Navigate to="/saude?tab=sintomas" replace />;
   if (tab === 'health') return <Navigate to="/saude?tab=timeline" replace />;
-  if (tab === 'maintenance') return <Navigate to="/manutencao?tab=garagem" replace />;
-  return (
-    <ProtectedRoute requirePin>
-      <VaultDocumentsPage />
-    </ProtectedRoute>
-  );
+  if (tab === 'maintenance') return <Navigate to="/manutencao/veiculos?tab=preventivas" replace />;
+  return <Navigate to="/arquivo" replace />;
 };
 
 const LegacyMaintenanceRedirect = () => {
@@ -117,7 +116,7 @@ const LegacyMaintenanceRedirect = () => {
 const LegacyHomeAssetsRedirect = () => {
   const [searchParams] = useSearchParams();
   const tab = searchParams.get('tab');
-  if (tab === 'cofre') return <Navigate to="/cofre" replace />;
+  if (tab === 'cofre') return <Navigate to="/arquivo" replace />;
   if (tab === 'projetos') return <Navigate to="/manutencao/casa?tab=projetos" replace />;
   return <Navigate to="/manutencao/veiculos" replace />;
 };
@@ -167,15 +166,16 @@ export function App() {
 
                       {/* Saúde (sem bloqueio de PIN para acesso rápido) */}
                       <Route path="/saude" element={<ProtectedRoute><HealthHubPage /></ProtectedRoute>} />
-                      <Route path="/farmacinha-sos" element={<Navigate to="/saude?tab=farmacinha" replace />} />
+                      <Route path="/farmacinha-sos" element={<Navigate to="/saude" replace />} />
 
                       {/* Família & Rotina */}
                       <Route path="/escola" element={<ProtectedRoute><SchoolPage /></ProtectedRoute>} />
                       <Route path="/viagens-datas" element={<ProtectedRoute><LifestylePage /></ProtectedRoute>} />
 
-                      {/* Financeiro & Documentos (com PIN) */}
+                      {/* Financeiro (com PIN) & Documentos */}
                       <Route path="/financas" element={<ProtectedRoute requirePin><FinanceHubPage /></ProtectedRoute>} />
                       <Route path="/planejamento" element={<ProtectedRoute requirePin><PlanningPage /></ProtectedRoute>} />
+                      <Route path="/arquivo" element={<ProtectedRoute><VaultDocumentsPage /></ProtectedRoute>} />
                       <Route path="/cofre" element={<VaultRouteHandler />} />
 
                       {/* Configurações & Sistema (com PIN) */}

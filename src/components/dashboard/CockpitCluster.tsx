@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import type { ForecastResponse } from '@/components/weather/HourlyWeatherCard';
+import type { ExtraWeatherLocation } from '@/pages/WeatherPage';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
@@ -41,6 +42,7 @@ interface CockpitClusterProps {
   isKioskMode: boolean;
   isPrivacyMode: boolean;
   weather: any;
+  extraLocations?: ExtraWeatherLocation[];
   pendingBillsCount: number;
   pendingShopCount: number;
   pendingTasksCount: number;
@@ -130,6 +132,7 @@ export function CockpitCluster({
   isKioskMode,
   isPrivacyMode,
   weather,
+  extraLocations = [],
   pendingBillsCount,
   pendingShopCount,
   pendingTasksCount,
@@ -381,6 +384,21 @@ export function CockpitCluster({
                   </span>
                 )}
               </div>
+              {extraLocations.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                  {extraLocations.slice(0, 2).map((loc) => (
+                    <span
+                      key={loc.id}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/10 text-[10px] font-semibold text-slate-200 truncate max-w-[160px]"
+                    >
+                      <MapPin className="w-2.5 h-2.5 text-teal-300 shrink-0" />
+                      <span className="truncate">{loc.name}:</span>
+                      <strong className="tabular-nums">{loc.temperature !== null ? `${loc.temperature}°` : '--'}</strong>
+                      {loc.rainAlert && <span className="text-sky-300">💧{loc.rainProbability}%</span>}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </button>
 
@@ -612,6 +630,33 @@ export function CockpitCluster({
                         </span>
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {/* Outras Localidades Salvas (ex: Praia Grande) */}
+                {extraLocations.length > 0 && (
+                  <div className="space-y-1.5 pt-1 border-t border-border/60">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-teal-600" /> Outras Localidades
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                      {extraLocations.map((loc) => (
+                        <div key={loc.id} className="p-2.5 rounded-xl border bg-muted/20 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <WeatherIcon icon={loc.icon} className="w-4 h-4 text-sky-600 shrink-0" />
+                            <div className="min-w-0">
+                              <p className="font-bold truncate">{loc.name}</p>
+                              <p className="text-[10px] text-muted-foreground truncate">
+                                💧 {loc.rainProbability}%{loc.nextRainHour ? ` • Chuva às ${loc.nextRainHour}` : ''}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="font-black text-sm tabular-nums shrink-0">
+                            {loc.temperature !== null ? `${loc.temperature}°` : '--'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

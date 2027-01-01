@@ -195,7 +195,7 @@ const NAV_SECTIONS: NavSection[] = [
     ],
   },
   {
-    title: 'Financeiro & Documentos',
+    title: 'Financeiro',
     icon: Wallet,
     items: [
       {
@@ -214,13 +214,19 @@ const NAV_SECTIONS: NavSection[] = [
         iconColor: 'text-cyan-600 dark:text-cyan-400',
         keywords: 'metas cofrinho orcamento teto patrimonio contas bancarias previsao 12 meses assinaturas csv',
       },
+    ],
+  },
+  {
+    title: 'Documentos',
+    icon: ShieldCheck,
+    items: [
       {
-        id: 'cofre',
-        title: 'Cofre & Garantias',
-        path: '/cofre',
+        id: 'arquivo',
+        title: 'Arquivo',
+        path: '/arquivo',
         icon: ShieldCheck,
         iconColor: 'text-teal-600 dark:text-teal-400',
-        keywords: 'cofre documentos garantias notas fiscais contratos rg cpf passaporte escritura',
+        keywords: 'arquivo cofre documentos garantias notas fiscais contratos rg cpf passaporte escritura pin',
       },
     ],
   },
@@ -815,17 +821,13 @@ export const AppSidebar = () => {
                 <span className="truncate">Configurações</span>
               </span>
               <span className={cn('text-[9.5px] font-semibold', location.pathname.startsWith('/configuracoes') ? 'text-white/80' : 'text-muted-foreground')}>
-                Membros • Bot
+                Membros • Plano
               </span>
             </Link>
           )}
           {!isCollapsed ? (
             <div className="flex items-center justify-between gap-1.5 px-0.5">
-              <Link
-                to="/configuracoes"
-                className="flex items-center gap-2 min-w-0 flex-1 p-1 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                title="Abrir Configurações e Perfil"
-              >
+              <div className="flex items-center gap-2 min-w-0 flex-1 p-1 rounded-xl">
                 <Avatar className="h-8 w-8 border border-slate-300 dark:border-slate-700 shrink-0">
                   {user?.avatar_url && <AvatarImage src={user.avatar_url} alt={user.name} />}
                   <AvatarFallback
@@ -843,7 +845,7 @@ export const AppSidebar = () => {
                     {user?.relationship || 'Minha Conta'}
                   </span>
                 </div>
-              </Link>
+              </div>
 
               <div className="flex items-center gap-0.5 shrink-0">
                 <Button
@@ -975,7 +977,7 @@ export const AppSidebar = () => {
                 <div className="flex flex-col min-w-0">
                   <span className="text-xs font-bold truncate">{firstName}</span>
                   <span className="text-[10px] text-muted-foreground truncate">
-                    Configurações • Membros • Bot
+                    Configurações • Membros
                   </span>
                 </div>
               </Link>

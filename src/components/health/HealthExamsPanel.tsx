@@ -358,16 +358,35 @@ export function HealthExamsPanel({ profile }: { profile: HealthProfile }) {
                     </div>
                   )}
 
-                  {ex.attachment_url && (
-                    <div className="pt-1">
+                  {ex.attachment_url ? (
+                    <div className="pt-1 space-y-2">
+                      {/\.(png|jpe?g|webp|gif)(\?.*)?$/i.test(ex.attachment_url) && (
+                        <a href={ex.attachment_url} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl border bg-muted/20">
+                          <img
+                            src={ex.attachment_url}
+                            alt={`Laudo ${ex.exam_name}`}
+                            className="w-full max-h-40 object-cover hover:opacity-95 transition-opacity"
+                          />
+                        </a>
+                      )}
                       <a
                         href={ex.attachment_url}
                         target="_blank"
                         rel="noreferrer"
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-2xs"
                       >
-                        <FileText className="w-3.5 h-3.5" /> Abrir Laudo (PDF / Foto) <ExternalLink className="w-3 h-3" />
+                        <FileText className="w-3.5 h-3.5" /> Abrir Laudo / Receita (PDF / Foto) <ExternalLink className="w-3 h-3" />
                       </a>
+                    </div>
+                  ) : (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => openEditExam(ex)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-dashed border-border hover:border-teal-500/60 hover:bg-teal-500/5 text-[11px] font-bold text-muted-foreground hover:text-teal-700 dark:hover:text-teal-300 transition-colors cursor-pointer"
+                      >
+                        <Upload className="w-3 h-3" /> Anexar Laudo / Receita (PDF ou Foto)
+                      </button>
                     </div>
                   )}
                 </CardContent>

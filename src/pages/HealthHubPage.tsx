@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, lazy, Suspense } from 'react';
-import { Link, Navigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   HeartPulse,
@@ -8,7 +8,6 @@ import {
   FileText,
   Pill,
   Ruler,
-  ShieldAlert,
   Plus,
   Pencil,
   Trash2,
@@ -22,9 +21,10 @@ import {
   Copy,
   Printer,
   CalendarCheck2,
-  RefreshCw,
   Dumbbell,
   Thermometer,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDateBR, getInitials } from '@/lib/format';
@@ -41,15 +41,13 @@ import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
-import { formatChildAge } from '@/lib/vaccines-pni';
-import type { HealthProfile, TimelineEvent, HealthExam, HealthMedication } from '@/lib/health-standards';
+import { formatChildAge, getAgeInMonths } from '@/lib/vaccines-pni';
+import { evaluateChildGrowth, type HealthProfile, type TimelineEvent, type HealthExam, type HealthMedication } from '@/lib/health-standards';
 import { HealthTimelinePanel } from '@/components/health/HealthTimelinePanel';
 import { HealthExamsPanel } from '@/components/health/HealthExamsPanel';
 import { HealthMedsVitalsPanel } from '@/components/health/HealthMedsVitalsPanel';
 import { HealthGrowthCheckupsPanel } from '@/components/health/HealthGrowthCheckupsPanel';
 import { HealthBodyFitnessPanel } from '@/components/health/HealthBodyFitnessPanel';
-import { QuickMedicalCardModal } from '@/components/health/QuickMedicalCardModal';
-import { GrowthAndCabinetPanel } from '@/components/health/GrowthAndCabinetPanel';
 
 const VaccinesPage = lazy(() => import('@/pages/VaccinesPage'));
 
@@ -73,7 +71,6 @@ export default function HealthHubPage() {
 
   const urlTab = searchParams.get('tab') || '';
 
-  const [cabinetView, setCabinetView] = useState<boolean>(() => urlTab === 'farmacinha');
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
   const [memberTab, setMemberTab] = useState<string>(() => {
     if (urlTab === 'vacinas') return 'vacinas';
@@ -88,17 +85,18 @@ export default function HealthHubPage() {
 
   useEffect(() => {
     if (urlTab === 'farmacinha') {
-      setCabinetView(true);
+      setMemberTab('timeline');
+      setSearchParams({ tab: 'timeline' }, { replace: true });
       return;
     }
-    if (urlTab === 'vacinas') { setCabinetView(false); setMemberTab('vacinas'); }
-    else if (urlTab === 'corpo') { setCabinetView(false); setMemberTab('corpo'); }
-    else if (urlTab === 'meds') { setCabinetView(false); setMemberTab('meds'); }
-    else if (urlTab === 'febre' || urlTab === 'sintomas' || urlTab === 'vitais') { setCabinetView(false); setMemberTab('sintomas'); }
-    else if (urlTab === 'crescimento' || urlTab === 'checkups') { setCabinetView(false); setMemberTab('crescimento'); }
-    else if (urlTab === 'exames') { setCabinetView(false); setMemberTab('exames'); }
-    else if (urlTab === 'timeline') { setCabinetView(false); setMemberTab('timeline'); }
-  }, [urlTab, searchParams]);
+    if (urlTab === 'vacinas') { setMemberTab('vacinas'); }
+    else if (urlTab === 'corpo') { setMemberTab('corpo'); }
+    else if (urlTab === 'meds') { setMemberTab('meds'); }
+    else if (urlTab === 'febre' || urlTab === 'sintomas' || urlTab === 'vitais') { setMemberTab('sintomas'); }
+    else if (urlTab === 'crescimento' || urlTab === 'checkups') { setMemberTab('crescimento'); }
+    else if (urlTab === 'exames') { setMemberTab('exames'); }
+    else if (urlTab === 'timeline') { setMemberTab('timeline'); }
+  }, [urlTab, searchParams, setSearchParams]);
 
   // Modal Criar/Editar Perfil de Saúde
   const [profileOpen, setProfileOpen] = useState(false);
@@ -108,10 +106,17 @@ export default function HealthHubPage() {
     birth_date: '',
     sex: '' as '' | 'F' | 'M' | 'O',
     profile_type: 'child' as 'child' | 'adult' | 'pet',
+    species: '' as '' | 'dog' | 'cat' | 'other',
+    breed: '',
+    is_neutered: '' as '' | '1' | '0',
+    microchip: '',
     cns_sus: '',
     blood_type: '',
     pediatrician_name: '',
     allergies: '',
+    chronic_conditions: '',
+    surgeries_history: '',
+    family_history: '',
     health_plan: '',
     health_plan_card: '',
     emergency_contact: '',
@@ -119,9 +124,9 @@ export default function HealthHubPage() {
     notes: '',
   });
 
-  // Modal Dossiê da Consulta & Ficha Rápida S.O.S.
+  // Modal Dossiê da Consulta & expansão do cartão clínico
   const [dossierOpen, setDossierOpen] = useState(false);
-  const [quickCardOpen, setQuickCardOpen] = useState(false);
+  const [profileExpanded, setProfileExpanded] = useState(false);
 
   const { data: profilesData, isLoading: loadingProfiles } = useQuery({
     queryKey: ['vaccine-profiles'],
@@ -168,23 +173,10 @@ export default function HealthHubPage() {
     return map;
   }, [profiles, healthPulse]);
 
-  const cabinetAlertsCount = healthPulse?.cabinetAlerts?.length || 0;
-
   useEffect(() => {
     if (profiles.length === 0) {
       setSelectedProfileId('');
       return;
-    }
-    if (urlTab === 'vacinas') {
-      const current = profiles.find((p) => p.id === selectedProfileId);
-      if (!current || (current.profile_type || 'child') !== 'child') {
-        const firstChild = profiles.find((p) => (p.profile_type || 'child') === 'child');
-        if (firstChild) {
-          setSelectedProfileId(firstChild.id);
-          setMemberTab('vacinas');
-          return;
-        }
-      }
     }
     if (urlTab === 'corpo') {
       const current = profiles.find((p) => p.id === selectedProfileId);
@@ -210,11 +202,7 @@ export default function HealthHubPage() {
   // Garantir que a aba selecionada existe para o tipo de perfil quando o usuário troca manualmente de membro
   useEffect(() => {
     if (!activeProfile) return;
-    if ((activeProfile.profile_type || 'child') !== 'child' && memberTab === 'vacinas') {
-      const hasChild = profiles.some((p) => (p.profile_type || 'child') === 'child');
-      if (urlTab === 'vacinas' && hasChild) return;
-      setMemberTab('crescimento');
-    } else if (activeProfile.profile_type !== 'adult' && memberTab === 'corpo') {
+    if (activeProfile.profile_type !== 'adult' && memberTab === 'corpo') {
       const hasAdult = profiles.some((p) => p.profile_type === 'adult');
       if (urlTab === 'corpo' && hasAdult) return;
       setMemberTab('crescimento');
@@ -237,12 +225,32 @@ export default function HealthHubPage() {
     queryFn: () => api.get<{ medications: HealthMedication[] }>(`/api/health/medications?profile_id=${activeProfile?.id}`),
     enabled: Boolean(activeProfile?.id) && dossierOpen,
   });
+  const { data: dossierGrowth } = useQuery({
+    queryKey: ['child-growth', activeProfile?.id, activeProfile?.name],
+    queryFn: () =>
+      api.get<{ logs: any[] }>(
+        `/api/health/growth?profile_id=${activeProfile?.id}&child=${encodeURIComponent(activeProfile?.name || '')}`
+      ),
+    enabled: Boolean(activeProfile?.id) && activeProfile?.profile_type === 'child' && dossierOpen,
+  });
+  const { data: dossierFever } = useQuery({
+    queryKey: ['fever-logs'],
+    queryFn: () => api.get<{ logs: any[] }>('/api/fever-logs'),
+    enabled: Boolean(activeProfile?.id) && dossierOpen,
+  });
+  const { data: dossierVitals } = useQuery({
+    queryKey: ['health-vitals', activeProfile?.id],
+    queryFn: () => api.get<{ vitals: any[] }>(`/api/health/vitals?profile_id=${activeProfile?.id}`),
+    enabled: Boolean(activeProfile?.id) && dossierOpen,
+  });
 
   const saveProfileMutation = useMutation({
     mutationFn: () => {
       const payload = {
         ...profileForm,
         sex: profileForm.sex || null,
+        species: profileForm.species || null,
+        is_neutered: profileForm.is_neutered === '' ? null : profileForm.is_neutered === '1',
         blood_type: profileForm.blood_type === 'Não informado' ? null : profileForm.blood_type || null,
       };
       return editingProfileId
@@ -268,15 +276,6 @@ export default function HealthHubPage() {
     },
   });
 
-  const syncSosMutation = useMutation({
-    mutationFn: (profile_id: string) => api.post('/api/health/sync-child-profile', { profile_id }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['emergency-profiles'] });
-      toast.success('Dados clínicos sincronizados com o Cartão S.O.S.!');
-    },
-    onError: (err: any) => toast.error(err.message || 'Não foi possível sincronizar com o Cartão S.O.S.'),
-  });
-
   const openCreateProfile = (prefill?: { name?: string; type?: 'child' | 'adult' | 'pet'; color?: string }) => {
     setEditingProfileId(null);
     setProfileForm({
@@ -284,10 +283,17 @@ export default function HealthHubPage() {
       birth_date: '',
       sex: '',
       profile_type: prefill?.type || 'child',
+      species: '',
+      breed: '',
+      is_neutered: '',
+      microchip: '',
       cns_sus: '',
       blood_type: '',
       pediatrician_name: '',
       allergies: '',
+      chronic_conditions: '',
+      surgeries_history: '',
+      family_history: '',
       health_plan: '',
       health_plan_card: '',
       emergency_contact: '',
@@ -304,10 +310,17 @@ export default function HealthHubPage() {
       birth_date: p.birth_date || '',
       sex: p.sex || '',
       profile_type: p.profile_type || 'child',
+      species: (p.species as any) || '',
+      breed: p.breed || '',
+      is_neutered: p.is_neutered === 1 || p.is_neutered === true ? '1' : p.is_neutered === 0 || p.is_neutered === false ? '0' : '',
+      microchip: p.microchip || '',
       cns_sus: p.cns_sus || '',
       blood_type: p.blood_type || '',
       pediatrician_name: p.pediatrician_name || '',
       allergies: p.allergies || '',
+      chronic_conditions: p.chronic_conditions || '',
+      surgeries_history: p.surgeries_history || '',
+      family_history: p.family_history || '',
       health_plan: p.health_plan || '',
       health_plan_card: p.health_plan_card || '',
       emergency_contact: p.emergency_contact || '',
@@ -336,7 +349,64 @@ export default function HealthHubPage() {
     if (activeProfile.pediatrician_name) {
       lines.push(`👨‍⚕️ ${isPetProfile ? 'Veterinário' : activeProfile.profile_type === 'child' ? 'Pediatra' : 'Médico'}: ${activeProfile.pediatrician_name}`);
     }
+    if (isPetProfile && (activeProfile.species || activeProfile.breed || activeProfile.microchip)) {
+      const petParts = [
+        activeProfile.species === 'dog' ? 'Cão' : activeProfile.species === 'cat' ? 'Gato' : activeProfile.species,
+        activeProfile.breed,
+        activeProfile.is_neutered === 1 || activeProfile.is_neutered === true ? 'Castrado(a)' : null,
+        activeProfile.microchip ? `Microchip: ${activeProfile.microchip}` : null,
+      ].filter(Boolean);
+      if (petParts.length) lines.push(`🐾 Ficha Pet: ${petParts.join(' • ')}`);
+    }
+    if (!isPetProfile && activeProfile.chronic_conditions) lines.push(`🩺 Condições Crônicas: ${activeProfile.chronic_conditions}`);
+    if (!isPetProfile && activeProfile.surgeries_history) lines.push(`🏥 Cirurgias Prévias: ${activeProfile.surgeries_history}`);
+    if (!isPetProfile && activeProfile.family_history) lines.push(`🧬 Histórico Familiar: ${activeProfile.family_history}`);
+
+    // Crescimento & Percentil OMS (para criança)
+    if (activeProfile.profile_type === 'child' && activeProfile.birth_date) {
+      const gLogs = dossierGrowth?.logs || [];
+      const latestG = gLogs[gLogs.length - 1];
+      if (latestG) {
+        const ageM = getAgeInMonths(activeProfile.birth_date, latestG.measured_date);
+        const diag = evaluateChildGrowth(
+          ageM,
+          activeProfile.sex,
+          latestG.weight_kg !== null && latestG.weight_kg !== undefined ? Number(latestG.weight_kg) : null,
+          latestG.height_cm !== null && latestG.height_cm !== undefined ? Number(latestG.height_cm) : null
+        );
+        lines.push(
+          `📏 Crescimento OMS (${formatDateBR(latestG.measured_date)} • ${ageM}m): ${
+            latestG.weight_kg ? `Peso ${latestG.weight_kg} kg${diag.weight ? ` (${diag.weight.percentileLabel})` : ''}` : ''
+          }${latestG.weight_kg && latestG.height_cm ? ' • ' : ''}${
+            latestG.height_cm ? `Altura ${latestG.height_cm} cm${diag.height ? ` (${diag.height.percentileLabel})` : ''}` : ''
+          }${diag.supportedByWho ? ` — ${diag.summaryLabel}` : ''}`
+        );
+      }
+    }
     lines.push('');
+
+    // Últimos Sintomas & SSVV
+    const pTarget = activeProfile.name.trim().toLowerCase();
+    const recentSymptoms = [
+      ...(dossierFever?.logs || [])
+        .filter((l: any) => String(l.patient_name || '').trim().toLowerCase() === pTarget)
+        .map((l: any) => ({
+          date: l.measured_at,
+          text: `${l.temperature !== null ? `${Number(l.temperature).toFixed(1)}°C` : 'Febre'}${l.medication_name ? ` • ${l.medication_name} ${l.medication_dose || ''}` : ''}`,
+        })),
+      ...(dossierVitals?.vitals || []).map((v: any) => ({
+        date: v.measured_at,
+        text: `${v.pain_or_symptom || 'Sinais vitais'}${v.systolic ? ` (PA ${v.systolic}/${v.diastolic})` : ''}${v.glucose_mgdl ? ` (Glic. ${v.glucose_mgdl} mg/dL)` : ''}`,
+      })),
+    ]
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)))
+      .slice(0, 5);
+
+    if (recentSymptoms.length > 0) {
+      lines.push('🌡️ *Últimos Sintomas & Vitais:*');
+      recentSymptoms.forEach((s) => lines.push(`• ${formatDateBR(String(s.date).slice(0, 10))} — ${s.text}`));
+      lines.push('');
+    }
 
     const activeMeds = (dossierMeds?.medications || []).filter((m) => m.is_active);
     if (activeMeds.length > 0) {
@@ -362,7 +432,7 @@ export default function HealthHubPage() {
     <div className="min-h-screen print:min-h-0">
       <PageHeader
         title="Família"
-        subtitle="Prontuários individuais (adulto, criança e pet) e farmacinha coletiva da casa"
+        subtitle="Prontuários individuais (adulto, criança e pet)"
         actions={
           <div className="flex items-center gap-1.5 print:hidden">
             <Button
@@ -381,7 +451,7 @@ export default function HealthHubPage() {
         {/* ==================== SELETOR DE MEMBRO DA FAMÍLIA (TOPO FIXO) ==================== */}
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 print:hidden">
           {profiles.map((p) => {
-            const isSelected = !cabinetView && p.id === activeProfile?.id;
+            const isSelected = p.id === activeProfile?.id;
             const meta = TYPE_META[p.profile_type || 'child'];
             const TypeIcon = meta.icon;
             const memberPending = pendingByProfile[p.id]?.total || 0;
@@ -390,7 +460,6 @@ export default function HealthHubPage() {
                 key={p.id}
                 type="button"
                 onClick={() => {
-                  setCabinetView(false);
                   setSelectedProfileId(p.id);
                   setSearchParams({ tab: memberTab }, { replace: true });
                 }}
@@ -429,51 +498,9 @@ export default function HealthHubPage() {
               </button>
             );
           })}
-
-          <button
-            type="button"
-            onClick={() => {
-              setCabinetView(true);
-              setSearchParams({ tab: 'farmacinha' }, { replace: true });
-            }}
-            className={cn(
-              'flex items-center gap-2 px-3.5 py-2.5 rounded-2xl border transition-all shrink-0 cursor-pointer',
-              cabinetView
-                ? 'bg-card border-rose-500/70 border-b-[3px] shadow-sm ring-1 ring-rose-500/25'
-                : 'bg-card/70 hover:bg-card border-border/80 opacity-85 hover:opacity-100'
-            )}
-          >
-            <div className="w-8 h-8 rounded-xl bg-rose-500/15 text-rose-600 flex items-center justify-center shrink-0">
-              <Pill className="w-4 h-4" />
-            </div>
-            <div className="text-left">
-              <p className="text-xs font-extrabold leading-tight">Farmacinha</p>
-              <p className="text-[10px] text-muted-foreground leading-tight">Estoque da casa</p>
-            </div>
-            {cabinetAlertsCount > 0 && (
-              <span
-                title={`${cabinetAlertsCount} alerta(s) na farmacinha`}
-                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white border border-red-700 text-[10px] font-black tabular-nums shadow-xs shrink-0"
-              >
-                {cabinetAlertsCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => openCreateProfile()}
-            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl border border-dashed border-border hover:border-teal-500/60 hover:bg-teal-500/5 text-xs font-bold text-muted-foreground hover:text-teal-700 dark:hover:text-teal-300 transition-colors shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" /> Adicionar Membro / Pet
-          </button>
         </div>
 
-        {/* ==================== FARMACINHA COLETIVA OU PRONTUÁRIO INDIVIDUAL ==================== */}
-        {cabinetView ? (
-          <GrowthAndCabinetPanel onlyCabinet />
-        ) : (
-        <>
+        {/* ==================== PRONTUÁRIO INDIVIDUAL ==================== */}
             {!loadingProfiles && profiles.length === 0 ? (
               <Card className="border-b-[3px] border-teal-500/30 overflow-hidden print:hidden">
                 <div className="bg-gradient-to-br from-teal-600 via-cyan-700 to-sky-700 text-white p-6 sm:p-10 space-y-4">
@@ -508,29 +535,30 @@ export default function HealthHubPage() {
               </Card>
             ) : activeProfile ? (
               <>
-                {/* CARTÃO CLÍNICO FIXO DA PESSOA */}
+                {/* CARTÃO CLÍNICO COMPACTO DA PESSOA (expansível sob demanda) */}
                 <Card className="overflow-hidden border-b-[3px] shadow-sm print:hidden">
                   <div
-                    className="p-4 sm:p-5 text-white relative overflow-hidden"
+                    className="px-4 py-3 text-white relative overflow-hidden"
                     style={{
                       background: `linear-gradient(135deg, ${activeProfile.avatar_color || '#0d9488'} 0%, #0e7490 60%, #1e293b 100%)`,
                     }}
                   >
-                    <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                      <div className="flex items-start sm:items-center gap-3.5">
-                        <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-xs border border-white/30 flex items-center justify-center text-xl font-black shrink-0">
+                    <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-white/20 backdrop-blur-xs border border-white/30 flex items-center justify-center text-sm font-black shrink-0">
                           {getInitials(activeProfile.name)}
                         </div>
-                        <div className="space-y-1 min-w-0">
+                        <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
+                            <h2 className="text-base sm:text-lg font-black tracking-tight truncate">
+                              {activeProfile.name}
+                            </h2>
                             <span className="px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-extrabold uppercase tracking-wider">
                               {TYPE_META[activeProfile.profile_type || 'child'].label}
                             </span>
-                            {activeProfile.profile_type !== 'pet' && activeProfile.blood_type && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/40 border border-white/25 text-[10px] font-extrabold">
-                                <Droplets className="w-3 h-3" /> {activeProfile.blood_type}
-                              </span>
-                            )}
+                            <span className="text-xs text-white/85 font-semibold">
+                              • {formatChildAge(activeProfile.birth_date)}
+                            </span>
                             {activeProfile.latest_weight_kg && (
                               <span className="px-2 py-0.5 rounded-full bg-white/15 text-[10px] font-bold">
                                 ⚖️ {activeProfile.latest_weight_kg} kg
@@ -538,57 +566,87 @@ export default function HealthHubPage() {
                             )}
                             {activeProfile.allergies && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400 text-amber-950 text-[10px] font-black">
-                                <AlertTriangle className="w-3 h-3" /> Alergia: {activeProfile.allergies}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <h2 className="text-xl sm:text-2xl font-black tracking-tight truncate">
-                              {activeProfile.name}
-                            </h2>
-                            <button
-                              type="button"
-                              onClick={() => openEditProfile(activeProfile)}
-                              className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 cursor-pointer"
-                              title="Editar ficha clínica"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-white/90">
-                            <span>🎂 {formatDateBR(activeProfile.birth_date)} ({formatChildAge(activeProfile.birth_date)})</span>
-                            {activeProfile.health_plan && (
-                              <span className="inline-flex items-center gap-1">
-                                <CreditCard className="w-3.5 h-3.5" /> {activeProfile.health_plan}
-                                {activeProfile.profile_type !== 'pet' && activeProfile.health_plan_card
-                                  ? ` • ${activeProfile.health_plan_card}`
-                                  : ''}
-                              </span>
-                            )}
-                            {activeProfile.profile_type !== 'pet' && activeProfile.cns_sus && (
-                              <span>🪪 SUS: {activeProfile.cns_sus}</span>
-                            )}
-                            {activeProfile.pediatrician_name && (
-                              <span className="inline-flex items-center gap-1">
-                                <Stethoscope className="w-3.5 h-3.5" /> {activeProfile.pediatrician_name}
+                                <AlertTriangle className="w-3 h-3" /> {activeProfile.allergies}
                               </span>
                             )}
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setProfileExpanded((v) => !v)}
+                          className="h-8 px-2.5 text-xs font-bold text-white hover:bg-white/15 gap-1"
+                        >
+                          {profileExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                          <span>Detalhes</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => openEditProfile(activeProfile)}
+                          className="h-8 w-8 p-0 text-white hover:bg-white/15"
+                          title="Editar ficha clínica"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </Button>
                         <Button
                           size="sm"
                           onClick={() => setDossierOpen(true)}
-                          className="bg-white text-slate-900 hover:bg-slate-100 font-extrabold gap-1.5 shadow-sm"
+                          className="h-8 bg-white text-slate-900 hover:bg-slate-100 font-extrabold gap-1.5 text-xs shadow-sm"
                         >
-                          <FileText className="w-4 h-4 text-teal-700" /> Dossiê p/ Consulta
+                          <FileText className="w-3.5 h-3.5 text-teal-700" /> Dossiê p/ Consulta
                         </Button>
                       </div>
                     </div>
+
+                    {profileExpanded && (
+                      <div className="relative z-10 mt-2.5 pt-2.5 border-t border-white/15 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-white/90">
+                        <span>🎂 Nascimento: {formatDateBR(activeProfile.birth_date)}</span>
+                        {activeProfile.profile_type !== 'pet' && activeProfile.blood_type && (
+                          <span className="inline-flex items-center gap-1 font-bold">
+                            <Droplets className="w-3.5 h-3.5 text-rose-300" /> Tipo {activeProfile.blood_type}
+                          </span>
+                        )}
+                        {activeProfile.health_plan && (
+                          <span className="inline-flex items-center gap-1">
+                            <CreditCard className="w-3.5 h-3.5" /> {activeProfile.health_plan}
+                            {activeProfile.profile_type !== 'pet' && activeProfile.health_plan_card
+                              ? ` • ${activeProfile.health_plan_card}`
+                              : ''}
+                          </span>
+                        )}
+                        {activeProfile.profile_type !== 'pet' && activeProfile.cns_sus && (
+                          <span>🪪 SUS: {activeProfile.cns_sus}</span>
+                        )}
+                        {activeProfile.pediatrician_name && (
+                          <span className="inline-flex items-center gap-1">
+                            <Stethoscope className="w-3.5 h-3.5" /> {activeProfile.pediatrician_name}
+                          </span>
+                        )}
+                        {activeProfile.profile_type === 'pet' && (activeProfile.species || activeProfile.breed || activeProfile.microchip) && (
+                          <span>
+                            🐾 {[
+                              activeProfile.species === 'dog' ? 'Cão' : activeProfile.species === 'cat' ? 'Gato' : activeProfile.species,
+                              activeProfile.breed,
+                              activeProfile.is_neutered === 1 || activeProfile.is_neutered === true ? 'Castrado' : null,
+                              activeProfile.microchip ? `Chip: ${activeProfile.microchip}` : null,
+                            ].filter(Boolean).join(' • ')}
+                          </span>
+                        )}
+                        {activeProfile.profile_type !== 'pet' && activeProfile.chronic_conditions && (
+                          <span>🩺 Crônicas: {activeProfile.chronic_conditions}</span>
+                        )}
+                        {activeProfile.profile_type !== 'pet' && activeProfile.surgeries_history && (
+                          <span>🏥 Cirurgias: {activeProfile.surgeries_history}</span>
+                        )}
+                        {activeProfile.profile_type !== 'pet' && activeProfile.family_history && (
+                          <span>🧬 Familiar: {activeProfile.family_history}</span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </Card>
 
@@ -638,12 +696,20 @@ export default function HealthHubPage() {
                       </TabsTrigger>
                     </TabsList>
                   ) : activeProfile.profile_type === 'adult' ? (
-                    <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-6 w-full h-auto gap-1 p-1 print:hidden">
+                    <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-7 w-full h-auto gap-1 p-1 print:hidden">
                       <TabsTrigger value="timeline" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Clock className="w-4 h-4 text-teal-600" /> Linha do Tempo
                       </TabsTrigger>
                       <TabsTrigger value="corpo" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Dumbbell className="w-4 h-4 text-orange-600" /> Corpo &amp; Treinos
+                      </TabsTrigger>
+                      <TabsTrigger value="vacinas" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
+                        <Syringe className="w-4 h-4 text-cyan-600" /> Vacinas
+                        {(pendingByProfile[activeProfile.id]?.vaccines || 0) > 0 && (
+                          <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black tabular-nums">
+                            {pendingByProfile[activeProfile.id].vaccines}
+                          </span>
+                        )}
                       </TabsTrigger>
                       <TabsTrigger value="exames" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <FileText className="w-4 h-4 text-sky-600" /> Exames &amp; Laudos
@@ -665,18 +731,26 @@ export default function HealthHubPage() {
                         )}
                       </TabsTrigger>
                       <TabsTrigger value="crescimento" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-                        <CalendarCheck2 className="w-4 h-4 text-emerald-600" /> Check-ups &amp; Vacinas
-                        {((pendingByProfile[activeProfile.id]?.checkups || 0) + (pendingByProfile[activeProfile.id]?.vaccines || 0)) > 0 && (
+                        <CalendarCheck2 className="w-4 h-4 text-emerald-600" /> Check-ups
+                        {(pendingByProfile[activeProfile.id]?.checkups || 0) > 0 && (
                           <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black tabular-nums">
-                            {(pendingByProfile[activeProfile.id]?.checkups || 0) + (pendingByProfile[activeProfile.id]?.vaccines || 0)}
+                            {pendingByProfile[activeProfile.id].checkups}
                           </span>
                         )}
                       </TabsTrigger>
                     </TabsList>
                   ) : (
-                    <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-5 w-full h-auto gap-1 p-1 print:hidden">
+                    <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-6 w-full h-auto gap-1 p-1 print:hidden">
                       <TabsTrigger value="timeline" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Clock className="w-4 h-4 text-teal-600" /> Linha do Tempo
+                      </TabsTrigger>
+                      <TabsTrigger value="vacinas" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
+                        <Syringe className="w-4 h-4 text-cyan-600" /> Vacinas
+                        {(pendingByProfile[activeProfile.id]?.vaccines || 0) > 0 && (
+                          <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black tabular-nums">
+                            {pendingByProfile[activeProfile.id].vaccines}
+                          </span>
+                        )}
                       </TabsTrigger>
                       <TabsTrigger value="meds" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
                         <Pill className="w-4 h-4 text-indigo-600" /> Medicações
@@ -695,10 +769,10 @@ export default function HealthHubPage() {
                         )}
                       </TabsTrigger>
                       <TabsTrigger value="crescimento" className="gap-1.5 py-2 text-xs sm:text-sm font-bold">
-                        <CalendarCheck2 className="w-4 h-4 text-emerald-600" /> Peso, Vacinas &amp; Vet
-                        {((pendingByProfile[activeProfile.id]?.checkups || 0) + (pendingByProfile[activeProfile.id]?.vaccines || 0)) > 0 && (
+                        <CalendarCheck2 className="w-4 h-4 text-emerald-600" /> Peso &amp; Vet
+                        {(pendingByProfile[activeProfile.id]?.checkups || 0) > 0 && (
                           <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black tabular-nums">
-                            {(pendingByProfile[activeProfile.id]?.checkups || 0) + (pendingByProfile[activeProfile.id]?.vaccines || 0)}
+                            {pendingByProfile[activeProfile.id].checkups}
                           </span>
                         )}
                       </TabsTrigger>
@@ -718,11 +792,15 @@ export default function HealthHubPage() {
                     </TabsContent>
                   )}
 
-                  {activeProfile.profile_type === 'child' && (
+                  {activeProfile.profile_type === 'child' ? (
                     <TabsContent value="vacinas" className="mt-0">
                       <Suspense fallback={<TabLoader />}>
                         <VaccinesPage embedded forcedProfileId={activeProfile.id} />
                       </Suspense>
+                    </TabsContent>
+                  ) : (
+                    <TabsContent value="vacinas" className="mt-0 print:hidden">
+                      <HealthGrowthCheckupsPanel profile={activeProfile} section="vaccines" />
                     </TabsContent>
                   )}
 
@@ -735,7 +813,10 @@ export default function HealthHubPage() {
                   </TabsContent>
 
                   <TabsContent value="crescimento" className="mt-0 print:hidden">
-                    <HealthGrowthCheckupsPanel profile={activeProfile} />
+                    <HealthGrowthCheckupsPanel
+                      profile={activeProfile}
+                      section={activeProfile.profile_type === 'child' ? 'all' : 'checkups'}
+                    />
                   </TabsContent>
 
                   <TabsContent value="exames" className="mt-0 print:hidden">
@@ -744,8 +825,6 @@ export default function HealthHubPage() {
                 </Tabs>
               </>
             ) : null}
-          </>
-        )}
       </div>
 
       {/* ==================== MODAL: CRIAR / EDITAR PERFIL DE SAÚDE ==================== */}
@@ -848,6 +927,57 @@ export default function HealthHubPage() {
                   placeholder={profileForm.profile_type === 'pet' ? 'Ex: Frango, picada de pulga...' : 'Ex: Dipirona, APLV, nenhuma...'}
                 />
               </div>
+
+              {profileForm.profile_type === 'pet' ? (
+                <>
+                  <div className="space-y-1">
+                    <Label>Espécie</Label>
+                    <Select value={profileForm.species || 'none'} onValueChange={(v) => setProfileForm((p) => ({ ...p, species: v === 'none' ? '' : (v as any) }))}>
+                      <SelectTrigger><SelectValue placeholder="Selecione" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">Não informado</SelectItem>
+                        <SelectItem value="dog">Cão</SelectItem>
+                        <SelectItem value="cat">Gato</SelectItem>
+                        <SelectItem value="other">Outro</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Raça</Label>
+                    <Input value={profileForm.breed} onChange={(e) => setProfileForm((p) => ({ ...p, breed: e.target.value }))} placeholder="Ex: Golden Retriever, SRD, Siamês..." />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Castrado?</Label>
+                    <Select value={profileForm.is_neutered || 'none'} onValueChange={(v) => setProfileForm((p) => ({ ...p, is_neutered: v === 'none' ? '' : (v as any) }))}>
+                      <SelectTrigger><SelectValue placeholder="Selecione" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">Não informado</SelectItem>
+                        <SelectItem value="1">Sim (Castrado)</SelectItem>
+                        <SelectItem value="0">Não</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Microchip</Label>
+                    <Input value={profileForm.microchip} onChange={(e) => setProfileForm((p) => ({ ...p, microchip: e.target.value }))} placeholder="Nº do microchip (opcional)" />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="space-y-1 sm:col-span-2">
+                    <Label>Condições Crônicas / Comorbidades</Label>
+                    <Input value={profileForm.chronic_conditions} onChange={(e) => setProfileForm((p) => ({ ...p, chronic_conditions: e.target.value }))} placeholder="Ex: Hipertensão, Diabetes tipo 2, Asma, Hipotireoidismo..." />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Cirurgias Prévias</Label>
+                    <Input value={profileForm.surgeries_history} onChange={(e) => setProfileForm((p) => ({ ...p, surgeries_history: e.target.value }))} placeholder="Ex: Apendicectomia (2015)..." />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Histórico Familiar</Label>
+                    <Input value={profileForm.family_history} onChange={(e) => setProfileForm((p) => ({ ...p, family_history: e.target.value }))} placeholder="Ex: Pai hipertenso, mãe diabética..." />
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="space-y-1">
@@ -959,12 +1089,6 @@ export default function HealthHubPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      <QuickMedicalCardModal
-        open={quickCardOpen}
-        onOpenChange={setQuickCardOpen}
-        initialProfileId={activeProfile?.id}
-      />
     </div>
   );
 }

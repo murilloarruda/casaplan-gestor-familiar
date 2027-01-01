@@ -1,4 +1,4 @@
-import { ReactNode, useState } from 'react';
+import { ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   PanelLeft,
@@ -15,7 +15,6 @@ import {
   GraduationCap,
   FolderKanban,
   ShieldCheck,
-  Syringe,
   HeartPulse,
   Pill,
   Car,
@@ -25,7 +24,6 @@ import {
   Users,
   Bot,
   Settings,
-  Plus,
   Clock,
   StickyNote,
   LucideIcon,
@@ -36,7 +34,6 @@ import { useAppSidebar } from '@/contexts/SidebarContext';
 import { useAuth } from '@/hooks/useAuth';
 import { getInitials } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { GlobalSearchModal } from './GlobalSearchModal';
 
 interface RouteVisualMeta {
   icon: LucideIcon;
@@ -83,10 +80,10 @@ function getRouteVisualMeta(pathname: string): RouteVisualMeta {
       pillClass: 'bg-cyan-500/10 text-cyan-800 dark:text-cyan-300 border-cyan-500/25',
     };
   }
-  if (pathname.startsWith('/cofre')) {
+  if (pathname.startsWith('/arquivo') || pathname.startsWith('/cofre')) {
     return {
       icon: ShieldCheck,
-      category: 'Financeiro & Documentos',
+      category: 'Documentos',
       iconBg: 'bg-teal-500/15',
       iconText: 'text-teal-700 dark:text-teal-300',
       pillClass: 'bg-teal-500/10 text-teal-800 dark:text-teal-300 border-teal-500/25',
@@ -252,21 +249,15 @@ interface PageHeaderProps {
 }
 
 export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
-  const { toggleSidebar, isCollapsed, openQuickAction } = useAppSidebar();
+  const { toggleSidebar, isCollapsed } = useAppSidebar();
   const { user } = useAuth();
   const location = useLocation();
-  const [searchOpen, setSearchOpen] = useState(false);
 
   const meta = getRouteVisualMeta(location.pathname);
   const RouteIcon = meta.icon;
-  const isDashboard = location.pathname === '/';
-  const isEmergency =
-    location.pathname.startsWith('/emergencia') ||
-    (location.pathname.startsWith('/saude') && location.search.includes('sos=1'));
 
   return (
-    <>
-      <header className="sticky top-0 z-30 bg-[#e2e9f2]/95 dark:bg-slate-950/92 backdrop-blur-md border-b border-slate-400/55 dark:border-slate-700/80 shadow-[0_4px_18px_-6px_rgba(15,23,42,0.16),inset_0_-1px_0_rgba(255,255,255,0.6)] print:hidden">
+    <header className="sticky top-0 z-30 bg-[#e2e9f2]/95 dark:bg-slate-950/92 backdrop-blur-md border-b border-slate-400/55 dark:border-slate-700/80 shadow-[0_4px_18px_-6px_rgba(15,23,42,0.16),inset_0_-1px_0_rgba(255,255,255,0.6)] print:hidden">
         <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2.5 sm:gap-4">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             {/* Botão Menu Tátil Mobile + Toggle Desktop quando recolhido (Estilo Enf+) */}
@@ -300,16 +291,6 @@ export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
                 <h1 className="text-sm sm:text-lg font-extrabold tracking-tight text-foreground truncate leading-tight">
                   {title}
                 </h1>
-                {!isDashboard && (
-                  <span
-                    className={cn(
-                      'hidden md:inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border shrink-0',
-                      meta.pillClass
-                    )}
-                  >
-                    {meta.category}
-                  </span>
-                )}
               </div>
               {subtitle && (
                 <p className="text-[11px] text-muted-foreground truncate leading-tight hidden sm:block max-w-xl">
@@ -322,7 +303,7 @@ export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setSearchOpen(true)}
+              onClick={() => window.dispatchEvent(new Event('casaplan-open-search'))}
               title="Busca Rápida Global (Ctrl+K)"
               className="inline-flex items-center gap-2 h-8 px-2.5 rounded-lg text-xs font-medium bg-muted/70 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/80 transition-all cursor-pointer shrink-0"
             >
@@ -332,28 +313,6 @@ export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
                 Ctrl + K
               </kbd>
             </button>
-
-            <button
-              type="button"
-              onClick={() => openQuickAction()}
-              title="Lançamento Rápido: conta, tarefa, compra, compromisso (Alt + N)"
-              className="hidden sm:inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-2xs transition-all shrink-0 active:scale-95 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline text-[11px]">Lançar</span>
-              <kbd className="hidden xl:inline-flex px-1 text-[9px] font-mono bg-white/20 rounded">Alt+N</kbd>
-            </button>
-
-            {!isEmergency && !isDashboard && (
-              <Link
-                to="/saude?sos=1"
-                title="Cartão S.O.S. de Emergência da Casa"
-                className="inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-2xs transition-all shrink-0 active:scale-95"
-              >
-                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline text-[11px]">S.O.S.</span>
-              </Link>
-            )}
 
             {actions}
 
@@ -375,7 +334,5 @@ export const PageHeader = ({ title, subtitle, actions }: PageHeaderProps) => {
           </div>
         </div>
       </header>
-      <GlobalSearchModal open={searchOpen} onOpenChange={setSearchOpen} />
-    </>
   );
 };

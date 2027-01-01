@@ -3331,18 +3331,34 @@ app.post('/api/google-calendar/disconnect', authenticate, async (req, res) => {
 // ==============================================================================
 async function geocodeCityOpenMeteo(cityName) {
   if (!cityName || !String(cityName).trim()) return null;
+  const clean = String(cityName).trim();
   try {
-    const clean = String(cityName).trim();
     const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(clean)}&count=1&language=pt&format=json`;
-    const resp = await fetch(url);
-    if (!resp.ok) return null;
-    const data = await resp.json();
-    const hit = data?.results?.[0];
-    if (!hit || typeof hit.latitude !== 'number' || typeof hit.longitude !== 'number') return null;
+    const resp = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (resp.ok) {
+      const data = await resp.json();
+      const hit = data?.results?.[0];
+      if (hit && typeof hit.latitude === 'number' && typeof hit.longitude === 'number') {
+        return { name: hit.name || clean, lat: String(hit.latitude), lon: String(hit.longitude) };
+      }
+    }
+  } catch {
+    // fallback para Nominatim
+  }
+  try {
+    const nomUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(clean)}&format=json&limit=1`;
+    const nomResp = await fetch(nomUrl, {
+      headers: { 'User-Agent': 'CasaPlan/1.0 (https://casa.enfplus.com.br)' },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!nomResp.ok) return null;
+    const nomData = await nomResp.json();
+    const first = nomData?.[0];
+    if (!first?.lat || !first?.lon) return null;
     return {
-      name: hit.name || clean,
-      lat: String(hit.latitude),
-      lon: String(hit.longitude),
+      name: clean,
+      lat: String(first.lat),
+      lon: String(first.lon),
     };
   } catch {
     return null;
@@ -4044,13 +4060,31 @@ app.get('/api/vault', authenticate, requireSensitiveAccess, async (req, res) => 
 
 app.post('/api/vault', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    const { title, category = 'Documento', file_url = null, notes = null, warranty_expiry = null, visibility = 'family' } = req.body;
+    const {
+      title,
+      category = 'Documento',
+      file_url = null,
+      notes = null,
+      warranty_expiry = null,
+      visibility = 'family',
+      is_protected = false,
+    } = req.body;
     if (!title?.trim()) return res.status(400).json({ error: 'Título é obrigatório.' });
+    const protectedFlag = is_protected ? 1 : 0;
+    if (protectedFlag) {
+      const [[pinRow]] = await pool.query(
+        `SELECT setting_value FROM family_settings WHERE family_id = ? AND setting_key = 'parental_pin'`,
+        [req.familyId]
+      );
+      if (!String(pinRow?.setting_value || '').trim()) {
+        return res.status(400).json({ error: 'Cadastre um PIN da família antes de proteger documentos.' });
+      }
+    }
     const id = uuid();
     await pool.query(
-      `INSERT INTO vault_documents (id, family_id, title, category, file_url, notes, warranty_expiry, owner_id, visibility)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, req.familyId, title.trim(), category, file_url, notes, warranty_expiry || null, req.userId, visibility]
+      `INSERT INTO vault_documents (id, family_id, title, category, file_url, notes, warranty_expiry, owner_id, visibility, is_protected)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.familyId, title.trim(), category, file_url, notes, warranty_expiry || null, req.userId, visibility, protectedFlag]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -4060,13 +4094,31 @@ app.post('/api/vault', authenticate, requireSensitiveAccess, async (req, res) =>
 
 app.put('/api/vault/:id', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    const { title, category = 'Documento', file_url, notes = null, warranty_expiry = null, visibility = 'family' } = req.body;
+    const {
+      title,
+      category = 'Documento',
+      file_url,
+      notes = null,
+      warranty_expiry = null,
+      visibility = 'family',
+      is_protected = false,
+    } = req.body;
     if (!title?.trim()) return res.status(400).json({ error: 'Título é obrigatório.' });
+    const protectedFlag = is_protected ? 1 : 0;
+    if (protectedFlag) {
+      const [[pinRow]] = await pool.query(
+        `SELECT setting_value FROM family_settings WHERE family_id = ? AND setting_key = 'parental_pin'`,
+        [req.familyId]
+      );
+      if (!String(pinRow?.setting_value || '').trim()) {
+        return res.status(400).json({ error: 'Cadastre um PIN da família antes de proteger documentos.' });
+      }
+    }
     await pool.query(
       `UPDATE vault_documents
-       SET title = ?, category = ?, file_url = COALESCE(?, file_url), notes = ?, warranty_expiry = ?, visibility = ?
+       SET title = ?, category = ?, file_url = COALESCE(?, file_url), notes = ?, warranty_expiry = ?, visibility = ?, is_protected = ?
        WHERE id = ? AND family_id = ?`,
-      [title.trim(), category, file_url !== undefined ? (file_url || null) : null, notes?.trim() || null, warranty_expiry || null, visibility, req.params.id, req.familyId]
+      [title.trim(), category, file_url !== undefined ? (file_url || null) : null, notes?.trim() || null, warranty_expiry || null, visibility, protectedFlag, req.params.id, req.familyId]
     );
     res.json({ ok: true });
   } catch (err) {
@@ -4914,8 +4966,9 @@ app.get('/api/finance/forecast', authenticate, requireSensitiveAccess, async (re
 });
 
 // Item 4: Clima ao Vivo por Família (módulo server/routes/weather.js)
-registerWeatherRoutes(app, { pool, authenticate, geocodeCityOpenMeteo });
-registerJarvisRoutes(app, { pool, authenticate });
+const lazyPool = { query: (...args) => pool.query(...args) };
+registerWeatherRoutes(app, { pool: lazyPool, authenticate, geocodeCityOpenMeteo });
+registerJarvisRoutes(app, { pool: lazyPool, authenticate });
 
 // Item 4: Mochila de Hoje (itens escolares do dia da semana atual)
 app.get('/api/school/backpack-today', authenticate, async (req, res) => {
@@ -6051,6 +6104,13 @@ app.post('/api/vaccines/profiles', authenticate, async (req, res) => {
       blood_type = null,
       pediatrician_name = null,
       allergies = null,
+      chronic_conditions = null,
+      surgeries_history = null,
+      family_history = null,
+      species = null,
+      breed = null,
+      is_neutered = null,
+      microchip = null,
       health_plan = null,
       health_plan_card = null,
       emergency_contact = null,
@@ -6072,11 +6132,13 @@ app.post('/api/vaccines/profiles', authenticate, async (req, res) => {
     const id = uuid();
     const validSex = ['F', 'M', 'O'].includes(sex) ? sex : null;
     const validType = ['child', 'adult', 'pet'].includes(profile_type) ? profile_type : 'child';
+    const cleanNeutered = is_neutered === null || is_neutered === undefined || is_neutered === '' ? null : (is_neutered ? 1 : 0);
     await pool.query(
       `INSERT INTO vaccine_profiles (
-        id, family_id, name, birth_date, sex, profile_type, cns_sus, blood_type, pediatrician_name, allergies,
+        id, family_id, name, birth_date, sex, profile_type, species, breed, is_neutered, microchip,
+        cns_sus, blood_type, pediatrician_name, allergies, chronic_conditions, surgeries_history, family_history,
         health_plan, health_plan_card, emergency_contact, avatar_color, notes, created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         req.familyId,
@@ -6084,10 +6146,17 @@ app.post('/api/vaccines/profiles', authenticate, async (req, res) => {
         cleanBirth,
         validSex,
         validType,
+        species?.trim() || null,
+        breed?.trim() || null,
+        cleanNeutered,
+        microchip?.trim() || null,
         cns_sus?.trim() || null,
         blood_type?.trim() || null,
         pediatrician_name?.trim() || null,
         allergies?.trim() || null,
+        chronic_conditions?.trim() || null,
+        surgeries_history?.trim() || null,
+        family_history?.trim() || null,
         health_plan?.trim() || null,
         health_plan_card?.trim() || null,
         emergency_contact?.trim() || null,
@@ -6113,6 +6182,13 @@ app.put('/api/vaccines/profiles/:id', authenticate, async (req, res) => {
       blood_type = null,
       pediatrician_name = null,
       allergies = null,
+      chronic_conditions = null,
+      surgeries_history = null,
+      family_history = null,
+      species = null,
+      breed = null,
+      is_neutered = null,
+      microchip = null,
       health_plan = null,
       health_plan_card = null,
       emergency_contact = null,
@@ -6133,20 +6209,29 @@ app.put('/api/vaccines/profiles/:id', authenticate, async (req, res) => {
 
     const validSex = ['F', 'M', 'O'].includes(sex) ? sex : null;
     const validType = ['child', 'adult', 'pet'].includes(profile_type) ? profile_type : 'child';
+    const cleanNeutered = is_neutered === null || is_neutered === undefined || is_neutered === '' ? null : (is_neutered ? 1 : 0);
     await pool.query(
       `UPDATE vaccine_profiles
-       SET name = ?, birth_date = ?, sex = ?, profile_type = ?, cns_sus = ?, blood_type = ?, pediatrician_name = ?,
-           allergies = ?, health_plan = ?, health_plan_card = ?, emergency_contact = ?, avatar_color = ?, notes = ?
+       SET name = ?, birth_date = ?, sex = ?, profile_type = ?, species = ?, breed = ?, is_neutered = ?, microchip = ?,
+           cns_sus = ?, blood_type = ?, pediatrician_name = ?, allergies = ?, chronic_conditions = ?, surgeries_history = ?, family_history = ?,
+           health_plan = ?, health_plan_card = ?, emergency_contact = ?, avatar_color = ?, notes = ?
        WHERE id = ? AND family_id = ?`,
       [
         name.trim(),
         cleanBirth,
         validSex,
         validType,
+        species?.trim() || null,
+        breed?.trim() || null,
+        cleanNeutered,
+        microchip?.trim() || null,
         cns_sus?.trim() || null,
         blood_type?.trim() || null,
         pediatrician_name?.trim() || null,
         allergies?.trim() || null,
+        chronic_conditions?.trim() || null,
+        surgeries_history?.trim() || null,
+        family_history?.trim() || null,
         health_plan?.trim() || null,
         health_plan_card?.trim() || null,
         emergency_contact?.trim() || null,
@@ -8129,28 +8214,50 @@ app.post('/api/health/checkups/seed', authenticate, async (req, res) => {
   try {
     const { profile_id, profile_type = 'adult' } = req.body;
     if (!profile_id) return res.status(400).json({ error: 'Informe o perfil.' });
-    if (!(await assertProfileInFamily(profile_id, req.familyId))) return res.status(404).json({ error: 'Perfil não encontrado.' });
-    const presets =
-      profile_type === 'child'
-        ? [
-            { title: 'Consulta de Puericultura (Pediatra)', freq: 3 },
-            { title: 'Odontopediatra', freq: 6 },
-            { title: 'Oftalmologista Infantil', freq: 12 },
-          ]
-        : profile_type === 'pet'
-          ? [
-              { title: 'Consulta Veterinária Anual', freq: 12 },
-              { title: 'Antipulgas / Carrapatos', freq: 3 },
-              { title: 'Vermífugo', freq: 6 },
-            ]
-          : [
-              { title: 'Exame de Sangue (Check-up Anual)', freq: 12 },
-              { title: 'Dentista (Limpeza / Avaliação)', freq: 6 },
-              { title: 'Oftalmologista', freq: 12 },
-              { title: 'Cardiologista / Eletrocardiograma', freq: 12 },
-              { title: 'Ginecologista / Urologista', freq: 12 },
-              { title: 'Dermatologista', freq: 12 },
-            ];
+    const [profRows] = await pool.query(
+      `SELECT id, sex, birth_date, profile_type FROM vaccine_profiles WHERE id = ? AND family_id = ? LIMIT 1`,
+      [profile_id, req.familyId]
+    );
+    if (!profRows.length) return res.status(404).json({ error: 'Perfil não encontrado.' });
+    const prof = profRows[0];
+    const effectiveType = prof.profile_type || profile_type;
+    const ageYears = prof.birth_date
+      ? Math.floor((Date.now() - new Date(prof.birth_date).getTime()) / (365.25 * 24 * 60 * 60 * 1000))
+      : 30;
+
+    let presets;
+    if (effectiveType === 'child') {
+      presets = [
+        { title: 'Consulta de Puericultura (Pediatra)', freq: 3 },
+        { title: 'Odontopediatra', freq: 6 },
+        { title: 'Oftalmologista Infantil', freq: 12 },
+      ];
+    } else if (effectiveType === 'pet') {
+      presets = [
+        { title: 'Consulta Veterinária Anual', freq: 12 },
+        { title: 'Antipulgas / Carrapatos', freq: 1 },
+        { title: 'Vermífugo', freq: 6 },
+      ];
+    } else {
+      presets = [
+        { title: 'Exame de Sangue (Check-up Anual)', freq: 12 },
+        { title: 'Dentista (Limpeza / Avaliação)', freq: 6 },
+        { title: 'Oftalmologista', freq: 12 },
+        { title: 'Cardiologista / Eletrocardiograma', freq: 12 },
+        { title: 'Dermatologista', freq: 12 },
+      ];
+      if (prof.sex === 'F') {
+        presets.push({ title: 'Ginecologista / Papanicolau', freq: 12 });
+        if (ageYears >= 40) presets.push({ title: 'Mamografia / USG Mamas', freq: 12 });
+      } else if (prof.sex === 'M') {
+        presets.push({ title: ageYears >= 45 ? 'Urologista / PSA' : 'Urologista', freq: 12 });
+      } else {
+        presets.push({ title: 'Ginecologista / Urologista', freq: 12 });
+      }
+      if (ageYears >= 45) {
+        presets.push({ title: 'Colonoscopia / Rastreio Intestinal', freq: 60 });
+      }
+    }
 
     let added = 0;
     const today = formatDateOnly(new Date());

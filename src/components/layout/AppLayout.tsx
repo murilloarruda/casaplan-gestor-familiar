@@ -126,7 +126,7 @@ export const AppLayout = ({ children }: { children: ReactNode }) => {
       >
         {/* Indicador discreto de sincronização em andamento (PWA) */}
         {!isOffline && isMutating > 0 && (
-          <div className="fixed bottom-20 lg:bottom-4 right-4 z-50 pointer-events-none inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/90 text-white border border-white/15 text-[11px] font-bold shadow-lg backdrop-blur-md print:hidden">
+          <div className="fixed bottom-36 lg:bottom-20 right-4 z-50 pointer-events-none inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/90 text-white border border-white/15 text-[11px] font-bold shadow-lg backdrop-blur-md print:hidden">
             <RefreshCw className="w-3 h-3 animate-spin text-teal-400" />
             <span>Sincronizando...</span>
           </div>

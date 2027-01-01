@@ -226,18 +226,6 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
                   <Tablet className="w-4 h-4" />
                   <span className="hidden sm:inline">Conectar Tablet</span>
                 </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setGeneratedInviteUrl('');
-                    setInviteForm({ name: '', email: '', relationship: 'Cônjuge / Familiar', role: 'member' });
-                    setInviteModalOpen(true);
-                  }}
-                  className="gap-2 border-indigo-600/40 text-indigo-700 dark:text-indigo-300"
-                >
-                  <Link2 className="w-4 h-4" />
-                  <span className="hidden sm:inline">Convidar por Link</span>
-                </Button>
                 <Button onClick={openNew} className="bg-teal-600 hover:bg-teal-700 text-white gap-2">
                   <UserPlus className="w-4 h-4" />
                   <span className="hidden sm:inline">Novo Membro</span>
@@ -261,19 +249,6 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
             >
               <Tablet className="w-4 h-4" />
               <span>Conectar Tablet da Casa</span>
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setGeneratedInviteUrl('');
-                setInviteForm({ name: '', email: '', relationship: 'Cônjuge / Familiar', role: 'member' });
-                setInviteModalOpen(true);
-              }}
-              className="gap-2 border-indigo-600/40 text-indigo-700 dark:text-indigo-300 font-bold"
-            >
-              <Link2 className="w-4 h-4" />
-              <span>Convidar por Link</span>
             </Button>
             <Button size="sm" onClick={openNew} className="bg-teal-600 hover:bg-teal-700 text-white gap-2">
               <UserPlus className="w-4 h-4" />

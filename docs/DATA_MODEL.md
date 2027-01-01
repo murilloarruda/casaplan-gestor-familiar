@@ -31,7 +31,7 @@ Schema consolidado mantido em [supabase/schema.sql](../supabase/schema.sql).
 | `useful_contacts` | Agenda de contatos úteis e de emergência da casa. |
 | `savings_goals` / `goal_contributions` | Cofrinhos e metas familiares com histórico de aportes por membro. |
 | `category_budgets` | Teto de gastos mensal por categoria de despesa. |
-| `vault_documents` | Cofre de documentos, notas fiscais, garantias (com alerta de vencimento) e dados da casa. |
+| `vault_documents` | Arquivo de documentos pessoais, notas fiscais, contratos, garantias (com alerta de vencimento), dados da casa e proteção individual por PIN (`is_protected`). |
 | `maintenance_items` | Controle preventivo de veículos (km/data), casa e eletrodomésticos. |
 | `health_records` | Carteirinha de vacinação, medicações contínuas, exames e consultas da família e pets. |
 | `family_rewards` / `reward_redemptions` / `member_points_log` | Gamificação de tarefas, pontuação automática por membro e resgate de recompensas/mesada. |
@@ -107,7 +107,7 @@ Schema consolidado mantido em [supabase/schema.sql](../supabase/schema.sql).
 
 | Tabela / Coluna | Finalidade |
 | :--- | :--- |
-| `vaccine_profiles` (extensão) | Unificada como perfil de saúde familiar com novas colunas `profile_type` (`child`/`adult`/`pet`), `health_plan`, `health_plan_card` e `emergency_contact`. |
+| `vaccine_profiles` (extensão) | Unificada como perfil de saúde familiar com novas colunas `profile_type` (`child`/`adult`/`pet`), `species`, `breed`, `is_neutered`, `microchip` (Pet), `chronic_conditions`, `surgeries_history`, `family_history` (Adulto/Criança), `health_plan`, `health_plan_card` e `emergency_contact`. |
 | `health_timeline_events` | Linha do Tempo da Saúde por membro: episódios de doença/infecção, consultas, pronto-socorro, internações, cirurgias, reações alérgicas/alimentares e marcos (`event_date`, `end_date`, `event_type`, `title`, `severity`, `doctor_name`, `location_name`, `diagnosis`, `treatment`, `notes`, `attachment_url`). |
 | `health_exams` | Central de Exames & Laudos (PDFs e fotos em `attachment_url`) com `exam_type`, `category`, `doctor_name`, `lab_name`, `result_summary`, `status` (`normal`/`attention`/`pending`) e extração opcional de marcador numérico (`marker_name`, `marker_value`, `marker_unit`, `reference_range`) para gráficos de evolução ao longo dos anos. |
 | `health_medications` | Tabela de Medicações por perfil em três modos (`usage_mode`): `pediatric_prn` (doses prescritas por peso com `prescribed_weight_kg` e alerta automático quando o peso muda ≥15%), `continuous` (uso contínuo com contagem de comprimidos/dias restantes e link para a Farmacinha) e `course` (tratamento temporário tipo antibiótico com progresso `completed_doses`/`total_doses` e horários). |

@@ -54,14 +54,6 @@ export default function PlanningPage() {
   const [contribAmount, setContribAmount] = useState('');
   const [contribNote, setContribNote] = useState('');
 
-  // Teto de gastos
-  const [editingLimits, setEditingLimits] = useState<Record<string, string>>({});
-
-  // CSV
-  const [csvItems, setCsvItems] = useState<Array<{ due_date: string; title: string; amount: number; type: 'expense' | 'income' }>>([]);
-  const [csvCardId, setCsvCardId] = useState('none');
-  const [csvSplit, setCsvSplit] = useState('none');
-
   // Patrimônio / Contas Bancárias
   const [accForm, setAccForm] = useState({ name: '', account_type: 'checking', institution: '', balance: '' });
   const [editingBal, setEditingBal] = useState<Record<string, string>>({});
@@ -69,11 +61,6 @@ export default function PlanningPage() {
   const { data: goalsData } = useQuery({
     queryKey: ['goals'],
     queryFn: () => api.get<{ goals: any[] }>('/api/goals'),
-  });
-
-  const { data: budgetsData } = useQuery({
-    queryKey: ['budgets', month],
-    queryFn: () => api.get<{ budgets: any[] }>(`/api/budgets?month=${month}`),
   });
 
   const { data: radarData } = useQuery({
@@ -119,7 +106,6 @@ export default function PlanningPage() {
   });
 
   const goals = goalsData?.goals || [];
-  const budgets = budgetsData?.budgets || [];
   const radarItems = radarData?.items || [];
   const cards = cardsData?.cards || [];
   const forecast = forecastData?.forecast || [];
@@ -161,95 +147,22 @@ export default function PlanningPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['goals'] }),
   });
 
-  const saveBudgetMutation = useMutation({
-    mutationFn: ({ categoryId, limit }: { categoryId: string; limit: number }) =>
-      api.put(`/api/budgets/${categoryId}`, { monthly_limit: limit }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['budgets', month] });
-      toast.success('Teto de gastos salvo!');
-    },
-  });
-
-  const importCsvMutation = useMutation({
-    mutationFn: () =>
-      api.post<{ imported: number }>('/api/transactions/import-csv', {
-        items: csvItems,
-        credit_card_id: csvCardId === 'none' ? null : csvCardId,
-        split_type: csvSplit,
-      }),
-    onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['finance-summary'] });
-      toast.success(`${res.imported} lançamento(s) importado(s) com sucesso!`);
-      setCsvItems([]);
-    },
-    onError: (err: any) => toast.error(err.message),
-  });
-
-  const parseCsvText = (text: string) => {
-    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const parsed: Array<{ due_date: string; title: string; amount: number; type: 'expense' | 'income' }> = [];
-
-    for (const line of lines) {
-      const sep = line.includes(';') ? ';' : ',';
-      const cols = line.split(sep).map((c) => c.replace(/^"|"$/g, '').trim());
-      if (cols.length < 3) continue;
-
-      let dateStr = cols[0];
-      // Converte DD/MM/YYYY -> YYYY-MM-DD
-      if (/^\d{2}\/\d{2}\/\d{4}$/.test(dateStr)) {
-        const [d, m, y] = dateStr.split('/');
-        dateStr = `${y}-${m}-${d}`;
-      }
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) continue;
-
-      const title = cols[1];
-      const rawVal = cols[2].replace(/[R$\s.]/g, '').replace(',', '.');
-      const num = Number(rawVal);
-      if (!title || isNaN(num) || num === 0) continue;
-
-      parsed.push({
-        due_date: dateStr,
-        title,
-        amount: Math.abs(num),
-        type: num > 0 && cols.length === 3 && rawVal.startsWith('+') ? 'income' : 'expense',
-      });
-    }
-
-    setCsvItems(parsed);
-    if (parsed.length === 0) {
-      toast.error('Nenhuma linha válida encontrada. Use o formato: Data (DD/MM/AAAA ou AAAA-MM-DD), Descrição, Valor.');
-    } else {
-      toast.success(`${parsed.length} lançamento(s) lido(s) do CSV!`);
-    }
-  };
-
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => parseCsvText(String(reader.result || ''));
-    reader.readAsText(file, 'utf-8');
-  };
-
   return (
     <div className="min-h-screen">
       <PageHeader
         title="Inteligência Financeira"
-        subtitle="Cofrinhos e metas, teto de gastos por categoria, radar de custo fixo e importação CSV"
+        subtitle="Insights anuais, IRPF, patrimônio, previsão de 12 meses, cofrinhos e assinaturas"
       />
 
       <div className="max-w-7xl mx-auto p-4 sm:p-6">
         <Tabs defaultValue="insights" className="space-y-5">
-          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-8 w-full h-auto gap-1 p-1">
+          <TabsList className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-6 w-full h-auto gap-1 p-1">
             <TabsTrigger value="insights" className="gap-1 py-2 text-xs"><Sparkles className="w-3.5 h-3.5" /> Insights &amp; Anuais</TabsTrigger>
             <TabsTrigger value="irpf" className="gap-1 py-2 text-xs"><Receipt className="w-3.5 h-3.5" /> IRPF &amp; Convênio</TabsTrigger>
             <TabsTrigger value="networth" className="gap-1 py-2 text-xs"><Landmark className="w-3.5 h-3.5" /> Patrimônio</TabsTrigger>
             <TabsTrigger value="forecast" className="gap-1 py-2 text-xs"><TrendingUp className="w-3.5 h-3.5" /> Previsão 12M</TabsTrigger>
             <TabsTrigger value="goals" className="gap-1 py-2 text-xs"><PiggyBank className="w-3.5 h-3.5" /> Cofrinhos</TabsTrigger>
-            <TabsTrigger value="budgets" className="gap-1 py-2 text-xs"><Gauge className="w-3.5 h-3.5" /> Teto</TabsTrigger>
             <TabsTrigger value="radar" className="gap-1 py-2 text-xs"><Repeat className="w-3.5 h-3.5" /> Assinaturas</TabsTrigger>
-            <TabsTrigger value="csv" className="gap-1 py-2 text-xs"><Upload className="w-3.5 h-3.5" /> CSV</TabsTrigger>
           </TabsList>
 
           {/* ABA INSIGHTS & CONTAS ANUAIS */}
@@ -458,22 +371,6 @@ export default function PlanningPage() {
             )}
           </TabsContent>
 
-          {/* ABA 2: TETO DE GASTOS & CENTRAL ÚNICA DE CATEGORIAS (100% sincronizada com /financas?tab=categorias) */}
-          <TabsContent value="budgets" className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm text-muted-foreground">
-                Central unificada com <strong>Finanças → Categorias &amp; Tetos</strong>: gerencie grupos, subcategorias e limites mensais em um só lugar.
-              </p>
-              <div className="flex items-center gap-1 bg-card border rounded-lg p-1">
-                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setMonth(shiftMonth(month, -1))}><ChevronLeft className="w-4 h-4" /></Button>
-                <span className="text-xs font-semibold px-2 capitalize">{formatMonthLabel(month)}</span>
-                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setMonth(shiftMonth(month, 1))}><ChevronRight className="w-4 h-4" /></Button>
-              </div>
-            </div>
-
-            <FinanceCategoriesPanel month={month} lens="family" lensLabel="Família Unificada" />
-          </TabsContent>
-
           {/* ABA 3: RADAR DE ASSINATURAS & CUSTO FIXO */}
           <TabsContent value="radar" className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -517,65 +414,6 @@ export default function PlanningPage() {
             </Card>
           </TabsContent>
 
-          {/* ABA 4: IMPORTADOR CSV */}
-          <TabsContent value="csv" className="space-y-4">
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Importar Extrato Bancário ou Fatura (.CSV)</CardTitle>
-                <CardDescription>
-                  Selecione um arquivo CSV com 3 colunas: <code>Data, Descrição, Valor</code> (ex: <code>15/11/2026;Supermercado;245,90</code>).
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="space-y-1.5">
-                    <Label>Arquivo CSV</Label>
-                    <Input type="file" accept=".csv,.txt" onChange={handleFileUpload} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label>Vincular a Cartão (opcional)</Label>
-                    <Select value={csvCardId} onValueChange={setCsvCardId}>
-                      <SelectTrigger><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">Conta / Débito</SelectItem>
-                        {cards.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label>Rateio padrão</Label>
-                    <Select value={csvSplit} onValueChange={setCsvSplit}>
-                      <SelectTrigger><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">Sem rateio</SelectItem>
-                        <SelectItem value="equal">Igualitário</SelectItem>
-                        <SelectItem value="proportional">Proporcional</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                {csvItems.length > 0 && (
-                  <div className="space-y-3 pt-2">
-                    <div className="flex items-center justify-between">
-                      <p className="text-sm font-semibold">{csvItems.length} lançamento(s) pronto(s) para importar</p>
-                      <Button onClick={() => importCsvMutation.mutate()} className="bg-teal-600 hover:bg-teal-700 text-white">
-                        Confirmar Importação
-                      </Button>
-                    </div>
-                    <div className="max-h-64 overflow-y-auto border rounded-lg divide-y">
-                      {csvItems.map((it, i) => (
-                        <div key={i} className="p-2.5 flex items-center justify-between text-xs">
-                          <span>{formatDateBR(it.due_date)} — <strong>{it.title}</strong></span>
-                          <span className="font-semibold text-rose-600">{formatCurrency(it.amount)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
         </Tabs>
       </div>
 

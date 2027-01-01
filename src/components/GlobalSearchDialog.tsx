@@ -31,7 +31,7 @@ const STATIC_ROUTES = [
   { title: 'Painel da Casa', sub: 'Visão geral e atalhos', path: '/', icon: Home, keywords: 'inicio home painel cockpit' },
   { title: 'Finanças & Contas', sub: 'Contas a pagar, receitas e extrato', path: '/financas', icon: Wallet, keywords: 'financas contas boletos receitas irpf csv' },
   { title: 'Cartões & Faturas', sub: 'Faturas mensais e limites', path: '/financas?tab=cartoes', icon: CreditCard, keywords: 'cartao credito fatura limite' },
-  { title: 'Família & Saúde', sub: 'Prontuários, vacinas, sintomas e farmacinha', path: '/saude', icon: HeartPulse, keywords: 'saude medico vacina febre sintoma farmacinha' },
+  { title: 'Família & Saúde', sub: 'Prontuários, vacinas, sintomas e exames', path: '/saude', icon: HeartPulse, keywords: 'saude medico vacina febre sintoma exame' },
   { title: 'Alimentação & Mercado', sub: 'Lista de compras, cardápio e receitas', path: '/alimentacao', icon: ShoppingCart, keywords: 'mercado compras dispensa cardapio receita' },
   { title: 'Agenda & Calendário', sub: 'Compromissos e Google Calendar', path: '/calendario', icon: CalendarDays, keywords: 'agenda calendario evento aniversario' },
   { title: 'Previsão do Tempo', sub: 'Gráfico hora a hora e 7 dias', path: '/clima', icon: Sun, keywords: 'clima tempo chuva sol temperatura' },
