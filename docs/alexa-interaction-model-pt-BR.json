@@ -1,0 +1,130 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "casa plan",
+      "intents": [
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        },
+        {
+          "name": "AddShoppingItemIntent",
+          "slots": [
+            {
+              "name": "item",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "adicionar {item} na lista de compras",
+            "adiciona {item} na lista de compras",
+            "colocar {item} na lista de compras",
+            "coloca {item} nas compras",
+            "adicionar {item} nas compras",
+            "precisamos comprar {item}",
+            "faltou {item} em casa"
+          ]
+        },
+        {
+          "name": "ListShoppingIntent",
+          "slots": [],
+          "samples": [
+            "o que falta comprar",
+            "ler lista de compras",
+            "o que tem na lista de compras",
+            "quais itens faltam no mercado"
+          ]
+        },
+        {
+          "name": "AddNoteIntent",
+          "slots": [
+            {
+              "name": "note",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "anotar recado {note}",
+            "anota o recado {note}",
+            "deixar recado {note}",
+            "novo recado {note}"
+          ]
+        },
+        {
+          "name": "AddTaskIntent",
+          "slots": [
+            {
+              "name": "task",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "criar tarefa {task}",
+            "adicionar tarefa {task}",
+            "nova tarefa {task}",
+            "lembrar de {task}"
+          ]
+        },
+        {
+          "name": "CompleteTaskIntent",
+          "slots": [
+            {
+              "name": "task",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "concluir tarefa {task}",
+            "marcar tarefa {task} como concluída",
+            "marcar {task} como feita",
+            "terminei a tarefa {task}"
+          ]
+        },
+        {
+          "name": "TodaySummaryIntent",
+          "slots": [],
+          "samples": [
+            "qual o resumo de hoje",
+            "resumo de hoje",
+            "o que temos para hoje",
+            "como está o dia hoje",
+            "ler minha agenda de hoje"
+          ]
+        },
+        {
+          "name": "WeatherIntent",
+          "slots": [],
+          "samples": [
+            "como está o tempo",
+            "vai chover hoje",
+            "qual a previsão do tempo",
+            "previsão do tempo de hoje"
+          ]
+        },
+        {
+          "name": "PendingBillsIntent",
+          "slots": [],
+          "samples": [
+            "tem conta vencendo",
+            "quais contas estão pendentes",
+            "tem conta para pagar",
+            "resumo das contas do mês"
+          ]
+        }
+      ],
+      "types": []
+    }
+  }
+}

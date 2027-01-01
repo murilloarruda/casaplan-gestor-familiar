@@ -15,6 +15,7 @@ import nodemailer from 'nodemailer';
 import { createRequire } from 'module';
 import { runMigrations } from './scripts/migrate.js';
 import { registerWeatherRoutes, clearWeatherCache } from './server/routes/weather.js';
+import { registerAlexaRoutes } from './server/routes/alexa.js';
 import { registerJarvisRoutes } from './server/routes/jarvis.js';
 
 const require = createRequire(import.meta.url);
@@ -3380,12 +3381,22 @@ app.get('/api/settings', authenticate, async (req, res) => {
 
     const hasPin = Boolean((settings.parental_pin || '').trim());
     settings.has_parental_pin = hasPin ? '1' : '0';
+    if (req.isAdmin && req.userRole !== 'tablet' && !settings.alexa_skill_token) {
+      const freshToken = crypto.randomBytes(24).toString('hex');
+      await pool.query(
+        `INSERT INTO family_settings (family_id, setting_key, setting_value) VALUES (?, 'alexa_skill_token', ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+        [req.familyId, freshToken]
+      );
+      settings.alexa_skill_token = freshToken;
+    }
     // Nunca expõe o PIN em texto claro nem tokens privados para o usuário Tablet ou não-admin
     if (!req.isAdmin || req.userRole === 'tablet') {
       delete settings.parental_pin;
       delete settings.ics_feed_token;
       delete settings.gemini_api_key;
       delete settings.whatsapp_webhook_token;
+      delete settings.alexa_skill_token;
     }
     res.json({ settings });
   } catch (err) {
@@ -3419,7 +3430,7 @@ app.post('/api/auth/verify-pin', authenticate, authLimiter, async (req, res) => 
 app.put('/api/settings', authenticate, requireAdmin, async (req, res) => {
   try {
     const {
-      family_name, default_split_mode, regenerate_ics_token, regenerate_webhook_token,
+      family_name, default_split_mode, regenerate_ics_token, regenerate_webhook_token, regenerate_alexa_token,
       weather_city, weather_lat, weather_lon, home_address, home_reference, parental_pin, weekly_spending_limit,
       proactive_morning_enabled, proactive_morning_time, proactive_alerts_enabled, auto_backup_enabled,
     } = req.body;
@@ -3472,6 +3483,9 @@ app.put('/api/settings', authenticate, requireAdmin, async (req, res) => {
     }
     if (regenerate_webhook_token) {
       await upsertSetting('whatsapp_webhook_token', crypto.randomBytes(20).toString('hex'));
+    }
+    if (regenerate_alexa_token) {
+      await upsertSetting('alexa_skill_token', crypto.randomBytes(24).toString('hex'));
     }
     const [rows] = await pool.query(`SELECT setting_key, setting_value FROM family_settings WHERE family_id = ?`, [req.familyId]);
     const settings = {};
@@ -4968,6 +4982,7 @@ app.get('/api/finance/forecast', authenticate, requireSensitiveAccess, async (re
 // Item 4: Clima ao Vivo por Família (módulo server/routes/weather.js)
 const lazyPool = { query: (...args) => pool.query(...args) };
 registerWeatherRoutes(app, { pool: lazyPool, authenticate, geocodeCityOpenMeteo });
+registerAlexaRoutes(app, { pool: lazyPool, jwtVerify: (t) => jwt.verify(t, JWT_SECRET) });
 registerJarvisRoutes(app, { pool: lazyPool, authenticate });
 
 // Item 4: Mochila de Hoje (itens escolares do dia da semana atual)

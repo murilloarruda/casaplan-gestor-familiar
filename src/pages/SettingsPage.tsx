@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Save, Tag, Copy, RefreshCw, CalendarCheck2, Download, Upload, Lock, BellRing, HardDrive, ArrowRight, Bell, Trash2, AlertTriangle, Loader2 } from 'lucide-react';
+import { Save, Tag, Copy, RefreshCw, CalendarCheck2, Download, Upload, Lock, BellRing, HardDrive, ArrowRight, Bell, Trash2, AlertTriangle, Loader2, Mic } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
 import { api, Category, getAuthToken } from '@/lib/api';
@@ -577,6 +577,64 @@ export default function SettingsPage({ embedded = false }: { embedded?: boolean 
             </div>
           </CardContent>
         </Card>
+
+        {/* Integração com Alexa (Skill Privada / Modo Desenvolvedor) */}
+        {isAdmin && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base flex items-center gap-2">
+                <Mic className="w-5 h-5 text-sky-600" /> Integração com Alexa (Skill de Voz)
+              </CardTitle>
+              <CardDescription>
+                Conecte seus dispositivos Echo / Alexa para adicionar itens nas compras, criar tarefas, deixar recados e ouvir o resumo do dia por voz.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {(() => {
+                const alexaToken = settingsData?.settings?.alexa_skill_token || '';
+                const baseOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://casa.enfplus.com.br';
+                const alexaUrl = alexaToken ? `${baseOrigin}/api/alexa/webhook?token=${alexaToken}` : '';
+                return (
+                  <div className="space-y-1.5">
+                    <Label>URL do Endpoint HTTPS (para o Alexa Developer Console)</Label>
+                    <div className="flex gap-2">
+                      <Input readOnly value={alexaUrl || 'Clique em renovar para gerar o token'} className="font-mono text-xs" />
+                      <Button
+                        variant="outline"
+                        disabled={!alexaUrl}
+                        onClick={() => {
+                          navigator.clipboard.writeText(alexaUrl);
+                          toast.success('URL do webhook Alexa copiada!');
+                        }}
+                        title="Copiar URL do Endpoint"
+                      >
+                        <Copy className="w-4 h-4" />
+                      </Button>
+                      <Button
+                        variant="outline"
+                        onClick={() => updateFamilyMutation.mutate({ regenerate_alexa_token: true })}
+                        title="Gerar / renovar token da Alexa"
+                      >
+                        <RefreshCw className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="p-3 rounded-xl border bg-muted/30 text-xs space-y-1.5">
+                <p className="font-bold text-foreground">Exemplos de comandos de voz (após configurar a Skill em pt-BR):</p>
+                <ul className="list-disc pl-4 space-y-0.5 text-muted-foreground">
+                  <li><em>&ldquo;Alexa, peça ao Casa Plan para adicionar leite na lista de compras&rdquo;</em></li>
+                  <li><em>&ldquo;Alexa, peça ao Casa Plan para anotar recado comprar gás&rdquo;</em></li>
+                  <li><em>&ldquo;Alexa, peça ao Casa Plan para criar tarefa lavar o quintal&rdquo;</em></li>
+                  <li><em>&ldquo;Alexa, pergunte ao Casa Plan qual o resumo de hoje&rdquo;</em></li>
+                  <li><em>&ldquo;Alexa, pergunte ao Casa Plan como está o tempo&rdquo;</em></li>
+                </ul>
+              </div>
+            </CardContent>
+          </Card>
+        )}
 
         {/* Notificações Web Push Nativas (PWA) */}
         <Card>
