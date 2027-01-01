@@ -1517,7 +1517,7 @@ async function fetchTransactionsWithSplits(whereSql, params, userId) {
             c.name AS category_name, c.color AS category_color, c.icon AS category_icon,
             u.name AS owner_name, u.color AS owner_color,
             pb.name AS paid_by_name, pb.color AS paid_by_color,
-            cc.name AS card_name, cc.color AS card_color,
+            cc.name AS card_name, cc.color AS card_color, cc.owner_id AS card_owner_id,
             p.title AS project_title
      FROM transactions t
      LEFT JOIN categories c ON c.id = t.category_id
@@ -1809,14 +1809,17 @@ app.put('/api/transactions/:id', authenticate, requireSensitiveAccess, async (re
 
 app.patch('/api/transactions/:id/pay', authenticate, requireSensitiveAccess, async (req, res) => {
   try {
-    const { status, paid_by_id, paid_date } = req.body;
+    const { status, paid_by_id, paid_date, payment_method } = req.body;
     const nextStatus = status || 'paid';
     const nextPaidDate = nextStatus === 'paid' ? (paid_date || formatDateOnly(new Date())) : null;
     const nextPaidBy = nextStatus === 'paid' ? (paid_by_id || req.userId) : null;
+    const cleanMethod = payment_method ? String(payment_method).trim() : null;
 
     const [upd] = await pool.query(
-      `UPDATE transactions SET status = ?, paid_date = ?, paid_by_id = ? WHERE id = ? AND family_id = ?`,
-      [nextStatus, nextPaidDate, nextPaidBy, req.params.id, req.familyId]
+      `UPDATE transactions
+       SET status = ?, paid_date = ?, paid_by_id = ?, payment_method = COALESCE(?, payment_method)
+       WHERE id = ? AND family_id = ?`,
+      [nextStatus, nextPaidDate, nextPaidBy, cleanMethod, req.params.id, req.familyId]
     );
     if (upd.affectedRows === 0) return res.status(404).json({ error: 'Transação não encontrada.' });
 
@@ -2000,6 +2003,8 @@ app.get('/api/finance/summary', authenticate, requireSensitiveAccess, async (req
         income_received: 0,
         paid_out_of_pocket: 0,
         paid_shared_out_of_pocket: 0,
+        bill_expenses: 0,
+        card_expenses: 0,
         shared_fair_share: 0,
         shared_paid_share: 0,
         shared_pending_share: 0,
@@ -2039,6 +2044,15 @@ app.get('/api/finance/summary', authenticate, requireSensitiveAccess, async (req
           personalExpenses += tx.amount;
         }
 
+        if (tx.credit_card_id) {
+          const cardOwnerId = (tx.status === 'paid' && tx.paid_by_id) ? tx.paid_by_id : (tx.card_owner_id || tx.owner_id);
+          const cardMember = memberStatsMap.get(cardOwnerId);
+          if (cardMember) cardMember.card_expenses += tx.amount;
+        } else if (tx.status === 'paid') {
+          const billPayer = memberStatsMap.get(payerId);
+          if (billPayer) billPayer.bill_expenses += tx.amount;
+        }
+
         if (tx.status === 'paid') {
           paidExpenses += tx.amount;
           const payer = memberStatsMap.get(payerId);
@@ -2067,7 +2081,16 @@ app.get('/api/finance/summary', authenticate, requireSensitiveAccess, async (req
             if (ms) {
               ms.shared_fair_share += s.share_amount;
               ms.fair_share += s.share_amount;
-              if (tx.status === 'paid') {
+              if (tx.credit_card_id) {
+          const cardOwnerId = (tx.status === 'paid' && tx.paid_by_id) ? tx.paid_by_id : (tx.card_owner_id || tx.owner_id);
+          const cardMember = memberStatsMap.get(cardOwnerId);
+          if (cardMember) cardMember.card_expenses += tx.amount;
+        } else if (tx.status === 'paid') {
+          const billPayer = memberStatsMap.get(payerId);
+          if (billPayer) billPayer.bill_expenses += tx.amount;
+        }
+
+        if (tx.status === 'paid') {
                 ms.shared_paid_share += s.share_amount;
                 if (s.member_id !== payerId && !s.is_settled) {
                   ms.reimbursement_to_pay += s.share_amount;
@@ -2137,6 +2160,9 @@ app.get('/api/finance/summary', authenticate, requireSensitiveAccess, async (req
         income_share_pct: incomeSharePct,
         paid_out_of_pocket: Number(m.paid_out_of_pocket.toFixed(2)),
         paid_shared_out_of_pocket: Number(m.paid_shared_out_of_pocket.toFixed(2)),
+        bill_expenses: Number(m.bill_expenses.toFixed(2)),
+        card_expenses: Number(m.card_expenses.toFixed(2)),
+        member_surplus: Number((effectiveIncome - (m.bill_expenses + m.card_expenses)).toFixed(2)),
         shared_fair_share: Number(m.shared_fair_share.toFixed(2)),
         shared_paid_share: Number(m.shared_paid_share.toFixed(2)),
         shared_pending_share: Number(m.shared_pending_share.toFixed(2)),
@@ -2363,6 +2389,29 @@ app.post('/api/credit-cards/:id/pay-invoice', authenticate, requireSensitiveAcce
        SET s.is_settled = 1, s.settled_at = NOW()
        WHERE t.family_id = ? AND t.credit_card_id = ? AND t.invoice_month = ? AND s.member_id = ?`,
       [req.familyId, req.params.id, month, payerId]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/credit-cards/:id/unpay-invoice', authenticate, requireSensitiveAccess, async (req, res) => {
+  try {
+    const { month } = req.body;
+    if (!month) return res.status(400).json({ error: 'Informe o mês da fatura (YYYY-MM).' });
+    await pool.query(
+      `UPDATE transactions
+       SET status = 'pending', paid_date = NULL, paid_by_id = NULL
+       WHERE family_id = ? AND credit_card_id = ? AND invoice_month = ? AND status = 'paid'`,
+      [req.familyId, req.params.id, month]
+    );
+    await pool.query(
+      `UPDATE transaction_splits s
+       JOIN transactions t ON t.id = s.transaction_id
+       SET s.is_settled = 0, s.settled_at = NULL
+       WHERE t.family_id = ? AND t.credit_card_id = ? AND t.invoice_month = ?`,
+      [req.familyId, req.params.id, month]
     );
     res.json({ ok: true });
   } catch (err) {

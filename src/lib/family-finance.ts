@@ -15,6 +15,9 @@ export interface MemberBalanceSummary {
   income_share_pct: number;
   paid_out_of_pocket: number;
   paid_shared_out_of_pocket: number;
+  bill_expenses: number;
+  card_expenses: number;
+  member_surplus: number;
   shared_fair_share: number;
   shared_paid_share: number;
   shared_pending_share: number;

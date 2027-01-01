@@ -28,6 +28,7 @@ import {
   PieChart,
   X,
   Layers,
+  Wallet,
 } from 'lucide-react';
 import { api, Category, CreditCard, Member, Project, Transaction } from '@/lib/api';
 import { CsvImportDialog } from '@/components/finance/CsvImportDialog';
@@ -175,6 +176,12 @@ export default function FinancePage({
   const cards = cardsData?.cards || [];
   const projects = projectsData?.projects || [];
   const [csvOpen, setCsvOpen] = useState(false);
+  const [settleTx, setSettleTx] = useState<Transaction | null>(null);
+  const [settleForm, setSettleForm] = useState({
+    paid_by_id: '',
+    payment_method: 'pix',
+    paid_date: getLocalTodayISO(),
+  });
 
   const quickCreateCatMutation = useMutation({
     mutationFn: () =>
@@ -503,7 +510,7 @@ export default function FinancePage({
       }),
     onSuccess: (_d, tx) => {
       invalidateAll();
-      toast.success(tx.status === 'paid' ? 'Marcado como pendente!' : 'Pagamento confirmado!', {
+      toast.success(tx.status === 'paid' ? 'Reaberto como pendente!' : 'Baixa confirmada!', {
         action: {
           label: 'Desfazer',
           onClick: () => {
@@ -514,6 +521,34 @@ export default function FinancePage({
     },
     onError: (err: any) => toast.error(err.message),
   });
+
+  const settleMutation = useMutation({
+    mutationFn: () => {
+      if (!settleTx) return Promise.resolve();
+      return api.patch(`/api/transactions/${settleTx.id}/pay`, {
+        status: 'paid',
+        paid_by_id: settleForm.paid_by_id || user?.id,
+        payment_method: settleForm.payment_method,
+        paid_date: settleForm.paid_date || getLocalTodayISO(),
+      });
+    },
+    onSuccess: () => {
+      const wasIncome = settleTx?.type === 'income';
+      invalidateAll();
+      setSettleTx(null);
+      toast.success(wasIncome ? 'Recebimento confirmado!' : 'Baixa registrada com sucesso!');
+    },
+    onError: (err: any) => toast.error(err.message || 'Erro ao registrar baixa.'),
+  });
+
+  const openSettleModal = (tx: Transaction) => {
+    setSettleTx(tx);
+    setSettleForm({
+      paid_by_id: tx.paid_by_id || tx.owner_id || user?.id || '',
+      payment_method: tx.payment_method || 'pix',
+      paid_date: getLocalTodayISO(),
+    });
+  };
 
   const payCardInvoiceMutation = useMutation({
     mutationFn: (cardId: string) => api.post(`/api/credit-cards/${cardId}/pay-invoice`, { month, paid_by_id: user?.id }),
@@ -638,100 +673,58 @@ export default function FinancePage({
       <div
         key={tx.id}
         className={cn(
-          'flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-muted/30 transition-colors',
-          compact ? 'px-4 py-2.5 bg-muted/10' : 'p-4'
+          'flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border transition-all',
+          compact
+            ? 'px-3.5 py-2.5 bg-card/85 border-border/70'
+            : 'p-3.5 bg-card hover:border-teal-500/40 border-border/80 shadow-2xs'
         )}
       >
         <div className="flex items-start gap-3 min-w-0">
-          {tx.type === 'expense' && tx.credit_card_id ? (
-            <span
-              className="mt-0.5 shrink-0 w-5 h-5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center"
-              title="Compra no cartão de crédito — o pagamento é feito pela fatura"
-            >
-              <CreditCardIcon className="w-3 h-3" />
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={() => togglePayMutation.mutate(tx)}
-              className="mt-0.5 shrink-0 transition-transform hover:scale-110 cursor-pointer"
-              title={tx.status === 'paid' ? 'Marcar como pendente' : 'Marcar como pago/recebido'}
-            >
-              {tx.status === 'paid' ? (
-                <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-              ) : (
-                <Circle className="w-5 h-5 text-muted-foreground" />
-              )}
-            </button>
-          )}
+          <span
+            className="mt-1.5 shrink-0 w-2.5 h-2.5 rounded-full ring-2 ring-background"
+            style={{ backgroundColor: tx.category_color || (tx.type === 'income' ? '#10b981' : '#0f766e') }}
+          />
 
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className={cn('font-semibold text-sm', tx.status === 'paid' && 'line-through text-muted-foreground')}>
+              <span className={cn('font-bold text-sm', tx.status === 'paid' ? 'text-muted-foreground' : 'text-foreground')}>
                 {tx.title}
               </span>
-              {tx.category_name && (() => {
-                const catObj = (catData?.categories || []).find((c) => c.id === tx.category_id);
-                const parentObj = catObj?.parent_id
-                  ? (catData?.categories || []).find((c) => c.id === catObj.parent_id)
-                  : null;
-                return (
-                  <Badge variant="outline" className="text-[10px] gap-1 font-normal">
-                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: tx.category_color || '#64748b' }} />
-                    {parentObj ? (
-                      <>
-                        <span className="text-muted-foreground">{parentObj.name} ›</span>
-                        <span className="font-semibold">{tx.category_name}</span>
-                      </>
-                    ) : (
-                      tx.category_name
-                    )}
-                  </Badge>
-                );
-              })()}
               {tx.computed_status === 'overdue' && (
-                <Badge variant="destructive" className="text-[10px]">Atrasada</Badge>
+                <Badge variant="destructive" className="text-[10px] h-5">Atrasada</Badge>
               )}
-              {shared ? (
-                <Badge className="bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 text-[10px] gap-1 font-bold">
-                  <Handshake className="w-2.5 h-2.5" /> Casa
+              {shared && (
+                <Badge variant="secondary" className="text-[10px] h-5 gap-1 font-semibold">
+                  <Handshake className="w-2.5 h-2.5 text-teal-600" /> Casa
                 </Badge>
-              ) : tx.type === 'expense' ? (
-                <Badge variant="secondary" className="text-[10px] gap-1">
-                  {tx.visibility === 'private' ? <Lock className="w-2.5 h-2.5" /> : <User className="w-2.5 h-2.5" />}
-                  {tx.owner_name.split(' ')[0]}
-                </Badge>
-              ) : null}
+              )}
               {tx.is_recurring && (
-                <Badge variant="secondary" className="text-[10px] gap-1">
+                <Badge variant="outline" className="text-[10px] h-5 gap-1 text-muted-foreground">
                   <Repeat className="w-2.5 h-2.5" /> Fixa
-                </Badge>
-              )}
-              {!compact && tx.card_name && (
-                <Badge variant="secondary" className="text-[10px] gap-1">
-                  <CreditCardIcon className="w-2.5 h-2.5" /> {tx.card_name}
-                </Badge>
-              )}
-              {tx.project_title && (
-                <Badge variant="secondary" className="text-[10px] gap-1">
-                  <FolderKanban className="w-2.5 h-2.5" /> {tx.project_title}
                 </Badge>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-              <span>Venc.: <strong>{formatDateBR(tx.due_date)}</strong></span>
-              {tx.paid_by_name && <span className="text-emerald-700 dark:text-emerald-400 font-medium">Pago por {tx.paid_by_name}</span>}
-              {shared && (
-                <span className="text-indigo-600 dark:text-indigo-400 font-medium">
-                  {tx.splits.map((s) => `${s.member_name.split(' ')[0]} ${formatCurrency(s.share_amount)}`).join(' • ')}
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground">
+              {tx.category_name && <span>{tx.category_name}</span>}
+              {tx.category_name && <span>•</span>}
+              <span>{tx.type === 'income' ? 'Data:' : 'Venc.:'} <strong className="text-foreground/80">{formatDateBR(tx.due_date)}</strong></span>
+              {tx.status === 'paid' && tx.paid_by_name && (
+                <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                  • {tx.type === 'income' ? `Recebido por ${tx.paid_by_name.split(' ')[0]}` : `Pago por ${tx.paid_by_name.split(' ')[0]}`}
                 </span>
+              )}
+              {!compact && tx.card_name && (
+                <span>• {tx.card_name}</span>
+              )}
+              {tx.project_title && (
+                <span>• {tx.project_title}</span>
               )}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-8 sm:pl-0">
+        <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 pl-5 sm:pl-0">
           {tx.attachment_url && (
             <a
               href={tx.attachment_url}
@@ -742,6 +735,32 @@ export default function FinancePage({
             >
               <Paperclip className="w-4 h-4" />
             </a>
+          )}
+
+          {tx.type === 'expense' && tx.credit_card_id ? (
+            <Badge className="bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+              Fatura
+            </Badge>
+          ) : tx.status === 'paid' ? (
+            <button
+              type="button"
+              onClick={() => togglePayMutation.mutate(tx)}
+              title="Clique para reabrir como pendente"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[11px] font-extrabold cursor-pointer transition-colors"
+            >
+              <CheckCircle2 className="w-3 h-3" />
+              {tx.type === 'income' ? 'Recebido' : 'Pago'}
+            </button>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => openSettleModal(tx)}
+              className="h-7 px-2.5 text-[11px] font-bold rounded-lg border-border hover:border-teal-600/50 hover:bg-teal-600/10 text-foreground"
+            >
+              {tx.type === 'income' ? 'Receber' : 'Pagar'}
+            </Button>
           )}
 
           <div className="text-right">
@@ -846,9 +865,7 @@ export default function FinancePage({
                 className={cn(
                   'px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer',
                   quickFilter === f.id
-                    ? mode === 'income'
-                      ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
-                      : 'bg-teal-600 text-white border-teal-700 shadow-xs'
+                    ? 'bg-teal-600 text-white border-teal-700 shadow-xs'
                     : 'bg-card text-muted-foreground hover:text-foreground border-border/80'
                 )}
               >
@@ -976,22 +993,24 @@ export default function FinancePage({
               <>
                 {/* 1. ATRASADAS E VENCE HOJE (Prioridade máxima em modo Contas) */}
                 {mode !== 'income' && urgentBills.length > 0 && (
-                  <Card className="border-rose-500/35 overflow-hidden shadow-xs">
-                    <div className="px-4 py-2.5 bg-rose-500/[0.08] border-b border-rose-500/20 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                        <span className="text-xs font-extrabold uppercase tracking-wider text-rose-800 dark:text-rose-200">
+                  <Card className="border-b-[3px] border-b-rose-500/45">
+                    <div className="px-4 sm:px-5 pt-4 pb-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <span className="w-8 h-8 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                          <AlertTriangle className="w-4 h-4" />
+                        </span>
+                        <span className="text-sm sm:text-base font-extrabold text-foreground">
                           Atenção: Atrasadas &amp; Vence Hoje
                         </span>
-                        <Badge className="bg-rose-600 text-white text-[10px] font-bold h-5 px-1.5">
+                        <Badge variant="secondary" className="text-[10px] font-black tabular-nums">
                           {urgentBills.length}
                         </Badge>
                       </div>
-                      <span className="text-xs font-black tabular-nums text-rose-700 dark:text-rose-300">
+                      <span className="text-sm font-black tabular-nums text-rose-600 dark:text-rose-400">
                         {formatCurrency(sumTxList(urgentBills))}
                       </span>
                     </div>
-                    <CardContent className="p-0 divide-y divide-border">
+                    <CardContent className="px-4 sm:px-5 pb-4 pt-0 space-y-2">
                       {urgentBills.map((tx) => renderTxRow(tx, false))}
                     </CardContent>
                   </Card>
@@ -999,20 +1018,20 @@ export default function FinancePage({
 
                 {/* 2. FATURAS DE CARTÃO AGRUPADAS */}
                 {groupCardInvoices && groupedInvoices.length > 0 && (
-                  <div className="space-y-2.5">
+                  <div className="space-y-3">
                     {groupedInvoices.map((inv) => {
                       const isExpanded = Boolean(expandedCards[inv.cardId]);
                       return (
-                        <Card key={inv.cardId} className="border-amber-500/35 overflow-hidden">
-                          <div className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-500/[0.05]">
+                        <Card key={inv.cardId} className="border-b-[3px] border-b-amber-500/45">
+                          <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                             <div className="flex items-center gap-3">
-                              <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
-                                <CreditCardIcon className="w-5 h-5" />
+                              <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                                <CreditCardIcon className="w-4.5 h-4.5" />
                               </div>
                               <div>
                                 <div className="flex flex-wrap items-center gap-2">
                                   <p className="font-extrabold text-sm">Fatura {inv.cardName}</p>
-                                  <Badge variant="outline" className="text-[10px] font-bold">
+                                  <Badge variant="secondary" className="text-[10px] font-bold">
                                     {inv.items.length} compra(s)
                                   </Badge>
                                   {inv.invoiceStatus === 'paid' ? (
@@ -1024,16 +1043,16 @@ export default function FinancePage({
                                       Vencida
                                     </Badge>
                                   ) : inv.invoiceStatus === 'closed' ? (
-                                    <Badge className="bg-amber-600 text-white text-[10px]">
+                                    <Badge variant="secondary" className="text-[10px]">
                                       Fechada
                                     </Badge>
                                   ) : (
-                                    <Badge className="bg-amber-500/20 text-amber-900 dark:text-amber-300 text-[10px]">
+                                    <Badge variant="outline" className="text-[10px]">
                                       Em aberto
                                     </Badge>
                                   )}
                                 </div>
-                                <p className="text-[11px] text-muted-foreground">
+                                <p className="text-xs text-muted-foreground">
                                   {inv.dueDateStr
                                     ? `Vence em ${formatDateBR(inv.dueDateStr)}${inv.closingDay ? ` • Fecha dia ${String(inv.closingDay).padStart(2, '0')}` : ''}`
                                     : 'Compras agrupadas na fatura do mês'}
@@ -1056,7 +1075,7 @@ export default function FinancePage({
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  className="h-8 text-xs font-bold border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                                  className="h-8 text-xs font-bold"
                                   disabled={payCardInvoiceMutation.isPending}
                                   onClick={() => payCardInvoiceMutation.mutate(inv.cardId)}
                                 >
@@ -1084,9 +1103,9 @@ export default function FinancePage({
                           </div>
 
                           {isExpanded && (
-                            <div className="divide-y divide-border border-t">
+                            <CardContent className="px-4 pb-4 pt-0 space-y-2">
                               {inv.items.map((item) => renderTxRow(item, true))}
-                            </div>
+                            </CardContent>
                           )}
                         </Card>
                       );
@@ -1096,29 +1115,31 @@ export default function FinancePage({
 
                 {/* 3. PRÓXIMOS VENCIMENTOS (ou A RECEBER em Proventos) */}
                 {upcomingBills.length > 0 && (
-                  <Card className="overflow-hidden">
-                    <div className="px-4 py-2.5 bg-slate-100/90 dark:bg-slate-800/70 border-b border-slate-300/70 dark:border-slate-700/70 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                        <span className="text-xs font-extrabold uppercase tracking-wider text-foreground">
+                  <Card className="border-b-[3px] border-b-teal-600/40">
+                    <div className="px-4 sm:px-5 pt-4 pb-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <span className="w-8 h-8 rounded-xl bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+                          <Clock className="w-4 h-4" />
+                        </span>
+                        <span className="text-sm sm:text-base font-extrabold text-foreground">
                           {mode === 'income' ? 'A Receber no Mês' : 'Próximos Vencimentos'}
                         </span>
-                        <Badge variant="secondary" className="text-[10px] font-bold h-5 px-1.5">
+                        <Badge variant="secondary" className="text-[10px] font-black tabular-nums">
                           {upcomingBills.length}
                         </Badge>
                       </div>
                       <span
                         className={cn(
-                          'text-xs font-black tabular-nums',
+                          'text-sm font-black tabular-nums',
                           mode === 'income'
-                            ? 'text-emerald-700 dark:text-emerald-300'
+                            ? 'text-emerald-600 dark:text-emerald-400'
                             : 'text-foreground'
                         )}
                       >
                         {formatCurrency(sumTxList(upcomingBills))}
                       </span>
                     </div>
-                    <CardContent className="p-0 divide-y divide-border">
+                    <CardContent className="px-4 sm:px-5 pb-4 pt-0 space-y-2">
                       {upcomingBills.map((tx) => renderTxRow(tx, false))}
                     </CardContent>
                   </Card>
@@ -1132,36 +1153,38 @@ export default function FinancePage({
                     quickFilter === 'paid' ||
                     (urgentBills.length === 0 && upcomingBills.length === 0);
                   return (
-                    <Card className="overflow-hidden border-emerald-500/25">
+                    <Card className="border-b-[3px] border-b-emerald-500/40">
                       <button
                         type="button"
                         onClick={() => setShowPaidGroup((v) => !v)}
-                        className="w-full px-4 py-2.5 bg-emerald-500/[0.06] hover:bg-emerald-500/[0.1] transition-colors flex items-center justify-between gap-2 cursor-pointer text-left"
+                        className="w-full px-4 sm:px-5 py-3.5 hover:bg-muted/25 transition-colors flex items-center justify-between gap-2 cursor-pointer text-left"
                       >
-                        <div className="flex items-center gap-2">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                          <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-800 dark:text-emerald-200">
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                            <CheckCircle2 className="w-4 h-4" />
+                          </span>
+                          <span className="text-sm sm:text-base font-extrabold text-foreground">
                             {mode === 'income' ? 'Já Recebidos' : 'Já Pagas no Mês'}
                           </span>
-                          <Badge className="bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border-emerald-500/30 text-[10px] font-bold h-5 px-1.5">
+                          <Badge variant="secondary" className="text-[10px] font-black tabular-nums">
                             {paidBills.length}
                           </Badge>
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-black tabular-nums text-emerald-700 dark:text-emerald-300">
+                          <span className="text-sm font-black tabular-nums text-emerald-600 dark:text-emerald-400">
                             {formatCurrency(sumTxList(paidBills))}
                           </span>
                           {mode !== 'income' && (
                             isPaidOpen ? (
-                              <ChevronUp className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
+                              <ChevronUp className="w-4 h-4 text-muted-foreground" />
                             ) : (
-                              <ChevronDown className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
+                              <ChevronDown className="w-4 h-4 text-muted-foreground" />
                             )
                           )}
                         </div>
                       </button>
                       {isPaidOpen && (
-                        <CardContent className="p-0 divide-y divide-border border-t border-emerald-500/15">
+                        <CardContent className="px-4 sm:px-5 pb-4 pt-1 space-y-2">
                           {paidBills.map((tx) => renderTxRow(tx, false))}
                         </CardContent>
                       )}
@@ -1200,94 +1223,63 @@ export default function FinancePage({
             }}
             className="space-y-4"
           >
-            {/* SELETOR DE NATUREZA DA DESPESA (COMPARTILHADA DA CASA vs. INDIVIDUAL) */}
-            {form.type === 'expense' && (
-              <div className="grid grid-cols-2 gap-2.5">
+            {/* SELETOR INTELIGENTE DE TIPO (CONTA / DESPESA vs. PROVENTO / RECEITA) */}
+            {!editing && (
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-muted/60 border">
                 <button
                   type="button"
                   onClick={() =>
                     setForm((p) => ({
                       ...p,
-                      visibility: 'family',
-                      split_type: p.split_type === 'none' ? defaultSplitMode : p.split_type,
-                      split_member_ids: p.split_member_ids.length > 0 ? p.split_member_ids : members.map((m) => m.id),
+                      type: 'expense',
+                      category_id: '',
                     }))
                   }
                   className={cn(
-                    'p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5',
-                    form.split_type !== 'none'
-                      ? 'bg-indigo-600/10 border-indigo-600 ring-1 ring-indigo-600/30'
-                      : 'bg-card hover:bg-muted/60 border-border'
+                    'h-9 rounded-lg text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5',
+                    form.type === 'expense'
+                      ? 'bg-teal-600 text-white shadow-2xs'
+                      : 'text-muted-foreground hover:text-foreground'
                   )}
                 >
-                  <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
-                    <Handshake className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <p className="text-xs font-extrabold">Compartilhada da Casa</p>
-                    <p className="text-[10.5px] text-muted-foreground">Entra na divisão e acerto da família</p>
-                  </div>
+                  <Wallet className="w-3.5 h-3.5" /> Conta / Despesa
                 </button>
-
                 <button
                   type="button"
-                  onClick={() => setForm((p) => ({ ...p, split_type: 'none' }))}
+                  onClick={() =>
+                    setForm((p) => ({
+                      ...p,
+                      type: 'income',
+                      category_id: '',
+                      split_type: 'none',
+                      payment_method: ['credito', 'boleto', 'debito'].includes(p.payment_method) ? 'pix' : p.payment_method,
+                    }))
+                  }
                   className={cn(
-                    'p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5',
-                    form.split_type === 'none'
-                      ? 'bg-teal-600/10 border-teal-600 ring-1 ring-teal-600/30'
-                      : 'bg-card hover:bg-muted/60 border-border'
+                    'h-9 rounded-lg text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5',
+                    form.type === 'income'
+                      ? 'bg-teal-600 text-white shadow-2xs'
+                      : 'text-muted-foreground hover:text-foreground'
                   )}
                 >
-                  <div className="w-8 h-8 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0">
-                    <User className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <p className="text-xs font-extrabold">Gasto Individual</p>
-                    <p className="text-[10.5px] text-muted-foreground">100% na conta de um único membro</p>
-                  </div>
+                  <ArrowUpCircle className="w-3.5 h-3.5" /> Provento / Receita
                 </button>
               </div>
             )}
 
-            <div className={cn('grid grid-cols-1 gap-3', mode === 'all' && !editing ? 'sm:grid-cols-3' : '')}>
-              {mode === 'all' && !editing && (
-                <div className="space-y-1.5">
-                  <Label>Tipo</Label>
-                  <Select
-                    value={form.type}
-                    onValueChange={(v: any) =>
-                      setForm((p) => ({
-                        ...p,
-                        type: v,
-                        category_id: '',
-                        payment_method: v === 'income' && ['credito', 'boleto', 'debito'].includes(p.payment_method) ? 'pix' : p.payment_method,
-                        split_type: v === 'income' ? 'none' : p.split_type,
-                      }))
-                    }
-                  >
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="expense">Conta / Despesa</SelectItem>
-                      <SelectItem value="income">Recebimento / Provento</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-              <div className={cn('space-y-1.5', mode === 'all' && !editing && 'sm:col-span-2')}>
-                <Label>Descrição / Título *</Label>
-                <Input
-                  value={form.title}
-                  onChange={(e) => setForm({ ...form, title: e.target.value })}
-                  placeholder={form.type === 'income' ? 'Ex: Salário, Freelance, Reembolso, Aluguel' : 'Ex: Condomínio, Energia, Mercado, Escola'}
-                  required
-                />
-              </div>
+            <div className="space-y-1.5">
+              <Label>Descrição / Título *</Label>
+              <Input
+                value={form.title}
+                onChange={(e) => setForm({ ...form, title: e.target.value })}
+                placeholder={form.type === 'income' ? 'Ex: Salário, Freelance, Reembolso, Aluguel' : 'Ex: Condomínio, Energia, Mercado, Escola'}
+                required
+              />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label htmlFor="tx-amount">{form.type === 'expense' && Number(form.installment_total) > 1 && !editing ? 'Valor Total da Compra (R$)' : 'Valor (R$) *'}</Label>
+                <Label htmlFor="tx-amount">{form.type === 'expense' && Number(form.installment_total) > 1 && !editing ? 'Valor Total (R$) *' : 'Valor (R$) *'}</Label>
                 <CurrencyInput
                   id="tx-amount"
                   value={form.amount}
@@ -1299,403 +1291,294 @@ export default function FinancePage({
                 <Label>{form.type === 'income' ? 'Data do Recebimento *' : 'Vencimento *'}</Label>
                 <Input type="date" value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} required />
               </div>
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <Label>{form.type === 'expense' ? 'Categoria Principal' : 'Categoria'}</Label>
-                  {form.type === 'income' && (
-                    <button
-                      type="button"
-                      onClick={() => setAddingCatInline((v) => !v)}
-                      className="touch-compact text-[11px] font-bold text-teal-600 hover:underline cursor-pointer"
-                    >
-                      {addingCatInline ? 'Fechar' : '+ Nova'}
-                    </button>
-                  )}
-                </div>
-                {form.type === 'income' && addingCatInline ? (
-                  <div className="flex gap-1.5">
-                    <Input
-                      value={inlineCatName}
-                      onChange={(e) => setInlineCatName(e.target.value)}
-                      placeholder="Nome..."
-                      className="h-9 text-xs"
-                      autoFocus
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          if (inlineCatName.trim()) quickCreateCatMutation.mutate();
-                        }
-                      }}
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={!inlineCatName.trim() || quickCreateCatMutation.isPending}
-                      onClick={() => quickCreateCatMutation.mutate()}
-                      className="h-9 px-2.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shrink-0"
-                    >
-                      Criar
-                    </Button>
-                  </div>
-                ) : form.type === 'expense' ? (
-                  <Select
-                    value={selectedParentCatId}
-                    onValueChange={(v) => {
-                      setSelectedParentCatId(v);
-                      setForm((p) => ({ ...p, category_id: v }));
-                    }}
-                  >
-                    <SelectTrigger><SelectValue placeholder="Escolha o grupo..." /></SelectTrigger>
-                    <SelectContent>
-                      {parentCategories.map((c) => (
-                        <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                ) : (
-                  <Select value={form.category_id} onValueChange={(v) => setForm({ ...form, category_id: v })}>
-                    <SelectTrigger><SelectValue placeholder="Selecione..." /></SelectTrigger>
-                    <SelectContent>
-                      {categories.map((c) => (
-                        <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              </div>
             </div>
 
-            {form.type === 'expense' && selectedParentCatId && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <Label className="text-xs">Subcategoria (opcional)</Label>
-                  <button
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label>Categoria (opcional)</Label>
+                <button
+                  type="button"
+                  onClick={() => setAddingCatInline((v) => !v)}
+                  className="touch-compact text-[11px] font-bold text-teal-600 hover:underline cursor-pointer"
+                >
+                  {addingCatInline ? 'Fechar' : '+ Nova'}
+                </button>
+              </div>
+              {addingCatInline ? (
+                <div className="flex gap-1.5">
+                  <Input
+                    value={inlineCatName}
+                    onChange={(e) => setInlineCatName(e.target.value)}
+                    placeholder="Nome da categoria..."
+                    className="h-9 text-xs"
+                    autoFocus
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (inlineCatName.trim()) quickCreateCatMutation.mutate();
+                      }
+                    }}
+                  />
+                  <Button
                     type="button"
-                    onClick={() => setAddingCatInline((v) => !v)}
-                    className="touch-compact text-[11px] font-bold text-teal-600 hover:underline cursor-pointer"
+                    size="sm"
+                    disabled={!inlineCatName.trim() || quickCreateCatMutation.isPending}
+                    onClick={() => quickCreateCatMutation.mutate()}
+                    className="h-9 px-2.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shrink-0"
                   >
-                    {addingCatInline ? 'Fechar' : '+ Nova subcategoria'}
-                  </button>
+                    Criar
+                  </Button>
                 </div>
-                {addingCatInline ? (
-                  <div className="flex gap-1.5">
-                    <Input
-                      value={inlineCatName}
-                      onChange={(e) => setInlineCatName(e.target.value)}
-                      placeholder="Nome da subcategoria..."
-                      className="h-9 text-xs"
-                      autoFocus
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          if (inlineCatName.trim()) quickCreateCatMutation.mutate();
-                        }
-                      }}
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={!inlineCatName.trim() || quickCreateCatMutation.isPending}
-                      onClick={() => quickCreateCatMutation.mutate()}
-                      className="h-9 px-3 bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shrink-0"
-                    >
-                      Criar
-                    </Button>
-                  </div>
-                ) : (
-                  <Select
-                    value={form.category_id === selectedParentCatId ? 'parent_only' : form.category_id}
-                    onValueChange={(v) =>
-                      setForm((p) => ({ ...p, category_id: v === 'parent_only' ? selectedParentCatId : v }))
-                    }
-                  >
-                    <SelectTrigger><SelectValue placeholder="Escolha a subcategoria..." /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="parent_only">Geral (apenas o grupo principal)</SelectItem>
-                      {subCategoriesForParent.map((sub) => (
-                        <SelectItem key={sub.id} value={sub.id}>{sub.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="space-y-1.5">
-                <Label>{form.type === 'income' ? 'Forma de Recebimento' : 'Forma de Pagamento'}</Label>
-                <Select value={form.payment_method} onValueChange={(v) => setForm({ ...form, payment_method: v })}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {form.type === 'income' ? (
-                      <>
-                        <SelectItem value="pix">PIX</SelectItem>
-                        <SelectItem value="transferencia">Transferência / Conta</SelectItem>
-                        <SelectItem value="dinheiro">Dinheiro</SelectItem>
-                        <SelectItem value="outro">Vale / Benefício / Outro</SelectItem>
-                      </>
-                    ) : (
-                      <>
-                        <SelectItem value="pix">PIX</SelectItem>
-                        <SelectItem value="boleto">Boleto</SelectItem>
-                        <SelectItem value="debito">Débito</SelectItem>
-                        <SelectItem value="credito">Cartão de Crédito</SelectItem>
-                        <SelectItem value="transferencia">Transferência</SelectItem>
-                        <SelectItem value="dinheiro">Dinheiro</SelectItem>
-                      </>
-                    )}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label>Situação</Label>
-                <Select value={form.status} onValueChange={(v: any) => setForm({ ...form, status: v })}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="pending">{form.type === 'income' ? 'A receber' : 'A pagar'}</SelectItem>
-                    <SelectItem value="paid">{form.type === 'income' ? 'Já recebido ✓' : 'Já pago ✓'}</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label>{form.status === 'paid' && form.type === 'expense' ? (form.split_type === 'none' ? 'Titular / Quem pagou' : 'Quem pagou?') : form.type === 'income' ? 'Quem recebeu?' : 'Titular'}</Label>
+              ) : (
                 <Select
-                  value={form.status === 'paid' && form.type === 'expense' ? form.paid_by_id || form.owner_id : form.owner_id}
+                  value={form.category_id || 'none'}
                   onValueChange={(v) => {
-                    if (form.type === 'expense' && form.split_type === 'none') {
-                      // BUG-006: em gasto individual, o titular da conta acompanha quem pagou
-                      setForm({ ...form, owner_id: v, paid_by_id: v });
-                    } else if (form.status === 'paid' && form.type === 'expense') {
-                      setForm({ ...form, paid_by_id: v });
-                    } else {
-                      setForm({ ...form, owner_id: v });
-                    }
+                    const nextId = v === 'none' ? '' : v;
+                    const catObj = categories.find((c) => c.id === nextId);
+                    setSelectedParentCatId(catObj ? (catObj.parent_id || catObj.id) : '');
+                    setForm((p) => ({ ...p, category_id: nextId }));
                   }}
                 >
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger><SelectValue placeholder="Sem categoria" /></SelectTrigger>
                   <SelectContent>
-                    {members.map((m) => (
-                      <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>
-                    ))}
+                    <SelectItem value="none">Sem categoria</SelectItem>
+                    {parentCategories.map((parent) => {
+                      const subs = categories.filter((c) => c.parent_id === parent.id);
+                      return [
+                        <SelectItem key={parent.id} value={parent.id} className="font-semibold">
+                          {parent.name}
+                        </SelectItem>,
+                        ...subs.map((sub) => (
+                          <SelectItem key={sub.id} value={sub.id} className="pl-6 text-xs text-muted-foreground">
+                            ↳ {sub.name}
+                          </SelectItem>
+                        )),
+                      ];
+                    })}
                   </SelectContent>
                 </Select>
-              </div>
+              )}
             </div>
 
-            {form.type === 'expense' && form.payment_method === 'credito' && (
-              <div className="space-y-1.5">
-                <Label>Cartão de Crédito</Label>
-                <Select value={form.credit_card_id} onValueChange={(v) => setForm({ ...form, credit_card_id: v })}>
-                  <SelectTrigger><SelectValue placeholder="Escolha o cartão" /></SelectTrigger>
-                  <SelectContent>
-                    {cards.map((c) => (
-                      <SelectItem key={c.id} value={c.id}>{c.name} (•••• {c.last_four || '0000'})</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-
-            {/* BLOCO DE DIVISÃO / RATEIO COM PRÉVIA AO VIVO */}
-            {form.type === 'expense' && form.split_type !== 'none' && (
-              <div className="p-3.5 rounded-xl border border-indigo-500/30 bg-indigo-500/[0.04] space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Label className="text-xs font-extrabold text-indigo-800 dark:text-indigo-300 flex items-center gap-1.5">
-                    <Users className="w-3.5 h-3.5" /> Modo de Divisão entre Membros
-                  </Label>
-                  <div className="inline-flex rounded-lg border p-0.5 bg-background">
-                    {[
-                      { id: 'proportional', label: 'Proporcional' },
-                      { id: 'equal', label: '50/50' },
-                      { id: 'custom', label: 'Personalizado' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setForm((p) => ({ ...p, split_type: opt.id as any }))}
-                        className={cn(
-                          'px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer',
-                          form.split_type === opt.id
-                            ? 'bg-indigo-600 text-white'
-                            : 'text-muted-foreground hover:text-foreground'
-                        )}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
+            {!editing && (
+              <div className="space-y-2">
+                <Label className="text-xs">Frequência</Label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    {
+                      id: 'single',
+                      label: 'Única',
+                      active: !form.is_recurring && Number(form.installment_total) <= 1,
+                      onClick: () => setForm((p) => ({ ...p, is_recurring: false, installment_total: '1' })),
+                    },
+                    {
+                      id: 'installments',
+                      label: 'Parcelada',
+                      active: !form.is_recurring && Number(form.installment_total) > 1,
+                      onClick: () =>
+                        setForm((p) => ({
+                          ...p,
+                          is_recurring: false,
+                          installment_total: Number(p.installment_total) > 1 ? p.installment_total : '2',
+                        })),
+                    },
+                    {
+                      id: 'recurring',
+                      label: 'Todo mês (Fixa)',
+                      active: form.is_recurring,
+                      onClick: () =>
+                        setForm((p) => ({
+                          ...p,
+                          is_recurring: true,
+                          recurrence_interval: 'monthly',
+                          installment_total: '1',
+                        })),
+                    },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={opt.onClick}
+                      className={cn(
+                        'h-9 rounded-xl border text-xs font-bold transition-all cursor-pointer',
+                        opt.active
+                          ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
+                          : 'bg-background hover:bg-muted text-muted-foreground border-border'
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
 
-                {form.split_type === 'custom' ? (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-muted-foreground">Informe a participação de cada membro:</span>
-                      <div className="inline-flex rounded-md border overflow-hidden">
-                        <button
-                          type="button"
-                          onClick={() => setCustomMode('pct')}
-                          className={cn('px-2 py-0.5 font-bold cursor-pointer', customMode === 'pct' ? 'bg-indigo-600 text-white' : 'bg-background')}
-                        >
-                          %
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCustomMode('amount')}
-                          className={cn('px-2 py-0.5 font-bold cursor-pointer', customMode === 'amount' ? 'bg-indigo-600 text-white' : 'bg-background')}
-                        >
-                          R$
-                        </button>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                      {members.map((m) => (
-                        <div key={m.id} className="space-y-1">
-                          <Label className="text-[11px]">{m.name}</Label>
-                          <Input
-                            type="number"
-                            step="0.01"
-                            placeholder={customMode === 'pct' ? 'Ex: 60 (%)' : 'Ex: 300 (R$)'}
-                            className="h-8 text-xs"
-                            value={customValues[m.id] || ''}
-                            onChange={(e) => setCustomValues((p) => ({ ...p, [m.id]: e.target.value }))}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap gap-3">
-                    {members.map((m) => (
-                      <label key={m.id} className="flex items-center gap-1.5 text-xs cursor-pointer">
-                        <Checkbox
-                          checked={form.split_member_ids.includes(m.id)}
-                          onCheckedChange={() => toggleMemberInList('split_member_ids', m.id)}
-                        />
-                        <span>{m.name}</span>
-                      </label>
-                    ))}
-                  </div>
-                )}
-
-                {splitPreview.length > 0 && (
-                  <div className="pt-2 border-t border-indigo-500/20 flex flex-wrap items-center gap-2 text-xs">
-                    <span className="text-[11px] font-bold text-muted-foreground">Prévia:</span>
-                    {splitPreview.map((s) => (
-                      <Badge key={s.member_id} variant="secondary" className="text-[11px] font-bold tabular-nums">
-                        {s.member_name.split(' ')[0]}: {formatCurrency(s.share_amount)} ({s.share_percentage}%)
-                      </Badge>
-                    ))}
+                {!form.is_recurring && Number(form.installment_total) > 1 && (
+                  <div className="flex items-center gap-3 pt-1">
+                    <Label className="text-xs shrink-0">Em quantas parcelas?</Label>
+                    <Input
+                      type="number"
+                      min="2"
+                      max="60"
+                      className="w-24 h-8 text-xs font-bold"
+                      value={form.installment_total}
+                      onChange={(e) => setForm({ ...form, installment_total: e.target.value })}
+                    />
                   </div>
                 )}
               </div>
             )}
 
-            {/* RECORRÊNCIA / PARCELAS + PRIVACIDADE (COLAPSÁVEL PARA FORMULÁRIO LIMPO) */}
-            {/* MAIS OPÇÕES UNIFICADO (Parcelas, Recorrência, Privacidade, Projeto, IRPF & Comprovante) */}
+            {/* MAIS DETALHES (OPCIONAL) */}
             <div className="pt-1 space-y-2">
               <button
                 type="button"
                 onClick={() => setShowAdvanced((v) => !v)}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-xl border bg-muted/25 hover:bg-muted/45 text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
               >
-                <span>
-                  {form.type === 'income'
-                    ? 'Mais opções (Recorrência, Privacidade, Observações & Comprovante)'
-                    : 'Mais opções (Parcelas, Recorrência, Projeto, IRPF & Comprovante)'}
-                </span>
-                {showAdvanced || form.is_recurring || Number(form.installment_total) > 1 ? (
-                  <ChevronUp className="w-4 h-4" />
-                ) : (
-                  <ChevronDown className="w-4 h-4" />
-                )}
+                {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                <span>Mais detalhes (opcional: divisão, cartão, projeto, comprovante)</span>
               </button>
 
-              {(showAdvanced || form.is_recurring || Number(form.installment_total) > 1) && (
+              {showAdvanced && (
                 <div className="space-y-3 p-3.5 rounded-xl border bg-muted/15">
-                  {(!editing || form.split_type === 'none') && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {!editing && (
-                        <div className="p-3 rounded-xl border bg-background/60 space-y-2.5">
-                          {form.type === 'expense' ? (
-                            <div className="grid grid-cols-2 gap-2">
-                              <div className="space-y-1">
-                                <Label className="text-xs">Parcelas (1 = à vista)</Label>
+                  {form.type === 'expense' && (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Label className="text-xs font-bold flex items-center gap-1.5">
+                          <Users className="w-3.5 h-3.5 text-teal-600" /> Divisão entre membros
+                        </Label>
+                        <div className="inline-flex rounded-lg border p-0.5 bg-background">
+                          {[
+                            { id: 'none', label: 'Individual' },
+                            { id: 'proportional', label: 'Proporcional' },
+                            { id: 'equal', label: '50/50' },
+                            { id: 'custom', label: 'Personalizado' },
+                          ].map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                setForm((p) => ({
+                                  ...p,
+                                  split_type: opt.id as any,
+                                  visibility: opt.id === 'none' ? p.visibility : 'family',
+                                  split_member_ids:
+                                    p.split_member_ids.length > 0 ? p.split_member_ids : members.map((m) => m.id),
+                                }))
+                              }
+                              className={cn(
+                                'px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer',
+                                form.split_type === opt.id
+                                  ? 'bg-teal-600 text-white'
+                                  : 'text-muted-foreground hover:text-foreground'
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {form.split_type === 'custom' ? (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-muted-foreground">Participação de cada membro:</span>
+                            <div className="inline-flex rounded-md border overflow-hidden">
+                              <button
+                                type="button"
+                                onClick={() => setCustomMode('pct')}
+                                className={cn('px-2 py-0.5 font-bold cursor-pointer', customMode === 'pct' ? 'bg-teal-600 text-white' : 'bg-background')}
+                              >
+                                %
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setCustomMode('amount')}
+                                className={cn('px-2 py-0.5 font-bold cursor-pointer', customMode === 'amount' ? 'bg-teal-600 text-white' : 'bg-background')}
+                              >
+                                R$
+                              </button>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                            {members.map((m) => (
+                              <div key={m.id} className="space-y-1">
+                                <Label className="text-[11px]">{m.name}</Label>
                                 <Input
                                   type="number"
-                                  min="1"
-                                  max="60"
+                                  step="0.01"
+                                  placeholder={customMode === 'pct' ? 'Ex: 60 (%)' : 'Ex: 300 (R$)'}
                                   className="h-8 text-xs"
-                                  value={form.installment_total}
-                                  onChange={(e) =>
-                                    setForm({
-                                      ...form,
-                                      installment_total: e.target.value,
-                                      is_recurring: Number(e.target.value) > 1 ? false : form.is_recurring,
-                                    })
-                                  }
+                                  value={customValues[m.id] || ''}
+                                  onChange={(e) => setCustomValues((p) => ({ ...p, [m.id]: e.target.value }))}
                                 />
                               </div>
-                              <div className="flex items-end pb-1.5">
-                                <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
-                                  <Checkbox
-                                    checked={form.is_recurring}
-                                    disabled={Number(form.installment_total) > 1}
-                                    onCheckedChange={(v) => setForm({ ...form, is_recurring: Boolean(v) })}
-                                  />
-                                  <span>Recorrente</span>
-                                </label>
-                              </div>
-                            </div>
-                          ) : (
-                            <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer py-1">
-                              <Checkbox
-                                checked={form.is_recurring}
-                                onCheckedChange={(v) => setForm({ ...form, is_recurring: Boolean(v), installment_total: '1' })}
-                              />
-                              <span>Repetir automaticamente (ex: salário mensal)</span>
-                            </label>
-                          )}
-
-                          {form.is_recurring && (
-                            <div className="grid grid-cols-2 gap-2">
-                              <Select value={form.recurrence_interval} onValueChange={(v: any) => setForm({ ...form, recurrence_interval: v })}>
-                                <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="monthly">Mensal</SelectItem>
-                                  <SelectItem value="weekly">Semanal</SelectItem>
-                                  <SelectItem value="yearly">Anual</SelectItem>
-                                </SelectContent>
-                              </Select>
-                              <Input
-                                type="number"
-                                min="2"
-                                max="24"
-                                className="h-8 text-xs"
-                                value={form.recurrence_count}
-                                onChange={(e) => setForm({ ...form, recurrence_count: e.target.value })}
-                                placeholder="Qtd meses"
-                              />
-                            </div>
-                          )}
+                            ))}
+                          </div>
                         </div>
-                      )}
+                      ) : form.split_type !== 'none' ? (
+                        <div className="flex flex-wrap gap-3">
+                          {members.map((m) => (
+                            <label key={m.id} className="flex items-center gap-1.5 text-xs cursor-pointer">
+                              <Checkbox
+                                checked={form.split_member_ids.includes(m.id)}
+                                onCheckedChange={() => toggleMemberInList('split_member_ids', m.id)}
+                              />
+                              <span>{m.name}</span>
+                            </label>
+                          ))}
+                        </div>
+                      ) : null}
 
-                      {form.split_type === 'none' && (
-                        <div className="p-3 rounded-xl border bg-background/60 flex flex-col justify-center space-y-1.5">
-                          <Label className="text-xs">Visibilidade</Label>
-                          <Select value={form.visibility} onValueChange={(v: any) => setForm({ ...form, visibility: v })}>
-                            <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="family">Visível para a família</SelectItem>
-                              <SelectItem value="private">🔒 Privado (somente eu)</SelectItem>
-                            </SelectContent>
-                          </Select>
+                      {form.split_type !== 'none' && splitPreview.length > 0 && (
+                        <div className="pt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                          {splitPreview.map((s) => (
+                            <Badge key={s.member_id} variant="secondary" className="text-[10px] font-bold tabular-nums">
+                              {s.member_name.split(' ')[0]}: {formatCurrency(s.share_amount)} ({s.share_percentage}%)
+                            </Badge>
+                          ))}
                         </div>
                       )}
                     </div>
                   )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {form.type === 'expense' && cards.length > 0 && (
+                      <div className="space-y-1">
+                        <Label className="text-xs">Lançar no Cartão de Crédito (opcional)</Label>
+                        <Select
+                          value={form.payment_method === 'credito' && form.credit_card_id ? form.credit_card_id : 'none'}
+                          onValueChange={(v) =>
+                            setForm((p) => ({
+                              ...p,
+                              payment_method: v === 'none' ? 'pix' : 'credito',
+                              credit_card_id: v === 'none' ? '' : v,
+                            }))
+                          }
+                        >
+                          <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Não usar cartão" /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="none">Conta / Boleto / PIX</SelectItem>
+                            {cards.map((c) => (
+                              <SelectItem key={c.id} value={c.id}>{c.name} (•••• {c.last_four || '0000'})</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+
+                    {form.split_type === 'none' && (
+                      <div className="space-y-1">
+                        <Label className="text-xs">Visibilidade</Label>
+                        <Select value={form.visibility} onValueChange={(v: any) => setForm({ ...form, visibility: v })}>
+                          <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="family">Visível para a família</SelectItem>
+                            <SelectItem value="private">🔒 Privado (somente eu)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                  </div>
 
                   {form.type === 'expense' && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1816,6 +1699,103 @@ export default function FinancePage({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {/* Modal Rápido de Baixa Financeira (Quem pagou / recebeu + Forma + Data) */}
+      <Dialog open={Boolean(settleTx)} onOpenChange={(o) => !o && setSettleTx(null)}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="text-base">
+              {settleTx?.type === 'income' ? 'Confirmar Recebimento' : 'Confirmar Pagamento'}
+            </DialogTitle>
+          </DialogHeader>
+          {settleTx && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                settleMutation.mutate();
+              }}
+              className="space-y-3.5"
+            >
+              <div className="rounded-xl border bg-muted/35 p-3 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-sm font-bold truncate">{settleTx.title}</p>
+                  <p className="text-[11px] text-muted-foreground">Venc.: {formatDateBR(settleTx.due_date)}</p>
+                </div>
+                <span className={cn('text-sm font-black tabular-nums shrink-0', settleTx.type === 'income' ? 'text-emerald-600' : 'text-rose-600')}>
+                  {formatCurrency(settleTx.amount)}
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs">{settleTx.type === 'income' ? 'Quem recebeu?' : 'Quem pagou?'}</Label>
+                <Select value={settleForm.paid_by_id} onValueChange={(v) => setSettleForm((p) => ({ ...p, paid_by_id: v }))}>
+                  <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {members.map((m) => (
+                      <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">{settleTx.type === 'income' ? 'Como recebeu?' : 'Forma de pagamento'}</Label>
+                  <Select value={settleForm.payment_method} onValueChange={(v) => setSettleForm((p) => ({ ...p, payment_method: v }))}>
+                    <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {settleTx.type === 'income' ? (
+                        <>
+                          <SelectItem value="pix">PIX</SelectItem>
+                          <SelectItem value="transferencia">Transferência</SelectItem>
+                          <SelectItem value="dinheiro">Dinheiro</SelectItem>
+                          <SelectItem value="outro">Benefício / Outro</SelectItem>
+                        </>
+                      ) : (
+                        <>
+                          <SelectItem value="pix">PIX</SelectItem>
+                          <SelectItem value="boleto">Boleto</SelectItem>
+                          <SelectItem value="debito">Débito</SelectItem>
+                          <SelectItem value="transferencia">Transferência</SelectItem>
+                          <SelectItem value="dinheiro">Dinheiro</SelectItem>
+                        </>
+                      )}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Data</Label>
+                  <Input
+                    type="date"
+                    className="h-9 text-xs"
+                    value={settleForm.paid_date}
+                    onChange={(e) => setSettleForm((p) => ({ ...p, paid_date: e.target.value }))}
+                    required
+                  />
+                </div>
+              </div>
+
+              <DialogFooter>
+                <Button type="button" variant="outline" size="sm" onClick={() => setSettleTx(null)}>
+                  Cancelar
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={settleMutation.isPending}
+                  className="bg-teal-600 hover:bg-teal-700 text-white font-bold"
+                >
+                  {settleMutation.isPending
+                    ? 'Salvando...'
+                    : settleTx.type === 'income'
+                    ? 'Confirmar Recebimento'
+                    : 'Confirmar'}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
       <CsvImportDialog
         open={csvOpen}
         onOpenChange={setCsvOpen}

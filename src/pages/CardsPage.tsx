@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CheckCircle2,
+  RotateCcw,
   Trash2,
   Pencil,
   Settings2,
@@ -207,11 +208,25 @@ export default function CardsPage({
     onError: (err: any) => toast.error(err.message),
   });
 
-  const payInvoiceMutation = useMutation({
-    mutationFn: (cardId: string) => api.post(`/api/credit-cards/${cardId}/pay-invoice`, { month, paid_by_id: user?.id }),
+  const unpayInvoiceMutation = useMutation({
+    mutationFn: (cardId: string) => api.post(`/api/credit-cards/${cardId}/unpay-invoice`, { month }),
     onSuccess: async () => {
       await syncAllFinancialQueries();
-      toast.success('Fatura marcada como paga!');
+      toast.success('Pagamento da fatura desfeito — fatura reaberta!');
+    },
+    onError: (err: any) => toast.error(err.message),
+  });
+
+  const payInvoiceMutation = useMutation({
+    mutationFn: (cardId: string) => api.post(`/api/credit-cards/${cardId}/pay-invoice`, { month, paid_by_id: user?.id }),
+    onSuccess: async (_data, cardId) => {
+      await syncAllFinancialQueries();
+      toast.success('Fatura marcada como paga!', {
+        action: {
+          label: 'Desfazer',
+          onClick: () => unpayInvoiceMutation.mutate(cardId),
+        },
+      });
     },
     onError: (err: any) => toast.error(err.message),
   });
@@ -404,11 +419,27 @@ export default function CardsPage({
                         <p>Fecha dia {card.closing_day} • Vence dia {card.due_day}</p>
                         {card.invoice_total > 0 && (
                           card.invoice_paid ? (
-                            <Badge className="bg-emerald-500 text-white mt-1">Fatura Paga</Badge>
+                            <div className="flex items-center justify-end gap-1.5 mt-1">
+                              <Badge className="bg-emerald-500 text-white">Fatura Paga</Badge>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={unpayInvoiceMutation.isPending}
+                                className="h-6 px-2 text-[11px] gap-1"
+                                title="Desfazer pagamento da fatura"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  unpayInvoiceMutation.mutate(card.id);
+                                }}
+                              >
+                                <RotateCcw className="w-3 h-3" /> Desfazer
+                              </Button>
+                            </div>
                           ) : (
                             <Button
                               size="sm"
                               variant="secondary"
+                              disabled={payInvoiceMutation.isPending}
                               className="h-7 text-xs mt-1 gap-1"
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -512,10 +543,28 @@ export default function CardsPage({
                     </div>
 
                     <div className="flex items-center gap-2">
-                      {selectedCard.invoice_total > 0 && !selectedCard.invoice_paid && (
-                        <Button size="sm" variant="outline" className="gap-1.5" onClick={() => payInvoiceMutation.mutate(selectedCard.id)}>
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600" /> Pagar Fatura
-                        </Button>
+                      {selectedCard.invoice_total > 0 && (
+                        selectedCard.invoice_paid ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={unpayInvoiceMutation.isPending}
+                            className="gap-1.5"
+                            onClick={() => unpayInvoiceMutation.mutate(selectedCard.id)}
+                          >
+                            <RotateCcw className="w-4 h-4 text-amber-600" /> Reabrir Fatura
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={payInvoiceMutation.isPending}
+                            className="gap-1.5"
+                            onClick={() => payInvoiceMutation.mutate(selectedCard.id)}
+                          >
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600" /> Pagar Fatura
+                          </Button>
+                        )
                       )}
                       <Button size="sm" onClick={openNewTx} className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5">
                         <Plus className="w-4 h-4" /> Nova Compra

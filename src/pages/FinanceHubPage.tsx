@@ -9,12 +9,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Home,
-  Handshake,
   Plus,
   ArrowUpCircle,
   AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
   Landmark,
   TrendingUp,
   TrendingDown,
@@ -58,16 +55,13 @@ export default function FinanceHubPage() {
 
   const totals = summary?.totals;
   const memberBalances = summary?.memberBalances || [];
-  const transfers = summary?.settlementTransfers || [];
   const defaultSplitMode = summary?.defaultSplitMode || 'proportional';
 
   const activeMember = memberBalances.find((m) => m.member_id === lens) || null;
   const lensLabel =
     lens === 'family'
       ? 'Família Unificada'
-      : lens === 'shared'
-        ? 'Contas Compartilhadas da Casa'
-        : activeMember?.name || 'Membro';
+      : activeMember?.name || 'Membro';
 
   const effectiveFamilyIncome = totals
     ? totals.totalIncome > 0
@@ -121,47 +115,6 @@ export default function FinanceHubPage() {
             pct: Math.max(0, (Math.max(0, activeMember.free_balance) / denom) * 100),
             color: 'bg-emerald-500',
           },
-        ],
-      };
-    }
-
-    if (lens === 'shared' && totals) {
-      const totalShared = totals.sharedExpenses;
-      const paidShared = totals.sharedPaidExpenses;
-      const pendingShared = totals.sharedPendingExpenses;
-      const paidPct = totalShared > 0 ? Math.round((paidShared / totalShared) * 100) : 100;
-      const denom = Math.max(totalShared, 1);
-      return {
-        heroTitle: 'Custo Coletivo da Casa',
-        heroValue: totalShared,
-        heroPositive: true,
-        commitPct: paidPct,
-        subtitle: `Regra padrão: ${defaultSplitMode === 'proportional' ? 'Proporcional à renda' : 'Igualitário 50/50'} • ${paidPct}% já pago`,
-        metrics: [
-          {
-            label: 'Já Pago',
-            value: paidShared,
-            tone: 'emerald' as const,
-            hint: `${paidPct}% quitado no mês`,
-          },
-          {
-            label: 'Falta Pagar',
-            value: pendingShared,
-            tone: 'rose' as const,
-            hint: 'Contas coletivas em aberto',
-          },
-          ...memberBalances.slice(0, 1).map((m) => ({
-            label: `Cota ${m.name.split(' ')[0]}`,
-            value: m.shared_fair_share,
-            tone: 'indigo' as const,
-            hint: memberBalances.length > 1
-              ? `${memberBalances[1].name.split(' ')[0]}: ${formatCurrency(memberBalances[1].shared_fair_share)}`
-              : 'Divisão justa',
-          })),
-        ],
-        segments: [
-          { label: 'Já Pago', value: paidShared, pct: (paidShared / denom) * 100, color: 'bg-emerald-500' },
-          { label: 'A Pagar', value: pendingShared, pct: (pendingShared / denom) * 100, color: 'bg-amber-500' },
         ],
       };
     }
@@ -230,67 +183,45 @@ export default function FinanceHubPage() {
     <div className="min-h-screen pb-8">
       <PageHeader
         title="Finanças"
-        subtitle="Visão clara do mês, contas por prioridade e equilíbrio da família"
+        subtitle="Visão clara do mês, contas e equilíbrio da família"
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Seletor de Mês compacto */}
-            <div className="flex items-center gap-0.5 bg-muted/70 border rounded-xl p-0.5">
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8"
-                aria-label="Mês anterior"
-                onClick={() => setMonth(shiftMonth(month, -1))}
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </Button>
-              <button
-                type="button"
-                onClick={() => setMonth(getCurrentMonth())}
-                title="Voltar ao mês atual"
-                className="text-xs font-extrabold px-2 capitalize min-w-[116px] text-center cursor-pointer hover:text-teal-600 transition-colors"
-              >
-                {formatMonthLabel(month)}
-              </button>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8"
-                aria-label="Próximo mês"
-                onClick={() => setMonth(shiftMonth(month, 1))}
-              >
-                <ChevronRight className="w-4 h-4" />
-              </Button>
-            </div>
-
-            {/* CTAs Primários sempre acessíveis no topo */}
+          <div className="flex items-center gap-0.5 bg-muted/70 border rounded-xl p-0.5">
             <Button
-              size="sm"
-              variant="outline"
-              onClick={() => triggerNewTransaction('income')}
-              className="h-9 gap-1.5 text-xs font-bold border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              aria-label="Mês anterior"
+              onClick={() => setMonth(shiftMonth(month, -1))}
             >
-              <ArrowUpCircle className="w-4 h-4" />
-              <span className="hidden sm:inline">Provento</span>
+              <ChevronLeft className="w-4 h-4" />
             </Button>
-            <Button
-              size="sm"
-              onClick={() => triggerNewTransaction('expense')}
-              className="h-9 bg-teal-600 hover:bg-teal-700 text-white gap-1.5 text-xs font-bold shadow-xs"
+            <button
+              type="button"
+              onClick={() => setMonth(getCurrentMonth())}
+              title="Voltar ao mês atual"
+              className="text-xs font-extrabold px-2 capitalize min-w-[116px] text-center cursor-pointer hover:text-teal-600 transition-colors"
             >
-              <Plus className="w-4 h-4" />
-              <span>Novo Gasto</span>
+              {formatMonthLabel(month)}
+            </button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              aria-label="Próximo mês"
+              onClick={() => setMonth(shiftMonth(month, 1))}
+            >
+              <ChevronRight className="w-4 h-4" />
             </Button>
           </div>
         }
       />
 
-      <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-5">
-        {/* ==================== CARD HERO UNIFICADO: LENTE + TERMÔMETRO DO MÊS ==================== */}
-        <Card className="overflow-hidden border-border/80 shadow-sm">
-          <CardContent className="p-4 sm:p-5 space-y-4">
-            {/* Linha superior do Hero: Seletor de Lente + Status de Acerto Pix */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-slate-200/90 dark:border-slate-800">
+      <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-4">
+        {/* ==================== RESUMO DO MÊS (COMPACTO E LIMPO) ==================== */}
+        <Card className="overflow-hidden border-border/80 shadow-xs">
+          <CardContent className="p-3.5 sm:p-4 space-y-3">
+            {/* Linha superior: Seletor de Lente */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-border/70">
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                 <button
                   type="button"
@@ -298,29 +229,15 @@ export default function FinanceHubPage() {
                   className={cn(
                     'touch-compact flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer border',
                     lens === 'family'
-                      ? 'bg-teal-600 text-white border-teal-700 shadow-xs'
-                      : 'bg-slate-100/90 hover:bg-slate-200/80 dark:bg-slate-800/70 dark:hover:bg-slate-800 border-slate-300/80 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-foreground'
+                      ? 'bg-teal-600 text-white border-teal-700 shadow-2xs'
+                      : 'bg-muted/50 hover:bg-muted border-border text-muted-foreground hover:text-foreground'
                   )}
                 >
                   <Home className="w-3.5 h-3.5" />
                   <span>Família</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => setLens('shared')}
-                  className={cn(
-                    'touch-compact flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer border',
-                    lens === 'shared'
-                      ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
-                      : 'bg-slate-100/90 hover:bg-slate-200/80 dark:bg-slate-800/70 dark:hover:bg-slate-800 border-slate-300/80 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-foreground'
-                  )}
-                >
-                  <Handshake className="w-3.5 h-3.5" />
-                  <span>Só da Casa</span>
-                </button>
-
-                {memberBalances.length > 0 && <div className="h-5 w-px bg-slate-300 dark:bg-slate-700 mx-0.5 shrink-0" />}
+                {memberBalances.length > 0 && <div className="h-5 w-px bg-border mx-0.5 shrink-0" />}
 
                 {memberBalances.map((m) => {
                   const selected = lens === m.member_id;
@@ -332,8 +249,8 @@ export default function FinanceHubPage() {
                       className={cn(
                         'touch-compact flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-xl border text-xs font-bold transition-all shrink-0 cursor-pointer',
                         selected
-                          ? 'bg-white dark:bg-slate-900 border-teal-500 text-foreground shadow-xs ring-1 ring-teal-500/30'
-                          : 'bg-slate-100/90 hover:bg-slate-200/80 dark:bg-slate-800/70 dark:hover:bg-slate-800 border-slate-300/80 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-foreground'
+                          ? 'bg-teal-600 text-white border-teal-700 shadow-2xs'
+                          : 'bg-muted/50 hover:bg-muted border-border text-muted-foreground hover:text-foreground'
                       )}
                     >
                       <span
@@ -347,35 +264,15 @@ export default function FinanceHubPage() {
                   );
                 })}
               </div>
-
-              {/* Status Compacto de Acerto Pix (substitui o banner gigante) */}
-              {transfers.length > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setSearchParams({ tab: 'rateio' }, { replace: true })}
-                  className="touch-compact inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-indigo-500/10 hover:bg-indigo-500/15 border border-indigo-500/30 text-xs font-bold text-indigo-700 dark:text-indigo-300 transition-colors cursor-pointer"
-                >
-                  <Scale className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    Acerto Pix: {transfers[0].from_member_name.split(' ')[0]} → {transfers[0].to_member_name.split(' ')[0]}{' '}
-                    <strong className="tabular-nums">{formatCurrency(transfers[0].amount)}</strong>
-                  </span>
-                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                </button>
-              ) : totals && totals.sharedPaidExpenses > 0 ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Casa equilibrada
-                </span>
-              ) : null}
             </div>
 
-            {/* Corpo do Hero: Número Herói à esquerda + 3 Métricas limpas à direita */}
+            {/* Corpo compacto: Saldo + 3 Métricas planas */}
             {heroData && (
-              <div className="space-y-4">
-                <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-                  <div className="space-y-1">
+              <div className="space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
                     <div className="flex items-center gap-2">
-                      <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
                         {heroData.heroTitle}
                       </p>
                       <Badge
@@ -389,14 +286,14 @@ export default function FinanceHubPage() {
                               : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                         )}
                       >
-                        {lens === 'shared' ? `${heroData.commitPct}% pago` : `${heroData.commitPct}% comprometido`}
+                        {heroData.commitPct}% comprometido
                       </Badge>
                     </div>
 
-                    <div className="flex items-baseline gap-2.5">
+                    <div className="flex items-baseline gap-2">
                       <p
                         className={cn(
-                          'text-3xl sm:text-4xl font-black tracking-tight tabular-nums',
+                          'text-2xl sm:text-3xl font-black tracking-tight tabular-nums',
                           heroData.heroPositive
                             ? 'text-foreground'
                             : 'text-rose-600 dark:text-rose-400'
@@ -405,32 +302,31 @@ export default function FinanceHubPage() {
                         {formatCurrency(heroData.heroValue)}
                       </p>
                       {heroData.heroPositive ? (
-                        <TrendingUp className="w-5 h-5 text-emerald-500 shrink-0" />
+                        <TrendingUp className="w-4 h-4 text-emerald-500 shrink-0" />
                       ) : (
-                        <TrendingDown className="w-5 h-5 text-rose-500 shrink-0" />
+                        <TrendingDown className="w-4 h-4 text-rose-500 shrink-0" />
                       )}
                     </div>
 
-                    <p className="text-xs text-muted-foreground">{heroData.subtitle}</p>
+                    <p className="text-[11px] text-muted-foreground">{heroData.subtitle}</p>
                   </div>
 
-                  {/* 3 Métricas secundárias limpas e alinhadas */}
-                  <div className="grid grid-cols-3 gap-2.5 sm:gap-3 lg:min-w-[460px]">
+                  <div className="grid grid-cols-3 gap-2 lg:min-w-[430px]">
                     {heroData.metrics.map((m) => (
                       <div
                         key={m.label}
-                        className="p-3 rounded-2xl bg-[#e4ebf4] dark:bg-slate-800/80 border border-slate-400/50 dark:border-slate-700/85 shadow-[inset_0_1px_2px_rgba(15,23,42,0.06),0_1px_0_rgba(255,255,255,0.8)] dark:shadow-[inset_0_1px_3px_rgba(0,0,0,0.35)] space-y-0.5"
+                        className="p-2.5 rounded-xl bg-muted/35 border border-border/80 space-y-0.5"
                       >
                         <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground truncate">
                           {m.label}
                         </p>
                         <p
                           className={cn(
-                            'text-base sm:text-lg font-black tabular-nums leading-tight',
+                            'text-sm sm:text-base font-black tabular-nums leading-tight',
                             m.tone === 'emerald'
                               ? 'text-emerald-600 dark:text-emerald-400'
                               : m.tone === 'indigo'
-                                ? 'text-indigo-700 dark:text-indigo-300'
+                                ? 'text-foreground'
                                 : 'text-rose-600 dark:text-rose-400'
                           )}
                         >
@@ -450,9 +346,9 @@ export default function FinanceHubPage() {
                   </div>
                 </div>
 
-                {/* Barra Segmentada Visual do Comprometimento do Mês */}
-                <div className="space-y-1.5">
-                  <div className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden flex gap-0.5">
+                {/* Barra Segmentada Visual fina */}
+                <div className="space-y-1">
+                  <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden flex gap-0.5">
                     {heroData.segments
                       .filter((s) => s.pct > 0.5)
                       .map((seg) => (
@@ -487,28 +383,25 @@ export default function FinanceHubPage() {
         >
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
             <TabsList className="flex overflow-x-auto no-scrollbar sm:inline-flex w-full md:w-auto h-auto gap-1 p-1">
-              <TabsTrigger value="contas" className="gap-1.5 py-2 px-3.5 text-xs sm:text-sm font-bold">
+              <TabsTrigger value="contas" className="gap-1.5 py-2 px-3 text-xs sm:text-sm font-bold">
                 <Wallet className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Contas
               </TabsTrigger>
-              <TabsTrigger value="proventos" className="gap-1.5 py-2 px-3.5 text-xs sm:text-sm font-bold">
-                <ArrowUpCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> Proventos
+              <TabsTrigger value="proventos" className="gap-1.5 py-2 px-3 text-xs sm:text-sm font-bold">
+                <ArrowUpCircle className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Proventos
               </TabsTrigger>
-              <TabsTrigger value="cartoes" className="gap-1.5 py-2 px-3.5 text-xs sm:text-sm font-bold">
-                <CreditCard className="w-4 h-4 text-amber-600 dark:text-amber-400" /> Cartões
+              <TabsTrigger value="cartoes" className="gap-1.5 py-2 px-3 text-xs sm:text-sm font-bold">
+                <CreditCard className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Cartões
               </TabsTrigger>
-              <TabsTrigger value="rateio" className="gap-1.5 py-2 px-3.5 text-xs sm:text-sm font-bold">
-                <Scale className="w-4 h-4 text-indigo-600 dark:text-indigo-400" /> Divisão &amp; Acerto
-                {transfers.length > 0 && (
-                  <Badge className="ml-1 bg-indigo-600 text-white text-[10px] px-1.5 h-4">{transfers.length}</Badge>
-                )}
+              <TabsTrigger value="rateio" className="gap-1.5 py-2 px-3 text-xs sm:text-sm font-bold">
+                <Scale className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Divisão
               </TabsTrigger>
-              <TabsTrigger value="controles" className="gap-1.5 py-2 px-3.5 text-xs sm:text-sm font-bold">
+              <TabsTrigger value="controles" className="gap-1.5 py-2 px-3 text-xs sm:text-sm font-bold">
                 <PieChart className="w-4 h-4 text-teal-600 dark:text-teal-400" /> Controles
               </TabsTrigger>
             </TabsList>
 
-            {/* Atalhos discretos de Gestão & Integrações (mantêm ?tab=categorias e ?tab=bancos) */}
-            <div className="flex items-center gap-1.5 self-end md:self-auto">
+            {/* Atalhos de Gestão + Botão Único de Lançamento */}
+            <div className="flex flex-wrap items-center gap-1.5 self-end md:self-auto">
               <button
                 type="button"
                 onClick={() => setSearchParams({ tab: 'categorias' }, { replace: true })}
@@ -528,13 +421,21 @@ export default function FinanceHubPage() {
                 className={cn(
                   'touch-compact inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer',
                   activeTab === 'bancos'
-                    ? 'bg-sky-600 text-white border-sky-700 shadow-xs'
+                    ? 'bg-teal-600 text-white border-teal-700 shadow-xs'
                     : 'bg-card hover:bg-muted border-border text-muted-foreground hover:text-foreground'
                 )}
               >
                 <Landmark className="w-3.5 h-3.5" />
                 <span>Open Finance</span>
               </button>
+              <Button
+                size="sm"
+                onClick={() => triggerNewTransaction(activeTab === 'proventos' ? 'income' : 'expense')}
+                className="h-9 bg-teal-600 hover:bg-teal-700 text-white gap-1.5 text-xs font-bold shadow-xs"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Novo Lançamento</span>
+              </Button>
             </div>
           </div>
 
